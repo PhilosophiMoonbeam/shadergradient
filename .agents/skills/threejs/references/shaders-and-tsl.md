@@ -1,10 +1,10 @@
-# Shaders and TSL — Three.js 0.186.1
+# Shaders and TSL — Three.js 0.187.0
 
 ## Scope
 
 This reference owns custom WebGL shaders, built-in material patching, shader coordinate spaces, output conversion, and the boundary to TSL/WebGPU compute.
 For textures as resources, render-target setup, or post-processing graph design, use those named topics instead.
-All APIs and engine internals below target npm `three@0.186.1` (r186) exactly.
+All APIs and engine internals below target npm `three@0.187.0` (r187) exactly.
 
 ## Choose the renderer path first
 
@@ -12,10 +12,10 @@ All APIs and engine internals below target npm `three@0.186.1` (r186) exactly.
 - Prefer `ShaderMaterial` when Three.js declarations, attributes, precision, defines, and chunk helpers are useful.
 - Prefer `RawShaderMaterial` only when every GLSL declaration and interface should be explicit.
 - For new WebGPU-capable or renderer-agnostic shader work, use NodeMaterial and TSL, not either GLSL material.
-- `WebGLRenderer` requires WebGL 2 in 0.186.1. Its shader program is GLSL ES 3.00 even when a non-raw `ShaderMaterial` uses legacy source spellings through compatibility macros.
+- `WebGLRenderer` requires WebGL 2 in 0.187.0. Its shader program is GLSL ES 3.00 even when a non-raw `ShaderMaterial` uses legacy source spellings through compatibility macros.
 - Set `glslVersion`; never put `#version` inside shader source.
 
-Official GLSL basis: [WebGLRenderer](https://threejs.org/docs/pages/WebGLRenderer.html), [ShaderMaterial](https://threejs.org/docs/pages/ShaderMaterial.html), and [r186 WebGLProgram conversion](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLProgram.js).
+Official GLSL basis: [WebGLRenderer](https://threejs.org/docs/pages/WebGLRenderer.html), [ShaderMaterial](https://threejs.org/docs/pages/ShaderMaterial.html), and [r187 WebGLProgram conversion](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLProgram.js).
 
 ## NodeMaterial and TSL selection
 
@@ -27,9 +27,39 @@ Use the closest built-in node material rather than the base `NodeMaterial` when 
 - `LineBasicNodeMaterial` — line primitives.
 - `SpriteNodeMaterial` — sprites and their screen-facing quad behavior.
 
-These classes are exported by `three/webgpu` in 0.186.1. Import TSL functions from `three/tsl`, not node-material classes. `WebGPURenderer` emits backend shaders for native WebGPU or its WebGL 2 fallback. Separately, r186 adds a `WebGLNodesHandler` bridge for `WebGLRenderer`; this does not give that renderer compute or the WebGPU post-processing stack. [r186 node-material exports](https://github.com/mrdoob/three.js/blob/r186/src/materials/nodes/NodeMaterials.js), [r186 bridge limits](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/WebGLNodesHandler.js)
+These classes are exported by `three/webgpu` in 0.187.0. Import TSL functions from `three/tsl`, not node-material classes. `WebGPURenderer` emits backend shaders for native WebGPU or its WebGL 2 fallback. Separately, the `WebGLNodesHandler` bridge introduced in r186 supports node materials on `WebGLRenderer`; this does not give that renderer compute or the WebGPU post-processing stack. [r187 node-material exports](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/NodeMaterials.js), [r187 bridge limits](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/WebGLNodesHandler.js)
 
 Classic `ShaderMaterial` and `RawShaderMaterial` remain the WebGL GLSL path; do not mix their shader strings into a TSL graph.
+
+### Shared shader graphs, independent material values
+
+In r187, import `NodeMaterialInstance` from `three/webgpu` to share a configured
+node material's shader build while supplying instance-specific values through
+`materialReference`. This is the final public name, not the superseded
+same-release `ProxyNodeMaterial` name.
+
+```js
+import { Color, MeshBasicNodeMaterial, NodeMaterialInstance } from 'three/webgpu';
+import { materialReference } from 'three/tsl';
+
+const sharedMaterial = new MeshBasicNodeMaterial();
+sharedMaterial.colorNode = materialReference('instanceTint', 'color');
+const redMaterial = new NodeMaterialInstance(sharedMaterial);
+redMaterial.instanceTint = new Color(0xff4444);
+const blueMaterial = new NodeMaterialInstance(sharedMaterial);
+blueMaterial.instanceTint = new Color(0x4444ff);
+```
+
+Attach the instances as ordinary mesh materials. Node slots such as `colorNode`
+are read-only on each instance and come from `sharedMaterial`; configure the graph
+before creating instances. Change an instance's referenced values for animation.
+For graph changes, set `sharedMaterial.needsUpdate = true`; setting `needsUpdate`
+on an instance has no effect. Ordinary object-valued properties can remain shared
+after copying, except first-level cloneable `userData` values; assign independent
+`Color`/vector values explicitly when needed. Remove consumers, dispose both
+instances, then dispose the separately owned shared material when unused.
+[r187 NodeMaterialInstance contract](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/NodeMaterialInstance.js),
+[r187 public node-material export](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/NodeMaterials.js)
 
 ### Node materials on WebGLRenderer
 
@@ -57,7 +87,7 @@ function createWebGLNodeMaterial(renderer) {
 
 Use an existing `WebGLRenderer` imported from `three`; attach the material to a mesh and update the uniform from the existing loop. This factory installs the handler once per renderer setup, not once per mesh or frame. Remove consumers before material disposal; the handler releases its cached uniform groups on the material's `dispose` event. It has no separate public `dispose()` method.
 
-The bridge does not support VSM shadows, MRT, transmission, storage textures, or the WebGPU post-processing stack. Do not share geometry between instanced meshes on this path. Treat fog/environment changes as requiring the documented disposal/rebuild path, not automatic parity. Keep WebGL `EffectComposer` for post-processing and `GPUComputationRenderer` for texture computation. These restrictions do not describe `WebGPURenderer({ forceWebGL: true })`, which is a different renderer/backend path. [r186 handler setup, limits, and material disposal](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/WebGLNodesHandler.js), [r186 setNodesHandler](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js)
+The bridge does not support VSM shadows, MRT, transmission, storage textures, or the WebGPU post-processing stack. Do not share geometry between instanced meshes on this path. Treat fog/environment changes as requiring the documented disposal/rebuild path, not automatic parity. Keep WebGL `EffectComposer` for post-processing and `GPUComputationRenderer` for texture computation. These restrictions do not describe `WebGPURenderer({ forceWebGL: true })`, which is a different renderer/backend path. [r187 handler setup, limits, and material disposal](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/WebGLNodesHandler.js), [r187 setNodesHandler](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js)
 
 ## Minimal TSL material
 
@@ -81,7 +111,36 @@ function createPulseMaterial() {
 }
 ```
 
-`colorNode` supplies linear surface color; leave display conversion to the renderer or final pipeline. TSL operations construct a shader graph; JavaScript arithmetic on node objects does not become shader arithmetic. Inside `Fn`, use node assignment methods and TSL control flow such as `If` for GPU-dependent branches. [r186 UniformNode](https://github.com/mrdoob/three.js/blob/r186/src/nodes/core/UniformNode.js), [r186 NodeMaterial](https://github.com/mrdoob/three.js/blob/r186/src/materials/nodes/NodeMaterial.js), [r186 TSL flow](https://github.com/mrdoob/three.js/blob/r186/src/nodes/tsl/TSLCore.js)
+`colorNode` supplies linear surface color; leave display conversion to the renderer or final pipeline. TSL operations construct a shader graph; JavaScript arithmetic on node objects does not become shader arithmetic. Inside `Fn`, use node assignment methods and TSL control flow such as `If` for GPU-dependent branches. [r187 UniformNode](https://github.com/mrdoob/three.js/blob/r187/src/nodes/core/UniformNode.js), [r187 NodeMaterial](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/NodeMaterial.js), [r187 TSL flow](https://github.com/mrdoob/three.js/blob/r187/src/nodes/tsl/TSLCore.js)
+
+### r187 operand and math type promotion
+
+Operators and math parameters now infer a broader common type rather than relying
+on the first operand's component type. For ordinary numeric/vector operations,
+explicit component types rank `bool < uint < int < float`, and the wider vector
+shape wins. Matrix multiplication, comparisons, logical/bitwise operations, and
+functions with prescribed results retain their own rules; this is not arbitrary
+conversion between every shader type.
+
+```js
+import { float, int, ivec3, max, vec3 } from 'three/tsl';
+
+const promotedSum = int(2).add(float(0.5));       // float, not int
+const promotedVector = ivec3(1, 2, 3).add(vec3(0.5)); // vec3
+const promotedMaximum = max(int(2), float(0.5)); // float
+```
+
+A bare JavaScript numeric constant is weakly typed: it adopts an explicit integer
+operand's type when in range, including truncation of fractional constants.
+Use `float(0.5)` or `.toFloat()` when fractional arithmetic is intended; do not
+assume `intNode.add(0.5)` promotes to float. All-weak constants default to float;
+functions such as `sin`, `mix`, and `smoothstep` require float components.
+Review mixed-type storage writes and integer indexing instead of adding casts
+everywhere.
+[r186→r187 migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#186--187),
+[r187 promotion rules](https://github.com/mrdoob/three.js/blob/r187/src/nodes/core/NodeBuilder.js),
+[r187 operators](https://github.com/mrdoob/three.js/blob/r187/src/nodes/math/OperatorNode.js),
+[r187 math inputs/results](https://github.com/mrdoob/three.js/blob/r187/src/nodes/math/MathNode.js)
 
 ### Compose node slots, functions, and varyings
 
@@ -91,7 +150,16 @@ supplies linear emissive radiance, and `normalNode` supplies a **view-space** no
 material fragment result, so it is not a shortcut for retaining PBR lighting.
 Choose `MeshStandardNodeMaterial`/`MeshPhysicalNodeMaterial` for lit effects and
 provide lights or an environment. `MeshBasicNodeMaterial` needs neither.
-[r186 node slots](https://github.com/mrdoob/three.js/blob/r186/src/materials/nodes/NodeMaterial.js)
+[r187 node slots](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/NodeMaterial.js)
+
+To perturb a custom view-space normal with a bump texture in r187, use
+`bumpMap(texture(heightMap), bumpScale, customNormalView)`; the third argument
+defaults to `normalView`. For advanced context overrides,
+`overrideNodes(overrides, flowNode, 'fragment')` restricts overrides to that stage
+and evaluates the context's varyings there. Do not apply this to a conventional
+vertex-interpolated surface without accounting for the changed evaluation stage.
+[r187 bump normal input](https://github.com/mrdoob/three.js/blob/r187/src/nodes/display/BumpMapNode.js),
+[r187 stage-specific overrides](https://github.com/mrdoob/three.js/blob/r187/src/nodes/core/OverrideContextNode.js)
 
 This reusable `Fn` takes a shader value, not a JavaScript number. `varying` evaluates
 its input in the vertex stage and interpolates it; use fragment-stage noise instead
@@ -127,10 +195,10 @@ Build once and mutate `amplitude.value`. For GPU-dependent mutation inside `Fn`,
 use `.toVar()`, `.assign()`/`.addAssign()` and `If`, not JS `if` on a node object.
 `glslFn` and `wgslFn` embed backend-specific source; neither is portable across
 WebGPU and WebGL. Prefer TSL `Fn` for shared code.
-[r186 Fn/flow](https://github.com/mrdoob/three.js/blob/r186/src/nodes/tsl/TSLCore.js),
-[r186 varying](https://github.com/mrdoob/three.js/blob/r186/src/nodes/core/VaryingNode.js),
-[r186 time](https://github.com/mrdoob/three.js/blob/r186/src/nodes/utils/Timer.js),
-[r186 noise exports](https://github.com/mrdoob/three.js/blob/r186/src/Three.TSL.js)
+[r187 Fn/flow](https://github.com/mrdoob/three.js/blob/r187/src/nodes/tsl/TSLCore.js),
+[r187 varying](https://github.com/mrdoob/three.js/blob/r187/src/nodes/core/VaryingNode.js),
+[r187 time](https://github.com/mrdoob/three.js/blob/r187/src/nodes/utils/Timer.js),
+[r187 noise exports](https://github.com/mrdoob/three.js/blob/r187/src/Three.TSL.js)
 
 ### Dissolve with a scalar texture
 
@@ -203,9 +271,9 @@ Use `.sample(uvNode)` to resample an existing texture node, not the removed `.uv
 method. For lit dissolve shadows, ensure the depth/shadow material uses the same
 discard condition; a visible-color-only GLSL discard does not change an independent
 shadow material.
-[r186 TextureNode](https://github.com/mrdoob/three.js/blob/r186/src/nodes/accessors/TextureNode.js),
-[r186 discard](https://github.com/mrdoob/three.js/blob/r186/src/nodes/utils/Discard.js),
-[r186 WebGL shadow materials](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLShadowMap.js)
+[r187 TextureNode](https://github.com/mrdoob/three.js/blob/r187/src/nodes/accessors/TextureNode.js),
+[r187 discard](https://github.com/mrdoob/three.js/blob/r187/src/nodes/utils/Discard.js),
+[r187 WebGL shadow materials](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLShadowMap.js)
 
 ### Vertex displacement without stale lighting normals
 
@@ -240,8 +308,8 @@ For smooth lit deformation, reconstruct the displaced normal analytically or fro
 neighbor samples. Do not patch only `begin_vertex` on a lit material. The separate
 `positionNode` sub-build caveat in the compute-boundary section still applies to
 morphing, skinning, batching, and instancing; this recipe does not preserve them.
-[r186 position setup](https://github.com/mrdoob/three.js/blob/r186/src/materials/nodes/NodeMaterial.js),
-[r186 derivative normals](https://github.com/mrdoob/three.js/blob/r186/src/nodes/accessors/Normal.js)
+[r187 position setup](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/NodeMaterial.js),
+[r187 derivative normals](https://github.com/mrdoob/three.js/blob/r187/src/nodes/accessors/Normal.js)
 
 ## Minimal direct-screen ShaderMaterial
 
@@ -288,11 +356,11 @@ renderer.setAnimationLoop((timestamp) => {
 });
 ```
 
-`THREE.Color` values are interpreted in the working Linear-sRGB space. The last two chunks are for a shader rendered directly to the canvas. Omit them when writing an intermediate render target that a later `OutputPass` will tone-map and convert; applying both paths double-transforms the image. See [Color management](https://threejs.org/manual/en/color-management.html) and [r186 built-in output order](https://github.com/mrdoob/three.js/blob/r186/src/renderers/shaders/ShaderLib/meshbasic.glsl.js).
+`THREE.Color` values are interpreted in the working Linear-sRGB space. The last two chunks are for a shader rendered directly to the canvas. Omit them when writing an intermediate render target that a later `OutputPass` will tone-map and convert; applying both paths double-transforms the image. See [Color management](https://threejs.org/manual/en/color-management.html) and [r187 built-in output order](https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderLib/meshbasic.glsl.js).
 
 ## GLSL source forms
 
-For non-raw `ShaderMaterial`, the default source form may use `attribute`, `varying`, `texture2D`, `textureCube`, and `gl_FragColor`; 0.186.1 supplies compatibility macros. With `glslVersion: THREE.GLSL3`, use `in`/`out`, `texture`, `textureSize`, and a declared fragment output. The `#define gl_FragColor outColor` above lets 0.186.1 output chunks target that declared GLSL3 output.
+For non-raw `ShaderMaterial`, the default source form may use `attribute`, `varying`, `texture2D`, `textureCube`, and `gl_FragColor`; 0.187.0 supplies compatibility macros. With `glslVersion: THREE.GLSL3`, use `in`/`out`, `texture`, `textureSize`, and a declared fragment output. The `#define gl_FragColor outColor` above lets 0.187.0 output chunks target that declared GLSL3 output.
 
 `RawShaderMaterial` receives no prepended declarations or compatibility macros. A valid GLSL3 raw vertex shader therefore declares precision, inputs, and renderer-owned matrices:
 
@@ -316,7 +384,7 @@ const raw = new THREE.RawShaderMaterial({
 });
 ```
 
-Declare `modelMatrix`, `modelViewMatrix`, `projectionMatrix`, or `normalMatrix` as needed, but do not duplicate them in the JS `uniforms` object: `WebGLRenderer` uploads recognized per-camera and per-object values. Raw shaders also receive no automatic output-transform helpers; implement the required conversion explicitly, or use them only for intermediate linear output. See [RawShaderMaterial](https://threejs.org/docs/pages/RawShaderMaterial.html) and [r186 matrix uploads](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js).
+Declare `modelMatrix`, `modelViewMatrix`, `projectionMatrix`, or `normalMatrix` as needed, but do not duplicate them in the JS `uniforms` object: `WebGLRenderer` uploads recognized per-camera and per-object values. Raw shaders also receive no automatic output-transform helpers; implement the required conversion explicitly, or use them only for intermediate linear output. See [RawShaderMaterial](https://threejs.org/docs/pages/RawShaderMaterial.html) and [r187 matrix uploads](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js).
 
 ## Uniforms, varyings, and spaces
 
@@ -374,8 +442,8 @@ not arbitrary shader offsets. `position`, `normal`, and `uv` are injected;
 Declare custom inputs explicitly. Additional UV channels and tangents are injected
 only when their corresponding `USE_UV*`/`USE_TANGENT` defines are enabled; do not
 blindly redeclare an enabled input.
-[r186 injected attributes](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLProgram.js),
-[r186 instance bounds/raycast](https://github.com/mrdoob/three.js/blob/r186/src/objects/InstancedMesh.js)
+[r187 injected attributes](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLProgram.js),
+[r187 instance bounds/raycast](https://github.com/mrdoob/three.js/blob/r187/src/objects/InstancedMesh.js)
 
 A view-space Fresnel term keeps its normal and view direction in one space:
 
@@ -394,7 +462,7 @@ vec3 V = normalize(-vViewPosition);
 float fresnel = pow(1.0 - clamp(dot(V, N), 0.0, 1.0), 3.0);
 ```
 
-Do not combine view-space `normalMatrix * normal` with world-space `cameraPosition - worldPosition`. See [Matrix3.getNormalMatrix](https://threejs.org/docs/pages/Matrix3.html#getNormalMatrix) and [r186 packing helpers](https://github.com/mrdoob/three.js/blob/r186/src/renderers/shaders/ShaderChunk/packing.glsl.js).
+Do not combine view-space `normalMatrix * normal` with world-space `cameraPosition - worldPosition`. See [Matrix3.getNormalMatrix](https://threejs.org/docs/pages/Matrix3.html#getNormalMatrix) and [r187 packing helpers](https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderChunk/packing.glsl.js).
 
 ## Textures and color roles
 
@@ -412,27 +480,27 @@ For an sRGB `VideoTexture` sampled by a custom WebGL shader, explicitly decode t
 sample with `sRGBTransferEOTF(texture(videoMap, vUv))` before linear operations.
 The non-raw shader prefix supplies this helper; built-in map shaders do their own
 video decode, so do not add it there. Raw shaders must supply the helper themselves.
-[r186 video texture upload](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLTextures.js),
-[r186 map video decode](https://github.com/mrdoob/three.js/blob/r186/src/renderers/shaders/ShaderChunk/map_fragment.glsl.js),
-[r186 shader prefix](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLProgram.js)
+[r187 video texture upload](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLTextures.js),
+[r187 map video decode](https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderChunk/map_fragment.glsl.js),
+[r187 shader prefix](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLProgram.js)
 
 For conventional perspective depth, `#include <packing>` provides
 `perspectiveDepthToViewZ(texture(depthMap, vUv).r, cameraNear, cameraFar)`.
 The result is signed view Z; `-viewZ` is positive forward distance. Use
 `orthographicDepthToViewZ` for orthographic depth and account separately for
 logarithmic/reversed-depth conventions; depth is scalar data, not sRGB color.
-[r186 packing functions](https://github.com/mrdoob/three.js/blob/r186/src/renderers/shaders/ShaderChunk/packing.glsl.js)
+[r187 packing functions](https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderChunk/packing.glsl.js)
 
 `MultiplyBlending` and `SubtractiveBlending` require `premultipliedAlpha = true`
 on the WebGL path. A custom shader must also premultiply its RGB by its alpha
 (or include `premultiplied_alpha_fragment` after output conversion); the material
 flag alone does not rewrite arbitrary output.
-[r186 blend requirements](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLState.js),
-[r186 premultiply chunk](https://github.com/mrdoob/three.js/blob/r186/src/renderers/shaders/ShaderChunk/premultiplied_alpha_fragment.glsl.js)
+[r187 blend requirements](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLState.js),
+[r187 premultiply chunk](https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderChunk/premultiplied_alpha_fragment.glsl.js)
 
 ## Safe `onBeforeCompile` patches
 
-`onBeforeCompile` customizes `WebGLRenderer` built-in materials only. Patch a verified 0.186.1 anchor, assert that it occurs exactly once, and retain the compiled uniform reference outside `userData` when serialization matters:
+`onBeforeCompile` customizes `WebGLRenderer` built-in materials only. Patch a verified 0.187.0 anchor, assert that it occurs exactly once, and retain the compiled uniform reference outside `userData` when serialization matters:
 
 ```js
 const tint = new THREE.Color(0xff8844);
@@ -440,7 +508,7 @@ let compiledShader;
 const material = new THREE.MeshStandardMaterial();
 material.onBeforeCompile = (shader) => {
   const anchor = '#include <color_fragment>';
-  if (shader.fragmentShader.split(anchor).length !== 2) throw new Error('0.186.1 shader anchor changed');
+  if (shader.fragmentShader.split(anchor).length !== 2) throw new Error('0.187.0 shader anchor changed');
   shader.uniforms.uTint = { value: tint };
   shader.fragmentShader = `uniform vec3 uTint;
 ${shader.fragmentShader.replace(
@@ -455,25 +523,33 @@ Uniform-only changes (`tint.set(...)`) do not require recompilation. If generate
 
 Position deformation at `begin_vertex` must also update the corresponding object-space normal before the normal pipeline, or lighting will be wrong. Use a defensible normal reconstruction, or TSL/NodeMaterial. Do not silently accept unchanged normals.
 
-## 0.186.1 chunks and migration traps
+## 0.187.0 chunks and migration traps
 
-Chunks are renderer implementation details, not a stable public composition API. Useful verified 0.186.1 stages include `beginnormal_vertex`, `begin_vertex`, `defaultnormal_vertex`, `project_vertex`, `normal_fragment_begin`, `map_fragment`, `opaque_fragment`, `tonemapping_fragment`, and `colorspace_fragment`; preserve the dependencies and order used by the matching 0.186.1 `ShaderLib` shader.
+Chunks are renderer implementation details, not a stable public composition API. Useful verified 0.187.0 stages include `beginnormal_vertex`, `begin_vertex`, `defaultnormal_vertex`, `project_vertex`, `normal_fragment_begin`, `map_fragment`, `opaque_fragment`, `tonemapping_fragment`, and `colorspace_fragment`; preserve the dependencies and order used by the matching 0.187.0 `ShaderLib` shader.
 
 - `encodings_fragment` became `colorspace_fragment` in r154.
 - `output_fragment` became `opaque_fragment` in r154; `opaque_fragment` is not the final display transform.
 - `lightmap_fragment` was removed in r164.
 - Replace deprecated `inverseTransformDirection()` with `transformNormalByInverseViewMatrix()` for normals or `transformDirectionByInverseViewMatrix()` for directions.
-- Do not use obsolete `extensions.derivatives`, `fragDepth`, `drawBuffers`, or `shaderTextureLOD`. WebGL 2 provides derivatives, `gl_FragDepth`, declared MRT outputs, and `textureLod`; 0.186.1 `ShaderMaterial.extensions` exposes only `clipCullDistance` and `multiDraw`.
+- Do not use obsolete `extensions.derivatives`, `fragDepth`, `drawBuffers`, or `shaderTextureLOD`. WebGL 2 provides derivatives, `gl_FragDepth`, declared MRT outputs, and `textureLod`; 0.187.0 `ShaderMaterial.extensions` exposes only `clipCullDistance` and `multiDraw`.
 
-Sources: [r153→r154](https://github.com/mrdoob/three.js/wiki/Migration-Guide#153--154), [r163→r164](https://github.com/mrdoob/three.js/wiki/Migration-Guide#163--r164), [r184→r185](https://github.com/mrdoob/three.js/wiki/Migration-Guide#184--185), and [r186 ShaderMaterial source](https://github.com/mrdoob/three.js/blob/r186/src/materials/ShaderMaterial.js).
+Sources: [r153→r154](https://github.com/mrdoob/three.js/wiki/Migration-Guide#153--154), [r163→r164](https://github.com/mrdoob/three.js/wiki/Migration-Guide#163--r164), [r184→r185](https://github.com/mrdoob/three.js/wiki/Migration-Guide#184--185), and [r187 ShaderMaterial source](https://github.com/mrdoob/three.js/blob/r187/src/materials/ShaderMaterial.js).
 
 ## TSL, WebGPU, and compute boundary
 
-Import renderer-facing node classes from `three/webgpu` and functions from `three/tsl`. Assign hooks such as `colorNode`, `positionNode`, or `normalNode`; let the node system emit backend code. Use `packNormalToRGB()`/`unpackRGBToNormal()`, not the old direction/color helpers. In `material.positionNode`, use `positionGeometry` for the original geometry attribute; do not assume `positionLocal` carries prior morphing, skinning, batching, or instancing updates into the separately built hook. Explicitly compose required transforms. Outside that hook, `positionLocal` represents the transformed local-position pipeline. [Historical r184→r185 delta](https://github.com/mrdoob/three.js/wiki/Migration-Guide#184--185), [r186 position setup](https://github.com/mrdoob/three.js/blob/r186/src/materials/nodes/NodeMaterial.js), [r186 position nodes](https://github.com/mrdoob/three.js/blob/r186/src/nodes/accessors/Position.js)
+Import renderer-facing node classes from `three/webgpu` and functions from `three/tsl`. Assign hooks such as `colorNode`, `positionNode`, or `normalNode`; let the node system emit backend code. Use `packNormalToRGB()`/`unpackRGBToNormal()`, not the old direction/color helpers. In `material.positionNode`, use `positionGeometry` for the original geometry attribute; do not assume `positionLocal` carries prior morphing, skinning, batching, or instancing updates into the separately built hook. Explicitly compose required transforms. Outside that hook, `positionLocal` represents the transformed local-position pipeline. [Historical r184→r185 delta](https://github.com/mrdoob/three.js/wiki/Migration-Guide#184--185), [r187 position setup](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/NodeMaterial.js), [r187 position nodes](https://github.com/mrdoob/three.js/blob/r187/src/nodes/accessors/Position.js)
 
 For WebGL fragment-texture computation, import `GPUComputationRenderer` from `three/addons/misc/GPUComputationRenderer.js`; it manages float RGBA variables, dependencies, and ping-pong render targets. For WebGPU-capable compute, use TSL compute/storage nodes with `WebGPURenderer`. `setAnimationLoop()` initializes the renderer before the loop callback; for on-demand compute, call `await renderer.init()` before synchronous `renderer.compute(computeNode)` (or use `computeAsync()`). See [GPUComputationRenderer](https://threejs.org/docs/pages/GPUComputationRenderer.html), [WebGPURenderer](https://threejs.org/docs/pages/WebGPURenderer.html), [Renderer.compute](https://threejs.org/docs/pages/Renderer.html#compute), and [TSL compute](https://threejs.org/docs/pages/TSL.html#compute).
 
-Prewarm a completed kernel with `await renderer.compileComputeAsync(kernel)` or an array of kernels before interactive dispatch. It initializes the renderer if needed and compiles pipelines without dispatching the kernels; synchronous `renderer.compute(kernel)` still performs the work. Keep compilation and graph creation out of frame loops. [r186 compute compilation and dispatch](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js)
+Prewarm a completed kernel with `await renderer.compileComputeAsync(kernel)` or an array of kernels before interactive dispatch. It initializes the renderer if needed and compiles pipelines without dispatching the kernels; synchronous `renderer.compute(kernel)` still performs the work. Keep compilation and graph creation out of frame loops. [r187 compute compilation and dispatch](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js)
+
+Use `.compute(count)` for an invocation count or `.compute([groupsX, groupsY,
+groupsZ])` for a fixed workgroup dispatch size. To supply a dispatch size at each
+`renderer.compute(kernel, dispatchSize)` call instead, create the graph with
+`.computeKernel()` and leave its count/dispatch size unset. r187 rejects an
+explicit renderer dispatch size when a node already has a count or dispatch size.
+[r187 dispatch configuration](https://github.com/mrdoob/three.js/blob/r187/src/nodes/gpgpu/ComputeNode.js),
+[r187 dispatch validation](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js)
 
 ### Minimal compute and readback
 
@@ -503,35 +579,101 @@ async function computeSquares(renderer, count = 64) {
 }
 ```
 
-`Fn` defines GPU work, `.compute(count)` sets dispatch bounds, and `renderer.compute()` submits it. Reading the CPU-side attribute array does not retrieve GPU writes; await readback. Keep readback out of animation loops unless required, since it adds transfer/synchronization cost. Kernel disposal releases compute pipeline bindings; dispose the separately owned storage attribute too. [r186 storage-array factories](https://github.com/mrdoob/three.js/blob/r186/src/nodes/accessors/Arrays.js), [r186 ComputeNode](https://github.com/mrdoob/three.js/blob/r186/src/nodes/gpgpu/ComputeNode.js), [r186 Renderer compute/readback](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js), [r186 BufferAttribute disposal](https://github.com/mrdoob/three.js/blob/r186/src/core/BufferAttribute.js)
+`Fn` defines GPU work, `.compute(count)` sets dispatch bounds, and `renderer.compute()` submits it. Reading the CPU-side attribute array does not retrieve GPU writes; await readback. Keep readback out of animation loops unless required, since it adds transfer/synchronization cost. Kernel disposal releases compute pipeline bindings; dispose the separately owned storage attribute too. [r187 storage-array factories](https://github.com/mrdoob/three.js/blob/r187/src/nodes/accessors/Arrays.js), [r187 ComputeNode](https://github.com/mrdoob/three.js/blob/r187/src/nodes/gpgpu/ComputeNode.js), [r187 Renderer compute/readback](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js), [r187 BufferAttribute disposal](https://github.com/mrdoob/three.js/blob/r187/src/core/BufferAttribute.js)
 
-This independent-element kernel is suitable for checking both WebGPU and the WebGL 2 fallback. Do not extrapolate to workgroup synchronization, atomics, or storage textures; verify each required backend feature separately.
+This independent-element kernel is suitable for checking both WebGPU and the WebGL 2 fallback. The latter implements this path with vertex shaders and transform feedback, not native compute shaders. Do not extrapolate to workgroup synchronization, atomics, storage textures, subgroups, or 16-bit floats; use native WebGPU for kernels requiring those capabilities and reject an unsupported backend explicitly. This is not compute support on classic `WebGLRenderer` or its node-material bridge. [r187 fallback compute](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl-fallback/WebGLBackend.js), [r187 fallback shader capabilities](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl-fallback/nodes/GLSLNodeBuilder.js)
 
 ### Local arrays, structs, and soft particles
 
-For fixed shader-local data, use `array([vec3(1, 0, 0), vec3(0, 1, 0)]).element(indexNode)` or `array('float', count)` inside a graph. This is not an uploadable storage buffer; choose `uniformArray` for CPU-updated values and storage arrays for compute output. `struct({ min: 'vec3', max: 'vec3' })` returns a constructor; instantiate it with nodes and access members with `.get('min')`. Define layouts once and respect backend alignment for buffer-backed structures. [r186 array](https://github.com/mrdoob/three.js/blob/r186/src/nodes/core/ArrayNode.js), [r186 struct](https://github.com/mrdoob/three.js/blob/r186/src/nodes/core/StructNode.js), [r186 layout](https://github.com/mrdoob/three.js/blob/r186/src/nodes/core/StructTypeNode.js)
+For fixed shader-local data, use `array([vec3(1, 0, 0), vec3(0, 1, 0)]).element(indexNode)` or `array('float', count)` inside a graph. This is not an uploadable storage buffer; choose `uniformArray` for CPU-updated values and storage arrays for compute output. `struct({ min: 'vec3', max: 'vec3' })` returns a constructor; instantiate it with nodes and access members with `.get('min')`. Define layouts once and respect backend alignment for buffer-backed structures. [r187 array](https://github.com/mrdoob/three.js/blob/r187/src/nodes/core/ArrayNode.js), [r187 struct](https://github.com/mrdoob/three.js/blob/r187/src/nodes/core/StructNode.js), [r187 layout](https://github.com/mrdoob/three.js/blob/r187/src/nodes/core/StructTypeNode.js)
 
-For depth-intersection fading, import `softParticles` from `three/addons/tsl/utils/SoftParticles.js` and assign `material.opacityNode = softParticles({ distance: 1, contrast: 2 })` on a transparent particle node material. It multiplies base `opacity` by a fade against opaque viewport depth; `distance` is in world units. The r186 helper converts perspective depth with camera near/far: do not assume compatibility with orthographic, logarithmic, or reversed-depth inputs. It requires a supported viewport-depth capture path; it is not a general transparency solution or a promised `WebGLNodesHandler` feature. [r186 SoftParticles](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/utils/SoftParticles.js)
+Buffer-backed structs are always arrays in r187, including a singleton. Given an
+appropriately aligned, caller-owned `buffer`, access its first struct explicitly:
 
-Do not import the removed TSL `append` export or the removed `PMREMUtils` namespace. Use `.toStack()` when explicitly adding a node statement to the active `Fn` stack; assignment and control-flow helpers already add their statements. Do not replace internal PMREM utilities with deep imports: use the public renderer-compatible `PMREMGenerator` for environment preprocessing. [r186 stack helper](https://github.com/mrdoob/three.js/blob/r186/src/nodes/tsl/TSLCore.js), [r186 TSL exports](https://github.com/mrdoob/three.js/blob/r186/src/Three.TSL.js), [r186 WebGPU exports](https://github.com/mrdoob/three.js/blob/r186/src/Three.WebGPU.js)
+```js
+import { storage, struct } from 'three/tsl';
 
-Other porting names in r186 are `uniformArray` (not `uniforms`), `TWO_PI` (not
+const State = struct({ value: 'float' });
+const state = storage(buffer, State);
+const value = state.element(0).get('value'); // Not state.get('value').
+```
+
+This change does not add `.element(0)` to an ordinary shader-local `State(...)`
+instance; only buffer-backed array access needs the index. Keep the buffer alive
+until compute/readback finishes, then dispose it through its owner.
+[r187 struct storage](https://github.com/mrdoob/three.js/blob/r187/src/nodes/accessors/StorageBufferNode.js),
+[r187 array binding generation](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgpu/nodes/WGSLNodeBuilder.js),
+[r186→r187 storage migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#186--187)
+
+For depth-intersection fading, import `softParticles` from `three/addons/tsl/utils/SoftParticles.js` and assign `material.opacityNode = softParticles({ distance: 1, contrast: 2 })` on a transparent particle node material. It multiplies its explicit `opacity` input (default `float(1)`, not automatically `material.opacity`) by a fade against opaque viewport depth; `distance` is in world units. The r187 helper fixes WebGL-backend shader compilation but still converts perspective depth with camera near/far: do not assume compatibility with orthographic, logarithmic, or reversed-depth inputs. It requires a supported viewport-depth capture path; it is not a general transparency solution or a promised `WebGLNodesHandler` feature. [r187 SoftParticles](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/utils/SoftParticles.js)
+
+Do not import the removed TSL `append` export or the removed `PMREMUtils` namespace. Use `.toStack()` when explicitly adding a node statement to the active `Fn` stack; assignment and control-flow helpers already add their statements. Do not replace internal PMREM utilities with deep imports: use the public renderer-compatible `PMREMGenerator` for environment preprocessing. [r187 stack helper](https://github.com/mrdoob/three.js/blob/r187/src/nodes/tsl/TSLCore.js), [r187 TSL exports](https://github.com/mrdoob/three.js/blob/r187/src/Three.TSL.js), [r187 WebGPU exports](https://github.com/mrdoob/three.js/blob/r187/src/Three.WebGPU.js)
+
+r187 PMREM output is a cube render target, not a 2D CubeUV atlas.
+`CubeUVReflectionMapping` is removed; do not sample old atlas coordinates or
+import old CubeUV shader chunks. Leave roughness-dependent sampling to built-in
+environment nodes/materials, and re-baseline PBR appearance after the cutover.
+The classic WebGL node bridge now uses the WebGL `PMREMGenerator` internally.
+[r186→r187 PMREM migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#186--187),
+[r187 bridge PMREM integration](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/WebGLNodesHandler.js)
+
+Other porting names in r187 are `uniformArray` (not `uniforms`), `TWO_PI` (not
 `PI2`), `varying(node, name)` or `node.toVarying(name)` (not a `toVarying` export),
 `setName` (not deprecated `label`), `blendScreen` (not `screen`), and `viewportUV`
 (not `viewportTopLeft`). Use `fog(colorNode, rangeFogFactor(near, far))`, not the
 removed `rangeFog`. These are graph APIs, not textual GLSL substitutions.
-[r186 public TSL exports](https://github.com/mrdoob/three.js/blob/r186/src/Three.TSL.js)
+[r187 public TSL exports](https://github.com/mrdoob/three.js/blob/r187/src/Three.TSL.js)
+
+For depth reconstruction, use the final r187 export
+`projectionDepth(rawDepth, cameraNear, cameraFar)` from `three/tsl`, not the
+same-release interim `getProjectionDepth` name. It converts renderer logarithmic
+depth back to projection depth and otherwise returns the input; it does not
+produce linear view distance. Reconstruct position with the matching camera
+projection, and use `isBackgroundDepth(depth)` for reversed-aware background
+rejection rather than assuming background is always `1`.
+[r187 projection depth](https://github.com/mrdoob/three.js/blob/r187/src/nodes/display/ViewportDepthNode.js),
+[r187 public TSL exports](https://github.com/mrdoob/three.js/blob/r187/src/nodes/TSL.js),
+[r187 background depth](https://github.com/mrdoob/three.js/blob/r187/src/nodes/utils/PostProcessingUtils.js)
+
+### Drawing pipelines are not output pipelines
+
+`renderer.drawingPipeline` defaults to `new StandardDrawingPipeline()`, exported
+by `three/webgpu`. It selects/culls objects and populates render lists;
+`RenderPipeline` instead composes rendered textures and applies final output
+conversion. Neither replaces the other.
+
+r187's experimental addons are
+`three/addons/pipelines/MeshletDrawingPipeline.js` and
+`three/addons/pipelines/VisibilityBufferDrawingPipeline.js`. Assign a chosen
+instance to `renderer.drawingPipeline`, then
+`await renderer.compileAsync(scene, camera)` to prepare meshlets before rendering.
+GPU-driven operation requires native WebGPU, a perspective camera, supported
+opaque/alpha-tested meshes, and compatible material graphs; skinned/morphed
+meshes, transparent/transmissive materials, custom fragment/output nodes,
+logarithmic/reversed depth, clipping, and ArrayCamera paths do not gain parity.
+Unsupported objects/configurations remain on the hardware/standard path.
+
+Visibility-buffer drawing shades reconstructed surfaces and falls back to
+hardware meshlet rendering for MRT, including TRAA velocity outputs. Keep
+`StandardDrawingPipeline` when full conventional material behavior is required.
+The renderer disposes its active drawing pipeline; if replacing one, dispose the
+old instance explicitly after it is no longer in use.
+[r187 standard drawing contract](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/StandardDrawingPipeline.js),
+[r187 meshlet preparation and limits](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/pipelines/MeshletDrawingPipeline.js),
+[r187 visibility-buffer MRT boundary](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/pipelines/VisibilityBufferDrawingPipeline.js),
+[r187 renderer drawing-pipeline ownership](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js)
 
 ## Failures, diagnostics, and lifecycle
 
 - Keep `renderer.debug.checkShaderErrors` enabled; use `renderer.debug.onShaderError` for custom compile/link diagnostics. `onBeforeCompile` only exposes patch input.
 - Inspect generated WebGPU/fallback source with `await renderer.debug.getShaderAsync(scene, camera, mesh)`; it returns `{ vertexShader, fragmentShader }` after compilation. For WebGL compile failures, `onShaderError` receives the GL program and assembled vertex/fragment shader handles: inspect `gl.getProgramInfoLog(program)`, `gl.getShaderInfoLog(shader)`, and `gl.getShaderSource(shader)`.
-- Isolate a problem visually with UV output `vec4(vUv, 0.0, 1.0)` or normalized normal output `vec4(normalize(vNormal) * 0.5 + 0.5, 1.0)`; decide whether the diagnostic is raw data or display color before adding output transforms. [r186 generated-node debugging](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js), [r186 WebGL error callback](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLProgram.js)
+- Isolate a problem visually with UV output `vec4(vUv, 0.0, 1.0)` or normalized normal output `vec4(normalize(vNormal) * 0.5 + 0.5, 1.0)`; decide whether the diagnostic is raw data or display color before adding output transforms. [r187 generated-node debugging](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js), [r187 WebGL error callback](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLProgram.js)
 - Never create shader variants or set `needsUpdate` in the frame loop for uniform-only animation.
 - Warm likely variants with `renderer.compileAsync(scene, camera)`; profile texture bandwidth, overdraw, and GPU time on target hardware.
 - Do not assume `mix` beats coherent branches, vector packing reduces cost, CPU precomputation is cheaper, or lookup textures improve performance; measure.
 - `wireframeLinewidth` is ignored and line width remains one pixel.
 - Dispose materials and owned textures/render targets when their lifetime ends; dispose superseded materials after replacement.
-- Stop the loop and await outstanding compute/readback before releasing buffers. If this component owns a `WebGPURenderer`, finish teardown with `await renderer.dispose()`; `WebGLRenderer.dispose()` remains synchronous. [r186 async renderer disposal](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js)
+- r187 renderers use `WeakRef`/`FinalizationRegistry` internally; garbage collection does not replace deterministic application disposal.
+- Stop the loop and await outstanding compute/readback before releasing buffers. If this component owns a `WebGPURenderer`, finish teardown with `await renderer.dispose()`; `WebGLRenderer.dispose()` remains synchronous. [r187 async renderer disposal](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js)
 
 Official diagnostics and lifecycle references: [WebGLRenderer.debug and compileAsync](https://threejs.org/docs/pages/WebGLRenderer.html#debug), [ShaderMaterial](https://threejs.org/docs/pages/ShaderMaterial.html), and [Material.dispose](https://threejs.org/docs/pages/Material.html#dispose).

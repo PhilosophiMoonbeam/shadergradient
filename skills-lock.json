@@ -1,35 +1,35 @@
 {
-  "version": 1,
+  "version": 2,
   "skills": {
     "skeleton-svelte": {
       "source": "PhilosophiMoonbeam/skeleton-ui-skill",
       "sourceType": "github",
       "skillPath": "skills/skeleton-svelte/SKILL.md",
-      "computedHash": "ae9baef8bdadfacea3627c90144a31a10988458b18099795367dc668d34c4b2a"
+      "computedHash": "33de5b3eb5147b26dbc6522a5115b9a7809a0aba57f9945068c79f9547e3e084"
     },
     "svelte-code-writer": {
       "source": "sveltejs/ai-tools",
       "sourceType": "github",
       "skillPath": "plugins/claude/svelte/skills/svelte-code-writer/SKILL.md",
-      "computedHash": "abe888cce357ab0fa0104ff2266edaf9c3a8382320b303f920cd777762a6bc85"
+      "computedHash": "8eccb2e23091d482aeaca1c95db6c5aa34d055ac2d0c9797efbbecbe5a8e4fd0"
     },
     "svelte-core-bestpractices": {
       "source": "sveltejs/ai-tools",
       "sourceType": "github",
       "skillPath": "plugins/claude/svelte/skills/svelte-core-bestpractices/SKILL.md",
-      "computedHash": "3cd6c1f1a92b8bf52af8120e5cb3a93b5512f83b905fd902b895adafb7225456"
+      "computedHash": "32070b91f54f92dba3f6e1739d82bf944c14e7a4a75cfe609a59bf1117c34338"
     },
     "threejs": {
       "source": "PhilosophiMoonbeam/threejs-skills",
       "sourceType": "github",
       "skillPath": "skills/threejs/SKILL.md",
-      "computedHash": "d52f1e7978495dcc1af5ba6244ef02dc5e11a2c00f4a4f2f5db422d99595cc6d"
+      "computedHash": "4b21cb07640706dd68ac9f99ea04fcb0ea0a57545aecdd002ab00debe960f281"
     },
     "threlte": {
       "source": "kjanat/skills",
       "sourceType": "github",
       "skillPath": "skills/threlte/SKILL.md",
-      "computedHash": "afc35afe9f8238daa1de29164dd754e8ed24d51e9393711f352bf97097f65f27"
+      "computedHash": "b9ea013a7a64373434c78936e7e51d26b70b09a774ee051a4fe4bfca1704eefe"
     }
   }
 }

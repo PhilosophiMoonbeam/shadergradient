@@ -1,4 +1,4 @@
-# Materials in Three.js 0.186.1
+# Materials in Three.js 0.187.0
 
 ## Scope
 
@@ -7,12 +7,12 @@ alpha and render state, environment response, material lifecycle, and draw-call 
 Use `textures-and-render-targets` for texture loading and sampler setup, `lighting-and-shadows`
 for light design, and `shaders-and-tsl` for shader tutorials.
 
-## 0.186.1 invariants
+## 0.187.0 invariants
 
 - Import core materials and constants from `three`.
-- Import add-ons from `three/addons/...`; in 0.186.1, use `HDRLoader`, renamed from `RGBELoader` in r180.
+- Import add-ons from `three/addons/...`; in 0.187.0, use `HDRLoader`, renamed from `RGBELoader` in r180.
   ([migration guide](https://github.com/mrdoob/three.js/wiki/Migration-Guide#179--180),
-  [revision 186 `HDRLoader`](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/loaders/HDRLoader.js))
+  [revision 187 `HDRLoader`](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/HDRLoader.js))
 - Work in the default Linear-sRGB working space and sRGB output workflow. Annotate color textures;
   do not use removed `encoding` or gamma APIs.
   ([color management](https://threejs.org/manual/en/color-management.html),
@@ -22,8 +22,8 @@ for light design, and `shaders-and-tsl` for shader tutorials.
   explicit NodeMaterial classes from `three/webgpu` for custom behavior and TSL from `three/tsl`.
   `ShaderMaterial`, `RawShaderMaterial`, `MeshDepthMaterial`, and `MeshDistanceMaterial` do not have
   that conversion path. WebGPU's WebGL backend remains a node renderer, not `WebGLRenderer`.
-  ([r186 conversion](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/nodes/NodeLibrary.js),
-  [r186 supported mappings](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgpu/nodes/StandardNodeLibrary.js))
+  ([r187 conversion](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/nodes/NodeLibrary.js),
+  [r187 supported mappings](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgpu/nodes/StandardNodeLibrary.js))
 - Treat `Material.type` as read-only serialization/type metadata. Test with `isMeshStandardMaterial`
   flags or `instanceof`; use `needsUpdate` or `customProgramCacheKey()` for shader variants.
   ([`Material.type`](https://threejs.org/docs/pages/Material.html#type),
@@ -52,8 +52,8 @@ The WebGPU counterparts are `MeshBasicNodeMaterial`, `MeshStandardNodeMaterial`,
 NodeMaterials, not aliases for the WebGL built-ins; use `three/webgpu` and compose custom behavior
 with TSL from `three/tsl`.
 
-`linewidth`, `linecap`, and `linejoin` only affect `SVGRenderer` in 0.186.1. Use the line add-ons for
-wide GPU lines. ([revision 186 `LineBasicMaterial`](https://github.com/mrdoob/three.js/blob/r186/src/materials/LineBasicMaterial.js))
+`linewidth`, `linecap`, and `linejoin` only affect `SVGRenderer` in 0.187.0. Use the line add-ons for
+wide GPU lines. ([revision 187 `LineBasicMaterial`](https://github.com/mrdoob/three.js/blob/r187/src/materials/LineBasicMaterial.js))
 Measure actual cost: maps, lights, shadows, transparency, overdraw, and enabled Physical lobes matter
 more than a fixed material-name ranking.
 
@@ -77,7 +77,7 @@ more than a fixed material-name ranking.
   For wide lines use `Line2`/`LineGeometry`/`LineMaterial` from `three/addons/lines/` in WebGL;
   WebGPU uses `three/addons/lines/webgpu/Line2.js` with `Line2NodeMaterial`.
 
-[r186 Basic](https://github.com/mrdoob/three.js/blob/r186/src/materials/MeshBasicMaterial.js) · [r186 Lambert](https://github.com/mrdoob/three.js/blob/r186/src/materials/MeshLambertMaterial.js) · [r186 Phong](https://github.com/mrdoob/three.js/blob/r186/src/materials/MeshPhongMaterial.js) · [r186 Points node material](https://github.com/mrdoob/three.js/blob/r186/src/materials/nodes/PointsNodeMaterial.js) · [r186 dashed-line example](https://github.com/mrdoob/three.js/blob/r186/examples/webgl_lines_dashed.html)
+[r187 Basic](https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshBasicMaterial.js) · [r187 Lambert](https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshLambertMaterial.js) · [r187 Phong](https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshPhongMaterial.js) · [r187 Points node material](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/PointsNodeMaterial.js) · [r187 dashed-line example](https://github.com/mrdoob/three.js/blob/r187/examples/webgl_lines_dashed.html)
 
 The caller owns both the material and its gradient texture:
 
@@ -145,7 +145,7 @@ function disposeSurface() {
 }
 ```
 
-The setup includes the input annotations needed to use the material directly; texture sampling and explicit environment preprocessing remain owned by the textures topic. [r186 HDRLoader](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/loaders/HDRLoader.js), [r186 WebGL environments](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLEnvironments.js), [color management](https://threejs.org/manual/en/color-management.html)
+The setup includes the input annotations needed to use the material directly; texture sampling and explicit environment preprocessing remain owned by the textures topic. [r187 HDRLoader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/HDRLoader.js), [r187 WebGL environments](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLEnvironments.js), [color management](https://threejs.org/manual/en/color-management.html)
 
 Reuse one packed texture when slots share UV and sampler state. For different UV sets or transforms, use the texture-cloning rules in the textures topic.
 
@@ -159,15 +159,15 @@ Reuse one packed texture when slots share UV and sampler state. For different UV
 - `displacementMap` moves vertices, so it needs tessellation. Pair it with authored normals because
   the renderer does not recompute normals after displacement.
 - `emissiveMap` is multiplied by `emissive` and `emissiveIntensity`; a black emissive color suppresses it.
-  ([revision 186 `MeshStandardMaterial`](https://github.com/mrdoob/three.js/blob/r186/src/materials/MeshStandardMaterial.js))
+  ([revision 187 `MeshStandardMaterial`](https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshStandardMaterial.js))
 - In `MeshPhongMaterial`, `specularMap` modulates specular reflectivity/intensity; `shininess` controls
   highlight size. Treat the specular map as sRGB color data.
-  ([revision 186 `MeshPhongMaterial`](https://github.com/mrdoob/three.js/blob/r186/src/materials/MeshPhongMaterial.js))
+  ([revision 187 `MeshPhongMaterial`](https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshPhongMaterial.js))
 
 ## Physical extensions
 
 Enable only effects the asset needs. `MeshPhysicalMaterial` adds cost as features become active.
-([revision 186 source](https://github.com/mrdoob/three.js/blob/r186/src/materials/MeshPhysicalMaterial.js))
+([revision 187 source](https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshPhysicalMaterial.js))
 
 | Effect | Scalar/property rule | Map channel |
 |---|---|---|
@@ -176,10 +176,20 @@ Enable only effects the asset needs. `MeshPhysicalMaterial` adds cost as feature
 | transmission | `transmission`; keep `opacity = 1` | `transmissionMap` R |
 | volume | `thickness`, `attenuationDistance`, `attenuationColor` | `thicknessMap` G; attenuation has no map |
 | dielectric specular | `ior`, `specularIntensity`, `specularColor`; no effect at full metalness | `specularIntensityMap` A, `specularColorMap` RGB (sRGB) |
-| iridescence | `iridescence`, `iridescenceIOR`, `iridescenceThicknessRange` (default `[100, 400]`) | `iridescenceMap` R, `iridescenceThicknessMap` G |
+| iridescence | `iridescence`, `iridescenceIOR`, `iridescenceThicknessMinimum = 100`, `iridescenceThicknessMaximum = 400` (nanometers) | `iridescenceMap` R, `iridescenceThicknessMap` G |
 | anisotropy | `anisotropy` strength; `anisotropyRotation` radians counter-clockwise from tangent | `anisotropyMap` R/G direction, B strength |
 | dispersion | `0` disables it; meaningful with transmission | no map; extra spectral cost |
 | retroreflection | `retroreflectivity`: number in `[0, 1]`; `0` disables it | no dedicated map |
+| rough diffuse (EON) | `diffuseRoughness` in `[0, 1]`; default `0` keeps Lambertian diffuse | `diffuseRoughnessMap` R (non-color) |
+
+In r187, replace the deprecated `iridescenceThicknessRange` with the two thickness properties.
+The thickness map interpolates minimum→maximum; without a map, the maximum is used.
+Diffuse roughness controls the diffuse layer independently of specular `roughness`; values above
+zero enable the energy-preserving EON BRDF in both classic WebGL and node Physical materials.
+`MeshPhysicalNodeMaterial.diffuseRoughnessNode` overrides the scalar/map result; use
+`materialDiffuseRoughness` from `three/tsl` to modify it instead. Crossing zero in the scalar
+invalidates the material variant, so choose the feature during setup.
+[r187 Physical properties/setters](https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshPhysicalMaterial.js) · [r187 Physical node material](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/MeshPhysicalNodeMaterial.js) · [r187 WebGL EON shading](https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderChunk/lights_physical_pars_fragment.glsl.js) · [r187 node EON shading](https://github.com/mrdoob/three.js/blob/r187/src/nodes/functions/PhysicalLightingModel.js)
 
 For physical glass, prefer transmission rather than low opacity: use `metalness: 0`, nonzero
 `transmission`, suitable `ior` (supported range `1`–`2.333`) and roughness, and an environment.
@@ -193,7 +203,7 @@ Give closed volumes nonzero mesh-space `thickness`; leave thin surfaces at `0`.
 Built-in transmission is a screen-space approximation using a rendered scene buffer, not a
 general transparent-volume solver. Opaque objects/background contribute; do not assume arbitrary
 stacked blended/transmissive surfaces, offscreen content, or caustics will appear correctly.
-[r186 transmission pass](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js) · [r186 Physical parameters](https://github.com/mrdoob/three.js/blob/r186/src/materials/MeshPhysicalMaterial.js)
+[r187 transmission pass](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js) · [r187 Physical parameters](https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshPhysicalMaterial.js)
 
 ### Retroreflective surfaces
 
@@ -206,7 +216,7 @@ when crossing zero, so do not toggle the feature per frame.
 `MeshPhysicalNodeMaterial` has the same scalar property and a nullable `retroreflectivityNode`
 override of type `Node<float>`; keep node outputs in `[0, 1]`. Use `materialRetroreflectivity` from
 `three/tsl` to modify the inherited value. This does not imply parity for every Physical feature.
-[r186 Physical material](https://github.com/mrdoob/three.js/blob/r186/src/materials/MeshPhysicalMaterial.js) · [r186 Physical node material](https://github.com/mrdoob/three.js/blob/r186/src/materials/nodes/MeshPhysicalNodeMaterial.js) · [r186 node lighting model](https://github.com/mrdoob/three.js/blob/r186/src/nodes/functions/PhysicalLightingModel.js)
+[r187 Physical material](https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshPhysicalMaterial.js) · [r187 Physical node material](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/MeshPhysicalNodeMaterial.js) · [r187 node lighting model](https://github.com/mrdoob/three.js/blob/r187/src/nodes/functions/PhysicalLightingModel.js)
 
 <!-- check: retroreflective-material -->
 ```js
@@ -235,16 +245,16 @@ This factory targets `WebGPURenderer`. The caller owns assignment, removal from 
 | `lightMap` | baked illuminance; select the authored UV set | `THREE.LinearSRGBColorSpace` when authored as linear data |
 | `roughnessMap` G, `metalnessMap` B, `aoMap` R, `alphaMap` G | scalar data | `THREE.NoColorSpace` |
 | `normalMap`, `bumpMap`, `displacementMap`, `transmissionMap`, `thicknessMap` | vectors, heights, or scalars | `THREE.NoColorSpace` |
-| `anisotropyMap`, `clearcoatMap`, `clearcoatRoughnessMap`, `iridescenceMap`, `iridescenceThicknessMap`, `sheenRoughnessMap`, `specularIntensityMap` | packed physical data | `THREE.NoColorSpace` |
+| `anisotropyMap`, `clearcoatMap`, `clearcoatRoughnessMap`, `diffuseRoughnessMap`, `iridescenceMap`, `iridescenceThicknessMap`, `sheenRoughnessMap`, `specularIntensityMap` | packed physical data | `THREE.NoColorSpace` |
 
 `lightMap` is not automatically linear merely because it is a light map: annotate it according to
 the data actually stored. Linear HDR/EXR light maps use `LinearSRGBColorSpace`; an encoded color
 texture must use its encoded color space. Color constants and CSS-style color inputs are interpreted
 as sRGB and converted into the working space. Do not tag data maps as sRGB. `HDRLoader` produces a
-Linear-sRGB texture in 0.186.1.
+Linear-sRGB texture in 0.187.0.
 ([color-space roles](https://threejs.org/manual/en/color-management.html#roles-of-color-spaces),
-[revision 186 `HDRLoader`](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/loaders/HDRLoader.js),
-[revision 186 `MeshStandardMaterial`](https://github.com/mrdoob/three.js/blob/r186/src/materials/MeshStandardMaterial.js))
+[revision 187 `HDRLoader`](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/HDRLoader.js),
+[revision 187 `MeshStandardMaterial`](https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshStandardMaterial.js))
 
 Texture loading, UV attribute names, `Texture.channel`, and transforms belong to the textures topic; return to the skill index for that setup.
 
@@ -259,8 +269,8 @@ Choose one primary transparency strategy:
   alpha; expect sorting and overdraw. `alphaMap` samples the green channel. In WebGL's ordinary
   opaque path (`transparent = false`, `NormalBlending`, no alpha-to-coverage), final alpha is
   forced to `1` after cutout/hash discards; opacity alone does not enable blended transparency.
-  ([r186 opaque-fragment chunk](https://github.com/mrdoob/three.js/blob/r186/src/renderers/shaders/ShaderChunk/opaque_fragment.glsl.js),
-  [r186 opaque variant](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLPrograms.js))
+  ([r187 opaque-fragment chunk](https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderChunk/opaque_fragment.glsl.js),
+  [r187 opaque variant](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLPrograms.js))
 - Physical glass: `MeshPhysicalMaterial.transmission` with `opacity = 1`.
 
 Keep `depthTest = true` normally. Transparent surfaces commonly keep depth testing but disable
@@ -272,7 +282,7 @@ Use `CustomBlending` before changing blend factors/equations. Since r177, `Multi
 Double-sided transparent built-ins render back and front faces in two passes. `forceSinglePass = true`
 is a performance option for flat, non-overlapping vegetation, not a general transparency fix.
 ([Material alpha/state APIs](https://threejs.org/docs/pages/Material.html))
-For 0.186.1 `WebGPURenderer`, prefer an opaque scene or clear color; use a transparent canvas only for
+For 0.187.0 `WebGPURenderer`, prefer an opaque scene or clear color; use a transparent canvas only for
 HTML compositing because premultiplied-alpha handling changed.
 ([r184→r185](https://github.com/mrdoob/three.js/wiki/Migration-Guide#184--185))
 
@@ -290,7 +300,7 @@ HTML compositing because premultiplied-alpha handling changed.
 
 Disabling `depthTest` also disables depth writes. `renderOrder` orders objects within render
 queues, not across opaque/transmissive/transparent queues. Disabling tone mapping alone does not
-guarantee exact UI pixel colors. [r186 Material state](https://github.com/mrdoob/three.js/blob/r186/src/materials/Material.js) · [r186 WebGL render queues](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js)
+guarantee exact UI pixel colors. [r187 Material state](https://github.com/mrdoob/three.js/blob/r187/src/materials/Material.js) · [r187 WebGL render queues](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js)
 
 ### Stencil masks
 
@@ -338,7 +348,7 @@ function addStencilWindow(scene) {
 ```
 
 Use corresponding Basic NodeMaterials for explicit WebGPU authoring; the stencil state is the
-same but the attachment must exist on the active target. [r186 stencil state](https://github.com/mrdoob/three.js/blob/r186/src/materials/Material.js) · [r186 common renderer stencil option](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js) · [r186 target attachments](https://github.com/mrdoob/three.js/blob/r186/src/core/RenderTarget.js)
+same but the attachment must exist on the active target. [r187 stencil state](https://github.com/mrdoob/three.js/blob/r187/src/materials/Material.js) · [r187 common renderer stencil option](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js) · [r187 target attachments](https://github.com/mrdoob/three.js/blob/r187/src/core/RenderTarget.js)
 
 ## Environment response
 
@@ -349,17 +359,22 @@ same but the attachment must exist on the active target. [r186 stencil state](ht
   textures are not automatically PMREM-filtered in WebGL; provide an appropriate prefiltered map when
   needed. Tune explicit maps with `material.envMapIntensity` and `material.envMapRotation`.
 - Scene/background intensity and rotation belong to the lighting topic. An explicit material map
-  uses the material's own intensity and rotation. [r186 WebGL material uniforms](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLMaterials.js)
+  uses the material's own intensity and rotation. [r187 WebGL material uniforms](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLMaterials.js)
 - In WebGPU, Standard/Physical inherit `scene.environment`; Lambert/Phong node materials do not.
   They can use their explicit environment path. Do not transfer WebGL shader defines or PMREM
   targets into a node graph.
-  [r186 NodeMaterial environment](https://github.com/mrdoob/three.js/blob/r186/src/materials/nodes/NodeMaterial.js) · [r186 Standard scene inheritance](https://github.com/mrdoob/three.js/blob/r186/src/materials/nodes/MeshStandardNodeMaterial.js)
-- Rebaseline PBR visuals when upgrading to r186: direct-light multiscattering compensation,
-  Fresnel-based diffuse energy conservation, and GGX VNDF PMREM filtering change highlights,
-  rough surfaces, and environment response. Compare under fixed lights, environment, exposure,
-  and tone mapping before retuning authored values; do not restore old shading with a compatibility
-  shader. Environment generation and lifetime remain owned by the textures topic.
-  [r186 WebGL physical shading](https://github.com/mrdoob/three.js/blob/r186/src/renderers/shaders/ShaderChunk/lights_physical_pars_fragment.glsl.js) · [r186 node physical shading](https://github.com/mrdoob/three.js/blob/r186/src/nodes/functions/PhysicalLightingModel.js) · [r186 WebGL PMREM](https://github.com/mrdoob/three.js/blob/r186/src/extras/PMREMGenerator.js) · [r186 WebGPU PMREM](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/extras/PMREMGenerator.js)
+  [r187 NodeMaterial environment](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/NodeMaterial.js) · [r187 Standard scene inheritance](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/MeshStandardNodeMaterial.js)
+- Rebaseline PBR visuals when upgrading to r187: improved cube-target PMREM filtering and its
+  roughness ramp change environment response, so identical authored materials may look different.
+  Compare under fixed lights, environment, exposure, and tone mapping before retuning values.
+  Do not restore the removed cube-UV layout or old shading with a compatibility shader.
+  Explicit environment generation, backend-specific targets, and lifetime remain owned by the
+  textures topic. [186→187 migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#186--187) · [r187 WebGL PMREM](https://github.com/mrdoob/three.js/blob/r187/src/extras/PMREMGenerator.js) · [r187 node PMREM](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/extras/PMREMGenerator.js)
+
+Historical r185→r186 appearance changes still matter when migrating older assets: direct-light
+multiscattering compensation, Fresnel-based diffuse energy conservation, and GGX VNDF PMREM
+filtering changed highlights, rough surfaces, and IBL before the r187 cube-target cutover.
+[historical r186 WebGL shading](https://github.com/mrdoob/three.js/blob/r186/src/renderers/shaders/ShaderChunk/lights_physical_pars_fragment.glsl.js) · [historical r186 node shading](https://github.com/mrdoob/three.js/blob/r186/src/nodes/functions/PhysicalLightingModel.js) · [historical r186 PMREM](https://github.com/mrdoob/three.js/blob/r186/src/extras/PMREMGenerator.js)
 
 ## Mutation, cloning, and disposal
 
@@ -368,7 +383,7 @@ same but the attachment must exist on the active target. [r186 stencil state](ht
 - Swapping a non-null texture needs no material update only when the shader-keyed characteristics are
   unchanged. Set `material.needsUpdate = true` when the replacement changes `Texture.channel`,
   normal-map representation/format, or video-texture decoding.
-  ([revision 186 program parameters](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLPrograms.js))
+  ([revision 187 program parameters](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLPrograms.js))
 - Set `needsUpdate = true` when a shader-keyed feature changes: map presence, transparency, side,
   blending/premultiplied-alpha variant, alpha hashing, dithering, fog/vertex colors, flat shading,
   shadow-map variant, or shader source. Keep it out of hot loops.
@@ -376,10 +391,10 @@ same but the attachment must exist on the active target. [r186 stencil state](ht
   cutoff is a uniform update. Physical-lobe setters similarly invalidate when crossing zero.
   WebGL detects effective environment changes during rendering; an explicit `needsUpdate` after
   changing environment representation is conservative, not a universal requirement.
-  [r186 alpha-test setter](https://github.com/mrdoob/three.js/blob/r186/src/materials/Material.js) · [r186 environment detection](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js)
+  [r187 alpha-test setter](https://github.com/mrdoob/three.js/blob/r187/src/materials/Material.js) · [r187 environment detection](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js)
   ([updating materials](https://threejs.org/manual/en/how-to-update-things.html#materials),
   [`needsUpdate`](https://threejs.org/docs/pages/Material.html#needsUpdate),
-  [revision 186 program parameters](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLPrograms.js))
+  [revision 187 program parameters](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLPrograms.js))
 - Set `texture.needsUpdate = true` after changing texture source data; changing dimensions, format,
   or type after first use requires disposal and a new texture.
 - `material.clone()` copies value objects such as colors but shares texture references. Clone a
@@ -387,7 +402,7 @@ same but the attachment must exist on the active target. [r186 stencil state](ht
 - `material.dispose()` releases material/program resources only. It does not dispose referenced
   textures or geometry and does not remove meshes. Dispose every owned texture (including channel
   clones) and geometry once, after all users have finished; never dispose a shared resource early.
-  ([revision 186 material copy/dispose](https://github.com/mrdoob/three.js/blob/r186/src/materials/Material.js),
+  ([revision 187 material copy/dispose](https://github.com/mrdoob/three.js/blob/r187/src/materials/Material.js),
   [disposal guide](https://threejs.org/manual/en/how-to-dispose-of-objects.html))
 
 ## Draw calls and performance
@@ -401,14 +416,14 @@ same but the attachment must exist on the active target. [r186 stencil state](ht
   vertices otherwise; `materialIndex` selects the array entry. For example, on a `BoxGeometry`,
   `clearGroups(); addGroup(0, 18, 0); addGroup(18, 18, 1);` splits its 36 indices into two draws.
   Ungrouped ranges are omitted when using an array. BoxGeometry's original six groups correspond
-  to +X, −X, +Y, −Y, +Z, −Z. [r186 BoxGeometry](https://github.com/mrdoob/three.js/blob/r186/src/geometries/BoxGeometry.js) · [r186 group rendering](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js)
+  to +X, −X, +Y, −Y, +Z, −Z. [r187 BoxGeometry](https://github.com/mrdoob/three.js/blob/r187/src/geometries/BoxGeometry.js) · [r187 group rendering](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js)
 - Prefer opaque or cutout rendering over blended transparency; minimize overlapping transparent pixels.
 - Disable unused Physical lobes and maps. Budget dynamic lights and shadows with the lighting owner.
 - Measure on target hardware and inspect renderer statistics; do not infer performance from class names.
 
 ## Custom-material boundary
 
-Route custom GLSL declarations, renderer-owned matrix uniforms, shader output conversion, and TSL graphs through the shaders topic in the skill index. `ShaderMaterial` and `RawShaderMaterial` use `WebGLRenderer`; NodeMaterials use `WebGPURenderer`. [r186 node-material exports](https://github.com/mrdoob/three.js/blob/r186/src/materials/nodes/NodeMaterials.js)
+Route custom GLSL declarations, renderer-owned matrix uniforms, shader output conversion, and TSL graphs through the shaders topic in the skill index. `ShaderMaterial` and `RawShaderMaterial` use `WebGLRenderer`; NodeMaterials use `WebGPURenderer`. [r187 node-material exports](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/NodeMaterials.js)
 
 ## Official sources
 
@@ -417,5 +432,5 @@ Route custom GLSL declarations, renderer-owned matrix uniforms, shader output co
 - [MeshPhysicalMaterial](https://threejs.org/docs/pages/MeshPhysicalMaterial.html)
 - [Texture](https://threejs.org/docs/pages/Texture.html)
 - [Color management](https://threejs.org/manual/en/color-management.html)
-- [Revision 186 material sources](https://github.com/mrdoob/three.js/tree/r186/src/materials)
+- [Revision 187 material sources](https://github.com/mrdoob/three.js/tree/r187/src/materials)
 - [Migration guide](https://github.com/mrdoob/three.js/wiki/Migration-Guide)

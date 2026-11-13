@@ -1,9 +1,9 @@
-# Textures and Render Targets — Three.js 0.186.1
+# Textures and Render Targets — Three.js 0.187.0
 
 ## Scope
 
 Use this reference for texture loading and annotation, UV selection, sampling, environment maps, render/depth targets,
-texture ownership, and GPU-memory decisions in 0.186.1. Materials own slot-to-channel and color-role tables; post-processing owns multi-pass composition; shaders own custom sampling.
+texture ownership, and GPU-memory decisions in 0.187.0. Materials own slot-to-channel and color-role tables; post-processing owns multi-pass composition; shaders own custom sampling.
 
 ## Decisions and invariants
 
@@ -16,12 +16,12 @@ texture ownership, and GPU-memory decisions in 0.186.1. Materials own slot-to-ch
 - Configure dimensions, format, wrapping, filtering, mipmaps, and anisotropy before first upload.
 - Materials do not own textures. The application must define shared-resource ownership.
 - A render target owns more than its exposed texture; dispose the target, not only `.texture`.
-- Keep addons and core on 0.186.1 and import addons only through `three/addons/...`.
+- Keep addons and core on 0.187.0 and import addons only through `three/addons/...`.
 
 Color-role rules: [Color management](https://threejs.org/manual/en/color-management.html#input-color-space),
-[`Texture.colorSpace`](https://threejs.org/docs/pages/Texture.html#colorSpace), [r186
-HDRLoader](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/loaders/HDRLoader.js), and
-[r186 EXRLoader](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/loaders/EXRLoader.js).
+[`Texture.colorSpace`](https://threejs.org/docs/pages/Texture.html#colorSpace), [r187
+HDRLoader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/HDRLoader.js), and
+[r187 EXRLoader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/EXRLoader.js).
 
 ## Minimal loading pattern
 
@@ -57,7 +57,7 @@ immediately returns a placeholder `Texture`, useful for a non-null map before co
 progress. For a directly constructed `Texture(image)`, await `image.decode()` (with CORS configured
 before `src` for cross-origin images), then set `texture.needsUpdate = true`; construction alone
 does not signal that image pixels are ready. See [`TextureLoader`](https://threejs.org/docs/pages/TextureLoader.html)
-and [r186 Texture](https://github.com/mrdoob/three.js/blob/r186/src/textures/Texture.js).
+and [r187 Texture](https://github.com/mrdoob/three.js/blob/r187/src/textures/Texture.js).
 
 Await a texture before constructing its material when practical. Adding or removing a map on an already-rendered material changes shader features, so set `material.needsUpdate = true`.
 Replacing one non-null map avoids recompilation only if its shader-keyed characteristics remain unchanged; the materials topic owns those rules.
@@ -77,15 +77,15 @@ uv.setXY(vertexIndex, u, v);
 uv.needsUpdate = true;
 ```
 
-A texture has one UV selector and transform. If material slots need different UV sets or transforms, clone the texture and configure each clone; clones share image data through `texture.source`. Keep every clone and the shared image under explicit lifetime ownership. [r186 Texture.copy](https://github.com/mrdoob/three.js/blob/r186/src/textures/Texture.js)
+A texture has one UV selector and transform. If material slots need different UV sets or transforms, clone the texture and configure each clone; clones share image data through `texture.source`. Keep every clone and the shared image under explicit lifetime ownership. [r187 Texture.copy](https://github.com/mrdoob/three.js/blob/r187/src/textures/Texture.js)
 
-In r186, the canonical source class is `THREE.TextureSource` and its type flag is `isTextureSource`. Replace old `Source`/`isSource` uses; `Source` remains a deprecated compatibility export in this exact release, not a removed API. Ordinary texture loading creates its source automatically; construct `new THREE.TextureSource(image)` only when directly managing source data. [r186 TextureSource and historical alias](https://github.com/mrdoob/three.js/blob/r186/src/textures/TextureSource.js#L230-L261), [r186 public exports](https://github.com/mrdoob/three.js/blob/r186/src/Three.Core.js#L39-L40)
+Use `THREE.TextureSource` and its `isTextureSource` flag, following the r186 rename from `Source`. Loading creates sources automatically; construct `new THREE.TextureSource(image)` only when directly managing source data. Texture clones share this source, so retain the underlying image until all clones retire. [r187 TextureSource](https://github.com/mrdoob/three.js/blob/r187/src/textures/TextureSource.js) · [r187 Texture.copy](https://github.com/mrdoob/three.js/blob/r187/src/textures/Texture.js)
 
 Changing `texture.channel` after a material has rendered changes the shader's required UV
-attribute; set `material.needsUpdate = true` after such a change. r186 WebGL shader parameters
+attribute; set `material.needsUpdate = true` after such a change. r187 WebGL shader parameters
 enable only the UV attributes selected by material texture channels.
-[r186 Texture.channel](https://github.com/mrdoob/three.js/blob/r186/src/textures/Texture.js) ·
-[r186 WebGLPrograms UV selection](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLPrograms.js)
+[r187 Texture.channel](https://github.com/mrdoob/three.js/blob/r187/src/textures/Texture.js) ·
+[r187 WebGLPrograms UV selection](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLPrograms.js)
 
 `texture.offset`, `repeat`, `rotation`, and `center` update its UV transform; offsets are not restricted to `[0, 1]`. Keep `matrixAutoUpdate` enabled unless manually maintaining `texture.matrix`.
 
@@ -97,7 +97,7 @@ consumer, not one mutable transform shared by every sprite. Clones share the ima
 GPU-allocation sharing is backend/sampler dependent, not a portable guarantee of one upload.
 Pad/extrude cells for filtering at every mip level; clamping only protects the outer image edge.
 Do not use repeat wrapping to tile one atlas cell: it repeats the whole atlas.
-[r186 Texture.copy](https://github.com/mrdoob/three.js/blob/r186/src/textures/Texture.js) · [r186 WebGL source/cache keys](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLTextures.js)
+[r187 Texture.copy](https://github.com/mrdoob/three.js/blob/r187/src/textures/Texture.js) · [r187 WebGL source/cache keys](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLTextures.js)
 
 ## Wrapping, filtering, mipmaps, and anisotropy
 
@@ -107,9 +107,16 @@ Do not use repeat wrapping to tile one atlas cell: it repeats the whole atlas.
 - Ordinary textures generate mipmaps when `generateMipmaps` is true, independent of minification filter since r170.
   [`Migration r169→r170`](https://github.com/mrdoob/three.js/wiki/Migration-Guide#169--170)
 - `DataTexture` defaults to nearest filtering and `generateMipmaps = false`; opt into other behavior.
-- `CompressedTexture` cannot generate mipmaps; the container must supply the mip chain.
-- The 0.186.1 `WebGLRenderer` requires WebGL 2, so NPOT textures may use repeat wrapping and mipmaps; do not disable either merely because dimensions are NPOT.
+- Compressed GPU data cannot generate mipmaps; the container must supply the mip chain.
+  `CompressedTexture.mipmaps` now defaults to `[]`, which is not populated image data.
+  [r187 CompressedTexture](https://github.com/mrdoob/three.js/blob/r187/src/textures/CompressedTexture.js)
+- The 0.187.0 `WebGLRenderer` requires WebGL 2, so NPOT textures may use repeat wrapping and mipmaps; do not disable either merely because dimensions are NPOT.
   [`WebGLRenderer`](https://threejs.org/docs/pages/WebGLRenderer.html), [`Migration r162→r163`](https://github.com/mrdoob/three.js/wiki/Migration-Guide#r162--r163)
+- In r187, `texture.mipmapsAutoUpdate` defaults to `true`. With `generateMipmaps = true`,
+  set it to `false` to keep mip storage but stop automatic regeneration while writing levels
+  yourself; it does not generate valid mip contents for you. RenderTarget accepts the same option.
+  Leave PMREM's authored mip chain under the generator's control, not automatic regeneration.
+  [r187 Texture flag](https://github.com/mrdoob/three.js/blob/r187/src/textures/Texture.js) · [r187 RenderTarget options](https://github.com/mrdoob/three.js/blob/r187/src/core/RenderTarget.js) · [r187 WebGL generation](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLTextures.js) · [r187 common uploads](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Textures.js)
 
 ```js
 texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
@@ -185,7 +192,7 @@ function createArrayMaterial() {
 
 For partial array uploads, mutate the backing layer, call `addLayerUpdate(layerIndex)`, then set
 `needsUpdate = true`; first upload must initialize the complete array. Recreate the texture if
-dimensions/format/type change after first use. [r186 DataArrayTexture](https://github.com/mrdoob/three.js/blob/r186/src/textures/DataArrayTexture.js) · [r186 TextureNode.depth](https://github.com/mrdoob/three.js/blob/r186/src/nodes/accessors/TextureNode.js)
+dimensions/format/type change after first use. [r187 DataArrayTexture](https://github.com/mrdoob/three.js/blob/r187/src/textures/DataArrayTexture.js) · [r187 TextureNode.depth](https://github.com/mrdoob/three.js/blob/r187/src/nodes/accessors/TextureNode.js)
 
 ### WebCodecs frames and experimental HTML
 
@@ -223,9 +230,9 @@ portable DOM screenshot utility. The renderer reparents the element into its can
 for paint events; first pixels need a paint before upload. Check support before choosing this
 path, annotate color content, dispose the texture, and restore/remove the owned element during
 teardown. Prefer CanvasTexture for portable generated labels.
-[r186 VideoTexture](https://github.com/mrdoob/three.js/blob/r186/src/textures/VideoTexture.js) · [r186 VideoFrameTexture](https://github.com/mrdoob/three.js/blob/r186/src/textures/VideoFrameTexture.js) · [r186 HTMLTexture](https://github.com/mrdoob/three.js/blob/r186/src/textures/HTMLTexture.js) · [r186 HTML WebGL upload](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLTextures.js) · [r186 HTML WebGPU upload](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgpu/utils/WebGPUTextureUtils.js)
+[r187 VideoTexture](https://github.com/mrdoob/three.js/blob/r187/src/textures/VideoTexture.js) · [r187 VideoFrameTexture](https://github.com/mrdoob/three.js/blob/r187/src/textures/VideoFrameTexture.js) · [r187 HTMLTexture](https://github.com/mrdoob/three.js/blob/r187/src/textures/HTMLTexture.js) · [r187 HTML WebGL upload](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLTextures.js) · [r187 HTML WebGPU upload](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgpu/utils/WebGPUTextureUtils.js)
 
-Use KTX2 for GPU-compressed delivery; the container owns its compressed mip levels. In r186,
+Use KTX2 for GPU-compressed delivery; the container owns its compressed mip levels. In r187,
 `KTX2Loader` derives the texture color space from the KTX2 data-format descriptor: valid sRGB,
 linear, and Display-P3 metadata is preserved, while unspecified/unsupported metadata becomes
 `NoColorSpace`. Keep that result unless the asset metadata is known to be wrong. Reuse one
@@ -250,11 +257,18 @@ async function loadKTX2Texture(renderer, url) {
 // const texture = await loadKTX2Texture(renderer, '/assets/material.ktx2');
 ```
 
-Keep the returned color-space metadata. `detectSupport()` must follow WebGPU initialization; the packaged transcoder defaults are revision-specific. [r186 KTX2Loader](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/loaders/KTX2Loader.js)
+Keep the returned color-space metadata. `detectSupport()` must follow WebGPU initialization; the packaged transcoder defaults are revision-specific. [r187 KTX2Loader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/KTX2Loader.js)
+
+r187's native WebGPU backend uploads `CompressedCubeTexture` face mip chains and also accepts
+uncompressed `RGBAFormat` data in compressed-texture containers (`UnsignedByteType` or
+`HalfFloatType`). This is container/upload support, not arbitrary format/type support or
+GPU compression of raw data; keep the supplied mip levels and validate device format support.
+Do not infer classic `WebGLRenderer` parity from a WebGPU backend change.
+[r187 compressed defaults](https://github.com/mrdoob/three.js/blob/r187/src/textures/CompressedTexture.js) · [r187 WebGPU compressed uploads/formats](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgpu/utils/WebGPUTextureUtils.js)
 
 ## HDR, EXR, environments, and PMREM
 
-Use the 0.186.1 `HDRLoader` name; `RGBELoader` is only a deprecated compatibility subclass. [Migration r179→r180](https://github.com/mrdoob/three.js/wiki/Migration-Guide#179--180)
+Use `HDRLoader`; its rename from `RGBELoader` occurred in r180. [Migration r179→r180](https://github.com/mrdoob/three.js/wiki/Migration-Guide#179--180) · [r187 HDRLoader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/HDRLoader.js)
 
 ```js
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
@@ -274,7 +288,7 @@ For LDR cube images, `CubeTextureLoader.loadAsync([px, nx, py, ny, pz, nz])` ret
 reflection mapping and sRGB annotation already set. All faces must have compatible square
 dimensions. `UltraHDRLoader` from `three/addons/loaders/UltraHDRLoader.js` is another HDR image
 option for supported gain-map JPEGs; retain the loader's radiance annotation. Do not infer color
-space solely from a filename extension. [r186 CubeTextureLoader](https://github.com/mrdoob/three.js/blob/r186/src/loaders/CubeTextureLoader.js) · [r186 UltraHDRLoader](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/loaders/UltraHDRLoader.js)
+space solely from a filename extension. [r187 CubeTextureLoader](https://github.com/mrdoob/three.js/blob/r187/src/loaders/CubeTextureLoader.js) · [r187 UltraHDRLoader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/UltraHDRLoader.js)
 
 For explicit WebGL PMREM ownership, use this alternative to the source-texture assignment above. Start with an existing `WebGLRenderer` and an unused `scene.environment`; keep both alive until the load settles. This source is used only for preprocessing, so it can be disposed afterward. If also used as a background, retain it until that consumer retires.
 
@@ -300,11 +314,33 @@ function disposeEnvironment() {
 }
 ```
 
-`fromEquirectangular()` returns a render target whose lifetime extends beyond the generator's. [r186 PMREMGenerator](https://github.com/mrdoob/three.js/blob/r186/src/extras/PMREMGenerator.js)
+In r187, `fromEquirectangular()`, `fromCubemap()`, and `fromScene()` return cube render targets:
+classic WebGL's generator from `three` returns `WebGLCubeRenderTarget`; the generator from
+`three/webgpu` returns `CubeRenderTarget` for an initialized `WebGPURenderer` (native WebGPU or
+its WebGL backend). Each returned target belongs to the caller and survives `generator.dispose()`.
+The helper above retains its `source`, `envTarget`, and `disposeEnvironment()` bindings; the
+source is retired after preprocessing, while the owning target stays live until IBL is detached.
+[r187 WebGL PMREM lifetime](https://github.com/mrdoob/three.js/blob/r187/src/extras/PMREMGenerator.js) · [r187 node PMREM lifetime](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/extras/PMREMGenerator.js)
 
-r186 PMREM uses a Golden-Angle spiral blur for `fromScene()` with nonzero `sigma`; recheck blurred scene environments when upgrading rather than assuming identical appearance. The output remains packed cube-UV with `CubeUVReflectionMapping` in both renderer paths. Do not replace it with a later-release mapping/layout. [r186 WebGL spiral blur](https://github.com/mrdoob/three.js/blob/r186/src/extras/PMREMGenerator.js#L564-L577), [r186 WebGL cube-UV output](https://github.com/mrdoob/three.js/blob/r186/src/extras/PMREMGenerator.js#L717-L720), [r186 common spiral blur](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/extras/PMREMGenerator.js#L668-L673), [r186 common cube-UV output](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/extras/PMREMGenerator.js#L850-L854)
+Migration: r186's packed cube-UV PMREM layout and `CubeUVReflectionMapping` were removed in r187.
+Generated textures are cube maps marked `isPMREMTexture` with prefiltered mip levels, not a 2D
+atlas. Rebaseline material appearance and procedural `fromScene()` blur under fixed lighting,
+exposure, and tone mapping; the filtering quality and roughness ramp changed.
+[186→187 migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#186--187) · [r187 WebGL generation](https://github.com/mrdoob/three.js/blob/r187/src/extras/PMREMGenerator.js) · [r187 node generation](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/extras/PMREMGenerator.js)
 
-With `WebGPURenderer`, assign the HDR/EXR source directly and retain it until every environment/background consumer is retired; let the renderer preprocess it. Do not pass a WebGL PMREM target into that path. [r186 WebGPU environment example](https://github.com/mrdoob/three.js/blob/r186/examples/webgpu_loader_gltf.html)
+Custom WebGL shaders must use `samplerCube` plus a direction and explicit mip sampling, not
+2D atlas coordinates. The r187 roughness-to-LOD mapping is
+`maxLod * r * (2.0 - r)` with `r = clamp(roughness, 0.0, 1.0)` and
+`maxLod = envTarget.texture.mipmaps.length - 1`; use the generated mip count, not a full-chain
+assumption. Node shaders should use `pmremTexture(envTarget.texture, directionNode, roughnessNode)`
+from `three/tsl` for roughness-aware cube
+sampling; ordinary `texture()`/UV sampling is not that operation.
+[r187 cube sampler/LOD mapping](https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderChunk/envmap_common_pars_fragment.glsl.js) · [r187 PBR sampling](https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderChunk/envmap_physical_pars_fragment.glsl.js) · [r187 PMREMNode](https://github.com/mrdoob/three.js/blob/r187/src/nodes/pmrem/PMREMNode.js)
+
+With `WebGPURenderer`, assigning the HDR/EXR source directly remains the simple path: retain it
+until all environment/background consumers retire and let the renderer preprocess it. Explicit
+preprocessing must use its own generator/target classes, never a classic WebGL PMREM target.
+[r187 PMREMNode preprocessing](https://github.com/mrdoob/three.js/blob/r187/src/nodes/pmrem/PMREMNode.js)
 
 Clear `scene.environment` and `scene.background` before disposing their final owned texture. If an explicit PMREM target is used, dispose it after its last consumer; dispose the generator after preprocessing. Materials own environment response; lighting owns scene/background intensity and orientation.
 
@@ -334,7 +370,7 @@ function createRoomEnvironment(renderer) {
 ```
 
 Use `PMREMGenerator` from `three/webgpu` with an initialized `WebGPURenderer` for its node path,
-not the WebGL generator/target. [r186 RoomEnvironment](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/environments/RoomEnvironment.js) · [r186 common PMREMGenerator](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/extras/PMREMGenerator.js)
+not the WebGL generator/target. [r187 RoomEnvironment](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/environments/RoomEnvironment.js) · [r187 common PMREMGenerator](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/extras/PMREMGenerator.js)
 
 ## Render and depth targets
 
@@ -373,8 +409,8 @@ gl_FragColor = result;
 
 Include tone mapping only when that final pass should apply renderer tone mapping. Do not apply final output conversion blindly to intermediate targets.
 See [output color space](https://threejs.org/manual/en/color-management.html#output-color-space),
-[`RenderTarget`](https://threejs.org/docs/pages/RenderTarget.html), and [r186
-RenderTarget source](https://github.com/mrdoob/three.js/blob/r186/src/core/RenderTarget.js).
+[`RenderTarget`](https://threejs.org/docs/pages/RenderTarget.html), and [r187
+RenderTarget source](https://github.com/mrdoob/three.js/blob/r187/src/core/RenderTarget.js).
 
 For MRT, construct `new THREE.RenderTarget(width, height, { count: 2 })` and use
 `.textures[0]`/`.textures[1]`; `WebGLMultipleRenderTargets` is obsolete. The pass must explicitly
@@ -382,7 +418,16 @@ write each attachment using matching GLSL outputs or a WebGPU `mrt(...)` node; a
 attachments alone does not produce multiple meaningful outputs. Never sample an attachment
 while rendering into that same attachment: exclude its consumers from the capture or ping-pong
 between targets. MSAA color resolves and storage are separate concerns; see the storage rules below.
-[r186 RenderTarget](https://github.com/mrdoob/three.js/blob/r186/src/core/RenderTarget.js)
+[r187 RenderTarget](https://github.com/mrdoob/three.js/blob/r187/src/core/RenderTarget.js)
+
+For r187 `WebGPURenderer` (`THREE` imported from `three/webgpu`), a depth-only pass uses
+`new THREE.RenderTarget(width, height, { count: 0, depthTexture: new THREE.DepthTexture(width, height) })`.
+There are no color attachments: do not read `.texture` or sample color from it; consume
+`target.depthTexture`, clear its consumers on teardown, and dispose the owning target once.
+The explicit depth attachment supplies dimensions. This option is not a classic
+`WebGLRenderer` depth-only support guarantee; disabling material `colorWrite` is a different
+operation from omitting color attachments.
+[r187 RenderTarget count/ownership](https://github.com/mrdoob/three.js/blob/r187/src/core/RenderTarget.js) · [r187 depth-only sizing](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Textures.js) · [r187 WebGPU pass attachments](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgpu/WebGPUBackend.js)
 
 ### Dynamic cube reflections
 
@@ -422,7 +467,7 @@ function createCubeReflection(renderer, scene, object, material) {
 
 Update only when the reflection changes, not necessarily every frame. With `WebGPURenderer`,
 use `CubeRenderTarget` from `three/webgpu` and `await renderer.init()` before synchronous
-`CubeCamera.update()`. [r186 CubeCamera](https://github.com/mrdoob/three.js/blob/r186/src/cameras/CubeCamera.js)
+`CubeCamera.update()`. [r187 CubeCamera](https://github.com/mrdoob/three.js/blob/r187/src/cameras/CubeCamera.js)
 
 ### TSL sampling coordinates
 
@@ -433,23 +478,30 @@ Supplying explicit coordinates, such as `texture(map, uv(1))` or
 rotation are not additionally applied unless requested with `.setUpdateMatrix(true)`.
 Import `texture`/`uv` from `three/tsl` and NodeMaterials from `three/webgpu`; graph authoring
 belongs to the shaders topic in the skill index.
-[r186 TextureNode transform selection](https://github.com/mrdoob/three.js/blob/r186/src/nodes/accessors/TextureNode.js)
+[r187 TextureNode transform selection](https://github.com/mrdoob/three.js/blob/r187/src/nodes/accessors/TextureNode.js)
 
 ### Viewport units
 
-Set `target.viewport` and `target.scissor` in target pixels; neither should be multiplied by canvas DPR. In common `Renderer`/`WebGPURenderer`, canvas viewport/scissor use logical pixels and the renderer applies its pixel ratio, while offscreen targets use a ratio of `1`. `renderer.setViewport()` configures the canvas target, not the currently bound offscreen target. [r186 common target scaling](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js#L1763-L1787), [r186 setViewport](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js#L2330-L2344)
+Set `target.viewport` and `target.scissor` in target pixels; do not multiply by canvas DPR.
+In common `Renderer`/`WebGPURenderer`, canvas viewport/scissor use logical pixels and offscreen
+targets use a ratio of `1`; `renderer.setViewport()` configures the canvas target, not a bound
+offscreen target. Configure the offscreen target's own rectangles before binding it.
+[r187 common target scaling/setters](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js)
 
-For r186 `WebGLRenderer`, `setRenderTarget(target)` copies the target-pixel viewport/scissor, but direct `renderer.setViewport()`/`setScissor()` still apply renderer DPR even while a target is bound. Configure the target rectangles before binding it instead of assuming the common-renderer setter behavior. [r186 WebGL setters](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js#L799-L858), [r186 WebGL target binding](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js#L3041-L3049)
+In r187 classic `WebGLRenderer`, direct `setViewport()` and `setScissor()` also use target pixels
+while a render target is bound; DPR scaling now applies only to the canvas. Remove compensating
+DPR multipliers from offscreen calls. `setRenderTarget(target)` copies the target's pixel rectangles.
+[186→187 migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#186--187) · [r187 WebGL setters/target binding](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js)
 
 ### Multisample storage
 
-`RenderTarget` has `storeMultisampledColorBuffer`, `storeMultisampledDepthBuffer`, and `storeMultisampledStencilBuffer`, all defaulting to `true`. Set color storage to `false` only for a fully redrawn pass whose consumers read resolved color; preserve it when accumulating without clearing or when transmission needs a mid-pass framebuffer copy. In WebGPU, sampled multisampled depth is not resolved: keep depth storage `true` for depth-based effects. Depth/stencil can be discarded only when no later consumer needs those multisampled values. Storage flags are distinct from `resolveColorBuffer`/`resolveDepthBuffer`/`resolveStencilBuffer`; WebGPU does not support depth resolves. Do not assume identical bandwidth savings across backends. [r186 storage/resolve contract](https://github.com/mrdoob/three.js/blob/r186/src/core/RenderTarget.js#L175-L251), [r186 WebGPU discard selection](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgpu/WebGPUBackend.js#L948-L951), [r186 WebGL multisample handling](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLTextures.js#L2342-L2396)
+`RenderTarget` has `storeMultisampledColorBuffer`, `storeMultisampledDepthBuffer`, and `storeMultisampledStencilBuffer`, all defaulting to `true`. Set color storage to `false` only for a fully redrawn pass whose consumers read resolved color; preserve it when accumulating without clearing or when transmission needs a mid-pass framebuffer copy. In WebGPU, sampled multisampled depth is not resolved: keep depth storage `true` for depth-based effects. Depth/stencil can be discarded only when no later consumer needs those multisampled values. Storage flags are distinct from `resolveColorBuffer`/`resolveDepthBuffer`/`resolveStencilBuffer`; WebGPU does not support depth resolves. Do not assume identical bandwidth savings across backends. [r187 storage/resolve contract](https://github.com/mrdoob/three.js/blob/r187/src/core/RenderTarget.js), [r187 WebGPU discard selection](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgpu/WebGPUBackend.js), [r187 WebGL multisample handling](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLTextures.js)
 
 ### Shared depth ownership
 
-In common `Renderer`/`WebGPURenderer`, attaching a `DepthTexture` with no owner records that target in `depthTexture.renderTarget`; another target can borrow it without taking ownership. Keep attachment dimensions and sample counts compatible and resize them together. The common renderer resizes/releases the depth allocation only for its recorded owner. Retire borrowing targets before disposing or resizing that owner; do not separately dispose its depth texture. [r186 depth attachment ownership](https://github.com/mrdoob/three.js/blob/r186/src/core/RenderTarget.js#L335-L340), [r186 depth resize/sample handling](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Textures.js#L110-L168), [r186 owner-only depth release](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Textures.js#L550-L578)
+In common `Renderer`/`WebGPURenderer`, attaching a `DepthTexture` with no owner records that target in `depthTexture.renderTarget`; another target can borrow it without taking ownership. Keep attachment dimensions and sample counts compatible and resize them together. The common renderer resizes/releases the depth allocation only for its recorded owner. Retire borrowing targets before disposing or resizing that owner; do not separately dispose its depth texture. [r187 depth attachment ownership](https://github.com/mrdoob/three.js/blob/r187/src/core/RenderTarget.js), [r187 depth resize/sample handling](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Textures.js), [r187 owner-only depth release](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Textures.js)
 
-This is not a portable `WebGLRenderer` lifetime guarantee: disposing a WebGL target disposes its attached depth texture regardless of `depthTexture.renderTarget`. Prefer a separate depth attachment per target there; never dispose one target while another live target still consumes its shared depth. [r186 WebGL depth release](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLTextures.js#L409-L419)
+This is not a portable `WebGLRenderer` lifetime guarantee: disposing a WebGL target disposes its attached depth texture regardless of `depthTexture.renderTarget`. Prefer a separate depth attachment per target there; never dispose one target while another live target still consumes its shared depth. [r187 WebGL depth release](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLTextures.js)
 
 ## Ownership, disposal, and memory
 
@@ -478,5 +530,5 @@ Atlases reduce state changes but require padding and careful mips/repeat. Sharin
 `renderer.info.memory.textures` is a resource count, not a byte measurement.
 
 Official lifecycle guidance: [disposing objects](https://threejs.org/manual/en/how-to-dispose-of-objects.html#textures),
-[`RenderTarget.dispose`](https://threejs.org/docs/pages/RenderTarget.html#dispose), and [r186
-render-target texture management](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Textures.js).
+[`RenderTarget.dispose`](https://threejs.org/docs/pages/RenderTarget.html#dispose), and [r187
+render-target texture management](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Textures.js).

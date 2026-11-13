@@ -1,4 +1,4 @@
-# Asset Pipeline — Three.js 0.186.1
+# Asset Pipeline — Three.js 0.187.0
 
 ## Scope and prerequisites
 
@@ -8,7 +8,7 @@ asset loading through the skill index. React component/cache ownership belongs t
 Fiber through that index; performance owns measurement. Do not install these tools in the
 browser bundle.
 
-Baseline: `three@0.186.1`, `@gltf-transform/cli@4.5.1`, and `gltfjsx@6.5.3`.
+Baseline: `three@0.187.0`, `@gltf-transform/cli@4.5.1`, and `gltfjsx@6.5.3`.
 The CLI requires Node >=20; use this repository's Node >=22 baseline. Commands below pin the
 entry package; commit a tool workspace lockfile as well for repeatable transitive dependencies.
 The CLI uses native Sharp/libvips for image work: install supported platform binaries and permit
@@ -124,7 +124,7 @@ uses a 1–100 scale; normal/data textures may need a different quality policy f
 The CLI uses material slots to infer transfer functions: base-color/emissive are sRGB, scalar maps
 are data. Keep roles correct in the source; do not mark normal/roughness/metalness as sRGB.
 [4.5.1 texture commands](https://unpkg.com/@gltf-transform/cli@4.5.1/src/cli.ts) ·
-[r186 KTX2 transcode targets](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/loaders/KTX2Loader.js)
+[r187 KTX2 transcode targets](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/KTX2Loader.js)
 
 ### KTX2 prerequisites and slot-aware conversion
 
@@ -189,7 +189,7 @@ Inspect the final `extensionsRequired` and test on the actual renderer/browser. 
 setup, decoder assets, readiness, worker sharing, late results, and teardown through **asset
 loading in the skill index**, not a second configuration recipe here.
 
-| Delivered feature | Three.js 0.186.1 requirement |
+| Delivered feature | Three.js 0.187.0 requirement |
 | --- | --- |
 | `KHR_draco_mesh_compression` | `DRACOLoader` attached to GLTFLoader. |
 | `EXT_meshopt_compression` or `KHR_meshopt_compression` | `MeshoptDecoder` attached. CLI 4.5.1's preset emits EXT. |
@@ -201,8 +201,15 @@ WebGPU uses the same loaders: await renderer initialization before KTX2 support 
 completion is not a guarantee that uploads/shader compilation have finished; evaluate first-use
 latency separately. Retain animation/metadata needed by the application, and assign ownership of
 GPU resources, decoded bitmaps, cache entries, and decoder workers.
-[r186 GLTFLoader](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/loaders/GLTFLoader.js) ·
-[r186 KTX2Loader](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/loaders/KTX2Loader.js)
+[r187 GLTFLoader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/GLTFLoader.js) ·
+[r187 KTX2Loader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/KTX2Loader.js)
+
+In r187, GLTFLoader parses embedded KTX2 bufferViews directly, without a Blob URL;
+that is a runtime loader change, not a reason to omit Basis assets/support detection.
+For offline delivery, self-host every external buffer/image and exact-version decoder
+JS/WASM file, including files resolved relative to addon modules. A GLB is not proof
+that it has no external references. Test the final resource tree with external network
+access disabled; HTTP cache hints are not an offline-delivery guarantee.
 
 ## Scripted pipelines
 
@@ -296,7 +303,7 @@ into lossy simplification; values are explicit because CLI defaults differ from 
 `--instance`/`--instanceall` also trigger the asset transform, not just JSX restructuring.
 [6.5.3 actual transform ordering/codecs](https://unpkg.com/gltfjsx@6.5.3/src/utils/transform.js)
 
-This generator bundles Three 0.159.0 and glTF Transform 4.1.0 internally; it is not an r186
+This generator bundles Three 0.159.0 and glTF Transform 4.1.0 internally; it is not an r187
 extension-compatibility guarantee. Use an uncompressed compatible input and validate/inspect the
 output independently with CLI 4.5.1. The CLI catches some errors without a failing exit status:
 require expected nonempty outputs as well. Generated code uses drei `useGLTF`, preload, and

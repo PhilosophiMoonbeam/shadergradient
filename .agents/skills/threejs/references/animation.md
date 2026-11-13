@@ -1,4 +1,4 @@
-# Animation — Three.js 0.186.1
+# Animation — Three.js 0.187.0
 
 ## Scope
 
@@ -9,11 +9,11 @@ returns an `Object3D` root and its `AnimationClip[]`.
 
 ## Decisions and invariants
 
-- Target Three.js 0.186.1 exactly.
+- Target Three.js 0.187.0 (r187) exactly.
 - Use `THREE.Timer`, not deprecated `Clock`. `Clock` was deprecated in r183;
-  `Timer` is a core export in 0.186.1.
+  `Timer` is a core export in 0.187.0.
   [r182 → r183 migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#182--183)
-  [r186 Timer](https://github.com/mrdoob/three.js/blob/r186/src/core/Timer.js)
+  [r187 Timer](https://github.com/mrdoob/three.js/blob/r187/src/core/Timer.js)
 - Connect the timer to `document` for Page Visibility handling, update it once at
   the start of each frame, then reuse that frame's delta and elapsed values.
 - Times, clip durations, mixer updates, fades, and warps use seconds.
@@ -21,9 +21,12 @@ returns an `Object3D` root and its `AnimationClip[]`.
   actions may use `clipAction()`'s optional alternative root. Use separate mixers
   for independently timed roots. An action is the mixer's cached playback
   control for one clip/root pair.
-  [r186 AnimationMixer](https://github.com/mrdoob/three.js/blob/r186/src/animation/AnimationMixer.js)
-- For each track, `values.length / times.length` must equal the property's value
-  size. Times must be sorted in nondecreasing order.
+  [r187 AnimationMixer](https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationMixer.js)
+- For ordinary tracks, `values.length / times.length` must equal the property's
+  value size. Loader-created glTF cubic-spline tracks instead store an incoming
+  tangent, value, and outgoing tangent per key. Times must be sorted in
+  nondecreasing order.
+  [r187 spline track layout](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/GLTFLoader.js)
 - Update a mixer before applying procedural overrides to properties also driven
   by that mixer. Otherwise the mixer overwrites the procedural value.
 
@@ -73,18 +76,18 @@ function disposeAnimation() {
 ```
 
 `renderer.setAnimationLoop()` is the renderer-managed loop and also supports XR.
-The official r186 blending example combines it with `Timer` and
+The official r187 blending example combines it with `Timer` and
 `AnimationMixer.update()`.
-[r186 blending example](https://github.com/mrdoob/three.js/blob/r186/examples/webgl_animation_skinning_blending.html)
+[r187 blending example](https://github.com/mrdoob/three.js/blob/r187/examples/webgl_animation_skinning_blending.html)
 This helper stops playback and releases mixer/timer bindings, not the root's resources
 or renderer. The shown loop uses `WebGLRenderer`; for common `Renderer`/`WebGPURenderer`,
 await `renderer.setAnimationLoop(null)` before subsystem teardown and await
-`renderer.dispose()` at final application retirement. [r186 common loop/disposal](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js)
+`renderer.dispose()` at final application retirement. [r187 common loop/disposal](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js)
 
 ## Tracks, bindings, and clips
 
 Use one value per key for scalar, boolean, and string tracks; three for vectors
-and colors; four for quaternions. Quaternion samples must be normalized. [r186 QuaternionKeyframeTrack](https://github.com/mrdoob/three.js/blob/r186/src/animation/tracks/QuaternionKeyframeTrack.js)
+and colors; four for quaternions. Quaternion samples must be normalized. [r187 QuaternionKeyframeTrack](https://github.com/mrdoob/three.js/blob/r187/src/animation/tracks/QuaternionKeyframeTrack.js)
 
 Track paths bind relative to the action's root: `.position[y]` addresses one
 component, `.material.opacity` a material field, `Hips.position` a named
@@ -93,8 +96,8 @@ against the loaded hierarchy; a clip from another rig is not automatically
 retargeted. Numeric color samples are in the material's working color space
 (normally Linear-sRGB), not encoded sRGB bytes. Opacity animation needs a material
 configured for transparency before playback.
-[r186 binding paths](https://github.com/mrdoob/three.js/blob/r186/src/animation/PropertyBinding.js),
-[r186 color management](https://github.com/mrdoob/three.js/blob/r186/src/math/ColorManagement.js)
+[r187 binding paths](https://github.com/mrdoob/three.js/blob/r187/src/animation/PropertyBinding.js),
+[r187 color management](https://github.com/mrdoob/three.js/blob/r187/src/math/ColorManagement.js)
 
 ```js
 const opacity = new THREE.NumberKeyframeTrack('.material.opacity', [0, 1], [1, 0]);
@@ -107,20 +110,20 @@ const smile = new THREE.NumberKeyframeTrack('.morphTargetInfluences[smile]', [0,
 
 Morph influences are numbers; never use `StringKeyframeTrack` for them. A named
 morph binding resolves through `morphTargetDictionary`.
-[r186 PropertyBinding](https://github.com/mrdoob/three.js/blob/r186/src/animation/PropertyBinding.js)
-[r186 Mesh morph fields](https://github.com/mrdoob/three.js/blob/r186/src/objects/Mesh.js)
+[r187 PropertyBinding](https://github.com/mrdoob/three.js/blob/r187/src/animation/PropertyBinding.js)
+[r187 Mesh morph fields](https://github.com/mrdoob/three.js/blob/r187/src/objects/Mesh.js)
 
 Use `InterpolateLinear`, `InterpolateSmooth`, `InterpolateDiscrete`, or
 `InterpolateBezier` only when appropriate for the track. Boolean and string tracks
 are discrete; keep quaternion tracks on quaternion interpolation, not componentwise
 Bézier curves. `InterpolateSmooth` is not glTF `CUBICSPLINE`; loader-created spline
-tracks use specialized interpolants. [r186 KeyframeTrack](https://github.com/mrdoob/three.js/blob/r186/src/animation/KeyframeTrack.js)
+tracks use specialized interpolants. [r187 KeyframeTrack](https://github.com/mrdoob/three.js/blob/r187/src/animation/KeyframeTrack.js)
 
 Pass `-1` as clip duration to infer it from the final track keys. Calling
 `clip.resetDuration()` recalculates duration; it does not seek. Seek one action
 with `action.reset()` or `action.time = 0`, and seek the whole mixer with
 `mixer.setTime(0)`.
-[r186 AnimationClip](https://github.com/mrdoob/three.js/blob/r186/src/animation/AnimationClip.js)
+[r187 AnimationClip](https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationClip.js)
 
 ### Clip lookup and editing
 
@@ -134,23 +137,24 @@ fractional value sizes, but does not prove the size matches the bound property.
 returns a clone containing existing keys in the half-open frame range and shifts
 the earliest retained key to zero. It neither resamples nor inserts boundary
 poses. For example, frames `[0, 31)` at 30 fps retain keys at 0 and 1 seconds.
-Check retained keys and duration before playback. In r186, `subclip()` and
-`optimize()` do not compact Bézier tangent arrays with their keys; do not use them
-to edit authored Bézier tracks without rebuilding matching tangent data.
-[r186 subclip](https://github.com/mrdoob/three.js/blob/r186/src/animation/AnimationUtils.js#L173-L252),
-[r186 validation and optimization](https://github.com/mrdoob/three.js/blob/r186/src/animation/KeyframeTrack.js#L403-L596)
+Check retained keys and duration before playback. In r187, `subclip()` and
+`optimize()` still do not compact Bézier tangent arrays with their keys; do not use
+them to edit authored Bézier tracks without rebuilding matching tangent data.
+This limitation is separate from the corrected `shift()` behavior below.
+[r187 subclip](https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationUtils.js),
+[r187 validation and optimization](https://github.com/mrdoob/three.js/blob/r187/src/animation/KeyframeTrack.js)
 
 ### Authored Bézier tangents
 
-r186 `InterpolateBezier` uses explicit 2D control points, not derivative slopes.
+r187 `InterpolateBezier` uses explicit 2D control points, not derivative slopes.
 For `N` keys and property size `S`, each `settings.inTangents`/`outTangents`
 `Float32Array` has `N * S * 2` entries: one `[time, value]` pair per key and
 component. The previous key's outgoing point and next key's incoming point define
 each segment. Set these arrays before `mixer.clipAction()` or `createInterpolant()`;
 without both arrays the Bézier interpolant falls back to linear interpolation.
-[r186 tangent factory](https://github.com/mrdoob/three.js/blob/r186/src/animation/KeyframeTrack.js#L154-L177),
-[r186 control-point layout and evaluation](https://github.com/mrdoob/three.js/blob/r186/src/math/interpolants/BezierInterpolant.js#L3-L75),
-[r186 action interpolant creation](https://github.com/mrdoob/three.js/blob/r186/src/animation/AnimationAction.js#L33-L44)
+[r187 tangent factory](https://github.com/mrdoob/three.js/blob/r187/src/animation/KeyframeTrack.js),
+[r187 control-point layout and evaluation](https://github.com/mrdoob/three.js/blob/r187/src/math/interpolants/BezierInterpolant.js),
+[r187 action interpolant creation](https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationAction.js)
 
 This scalar track eases opacity from 0 to 1. Use it on a transparent material;
 construct the clip and action only after its tangent settings are assigned:
@@ -171,11 +175,17 @@ function createBezierTrack() {
 }
 ```
 
+r187 `track.shift(seconds)` shifts both key times and each Bézier control point's
+time coordinate, leaving value coordinates unchanged. Do not shift tangent times
+again in application code. `track.scale(factor)` similarly scales key/control
+times; neither operation is a tangent-array trimming/compaction API.
+[r187 shift/scale and tangent helpers](https://github.com/mrdoob/three.js/blob/r187/src/animation/KeyframeTrack.js)
+
 ### FBX clips on one timeline
 
 For an FBX file whose animation stacks define separate ranges on a shared
 timeline, set `loader.trimAnimationClips = true` on an `FBXLoader` instance before
-loading. The default is `false`. When a stack has `LocalStop > LocalStart`, r186
+loading. The default is `false`. When a stack has `LocalStop > LocalStart`, r187
 keeps keys inside that range and shifts them to start at time zero; tracks with
 no keys in the range are discarded. It does not synthesize boundary keys, so
 check first/last poses and bindings against the authored ranges. Select the
@@ -183,9 +193,9 @@ returned root's `animations` by clip name rather than assuming index zero is the
 wanted clip. Multiple stacks are clips; multiple layers within one stack remain
 unsupported and subsequent layers are ignored. Loading, cancellation, and root
 resource ownership remain asset-loading concerns.
-[r186 option/default](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/loaders/FBXLoader.js#L89-L97),
-[r186 stacks and clip ranges](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/loaders/FBXLoader.js#L2911-L2967),
-[r186 key trimming](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/loaders/FBXLoader.js#L2971-L3016)
+[r187 option/default](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/FBXLoader.js),
+[r187 stacks and clip ranges](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/FBXLoader.js),
+[r187 key trimming](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/FBXLoader.js)
 
 ## Actions, loops, and events
 
@@ -210,7 +220,7 @@ weights combine when actions target the same binding.
 Listen for mixer `loop` and `finished` events when application state depends on
 playback completion. Keep each listener function so teardown can call
 `mixer.removeEventListener(type, listener)`.
-[r186 AnimationAction](https://github.com/mrdoob/three.js/blob/r186/src/animation/AnimationAction.js)
+[r187 AnimationAction](https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationAction.js)
 
 `action.time` seeks within one clip; use `mixer.update(0)` to evaluate the
 new pose without advancing time. `action.timeScale = -1` plays backward; for
@@ -219,8 +229,8 @@ negative time scale before playing. `paused = true` freezes sampling time while
 retaining the current weighted contribution. `stop()` releases the action's
 bindings, restoring their original values when no other active action owns them;
 it is not equivalent to holding the last pose.
-[r186 action time and activation](https://github.com/mrdoob/three.js/blob/r186/src/animation/AnimationAction.js),
-[r186 binding restoration](https://github.com/mrdoob/three.js/blob/r186/src/animation/AnimationMixer.js)
+[r187 action time and activation](https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationAction.js),
+[r187 binding restoration](https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationMixer.js)
 
 ## Safe fades and additive layers
 
@@ -236,14 +246,14 @@ function crossFade(from, to, seconds) {
 Passing `true` as the final argument temporarily warps both time scales to align
 clips of different durations. Enable it only when that synchronization is
 wanted. A plain `to.play()` is unsafe if the target previously finished, faded,
-or was disabled. [r186 blending example](https://github.com/mrdoob/three.js/blob/r186/examples/webgl_animation_skinning_blending.html)
+or was disabled. [r187 blending example](https://github.com/mrdoob/three.js/blob/r187/examples/webgl_animation_skinning_blending.html)
 
 For a one-sided entrance, prepare the target the same way, then call
 `to.fadeIn(seconds).play()` instead of scheduling a crossfade. Pair it with
 `from.fadeOut(seconds)` for an explicit handoff, or use `crossFadeTo()`, not both.
 Fades multiply the action's base weight; they do not activate an action or
 rewind a previously completed one. Avoid fading an action to itself.
-[r186 fading](https://github.com/mrdoob/three.js/blob/r186/src/animation/AnimationAction.js)
+[r187 fading](https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationAction.js)
 
 Convert a cloned clip before creating its action because conversion mutates the
 clip and establishes additive blend mode:
@@ -259,7 +269,14 @@ additiveAction.setEffectiveWeight(0.35).play();
 Choose the reference frame, reference clip, and frames-per-second to match the
 source data. The utility omits boolean and string tracks. Do not convert a clip
 already used by normal actions.
-[r186 AnimationUtils](https://github.com/mrdoob/three.js/blob/r186/src/animation/AnimationUtils.js)
+For a reference time between glTF `CUBICSPLINE` keys, r187 samples with the
+track's own interpolant and copies its actual result buffer, rather than supplying
+a buffer sized for tangent/value/tangent storage. Endpoint references use the key
+value; additive conversion offsets target values, not their derivative tangents.
+Keep the loader's specialized interpolant factory; do not replace it with
+`InterpolateSmooth` or manually slice its sampled result as if it held tangents.
+[r187 additive spline sampling](https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationUtils.js),
+[r187 glTF spline interpolants](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/GLTFLoader.js)
 
 ### Continuous weighted blending
 
@@ -268,7 +285,7 @@ the input changes. Compatible tracks mix their sampled values; weights do not
 synchronize footfalls or clip phases. Choose compatible clips or align their
 timing deliberately. Normal blending uses the original bound value for any
 remaining weight below one; weights above one are normalized per binding.
-[r186 PropertyMixer weights](https://github.com/mrdoob/three.js/blob/r186/src/animation/PropertyMixer.js)
+[r187 PropertyMixer weights](https://github.com/mrdoob/three.js/blob/r187/src/animation/PropertyMixer.js)
 
 <!-- check: animation-weighted-blend -->
 ```js
@@ -307,7 +324,7 @@ For another independently posed skinned character, use
 every required bone. Clips can be shared; cloned skinned hierarchies get independent
 skeletons but still share geometry and materials. Retiring one character must not
 dispose resources still used by the others.
-[r186 SkeletonUtils ownership](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/utils/SkeletonUtils.js#L384-L427)
+[r187 SkeletonUtils ownership](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/utils/SkeletonUtils.js)
 
 ## Skeletons and procedural bones
 
@@ -322,8 +339,15 @@ procedural bone override after `mixer.update(delta)` and before rendering. If th
 motion must blend instead of replace a channel, author a compatible additive
 clip. Attachments may be parented to a cached bone; set their local transform for
 that bone's space.
-[r186 AnimationMixer update](https://github.com/mrdoob/three.js/blob/r186/src/animation/AnimationMixer.js)
-[r186 SkinnedMesh](https://github.com/mrdoob/three.js/blob/r186/src/objects/SkinnedMesh.js)
+[r187 AnimationMixer update](https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationMixer.js)
+[r187 SkinnedMesh](https://github.com/mrdoob/three.js/blob/r187/src/objects/SkinnedMesh.js)
+
+A skeleton owns its bone-data textures, not the character's geometry/material.
+At final character retirement, dispose each distinct owned skeleton once after
+its last skinned-mesh consumer. r187 `skeleton.dispose()` also releases its
+previous-frame bone texture used for velocity; do not dispose that internal
+texture separately. Mixer teardown alone does not release skeleton GPU data.
+[r187 Skeleton texture ownership/disposal](https://github.com/mrdoob/three.js/blob/r187/src/objects/Skeleton.js)
 
 ## Morph targets
 
@@ -366,7 +390,7 @@ function createScaleApproach(object) {
 }
 ```
 
-[r186 MathUtils.damp](https://github.com/mrdoob/three.js/blob/r186/src/math/MathUtils.js)
+[r187 MathUtils.damp](https://github.com/mrdoob/three.js/blob/r187/src/math/MathUtils.js)
 
 ## WebGPU and TSL boundary
 
@@ -380,8 +404,8 @@ TSL `time` and `deltaTime` are renderer-updated seconds. `oscSine`, `oscSquare`,
 their time input (default `time`); `oscSine(time.mul(0.5))` has a two-second period.
 They can animate color as well as geometry without a JavaScript time-uniform
 assignment on every frame.
-[r186 timer nodes](https://github.com/mrdoob/three.js/blob/r186/src/nodes/utils/Timer.js),
-[r186 oscillators](https://github.com/mrdoob/three.js/blob/r186/src/nodes/utils/Oscillators.js)
+[r187 timer nodes](https://github.com/mrdoob/three.js/blob/r187/src/nodes/utils/Timer.js),
+[r187 oscillators](https://github.com/mrdoob/three.js/blob/r187/src/nodes/utils/Oscillators.js)
 
 Renderer time is independent of an application's `Timer` and mixer time.
 An explicitly controlled uniform is appropriate when GPU motion must share a
@@ -406,14 +430,14 @@ function createRippleMaterial() {
 }
 ```
 
-Do not assume `positionLocal` inside r186's separately built `positionNode`
+Do not assume `positionLocal` inside r187's separately built `positionNode`
 contains prior skinning, morphing, batching, or instancing. `positionGeometry`
 reads the raw attribute; using it also replaces those transforms unless the
 graph explicitly composes them. Route deformation of animated rigs to shaders
 and TSL through the index. GPU displacement does not update CPU bounds or
 raycasting: expand bounds conservatively and use a matching CPU proxy if needed.
-[r186 position sub-build](https://github.com/mrdoob/three.js/blob/r186/src/materials/nodes/NodeMaterial.js#L766-L810),
-[r186 sub-build isolation](https://github.com/mrdoob/three.js/blob/r186/src/nodes/core/SubBuildNode.js),
+[r187 position sub-build](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/NodeMaterial.js),
+[r187 sub-build isolation](https://github.com/mrdoob/three.js/blob/r187/src/nodes/core/SubBuildNode.js),
 [r184 → r185 positionNode migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#184--185)
 
 ## Lifecycle, culling, and performance
@@ -432,12 +456,12 @@ raycasting: expand bounds conservatively and use a matching CPU proxy if needed.
   `computeBoundingSphere()` before culling or picking. This scans vertices; prefer
   a conservative authored `mesh.boundingSphere` when available. Disabling
   `frustumCulled` avoids render culling but does not fix stale raycast bounds.
-  [r186 skinned bounds](https://github.com/mrdoob/three.js/blob/r186/src/objects/SkinnedMesh.js#L103-L157)
+  [r187 skinned bounds](https://github.com/mrdoob/three.js/blob/r187/src/objects/SkinnedMesh.js)
 - `frustumCulled` controls rendering, not animation evaluation. Render callbacks
   cannot detect an object becoming culled because callbacks run only for rendered
   objects. `Object3D.intersectsFrustum()` is an override hook, not a visibility query
-  for a whole animated root or its descendants. [r186 Object3D hook](https://github.com/mrdoob/three.js/blob/r186/src/core/Object3D.js#L1063-L1072),
-  [r186 WebGL render culling](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js#L1892-L1914)
+  for a whole animated root or its descendants. [r187 Object3D hook](https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js),
+  [r187 WebGL render culling](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js)
 - Apply distance/visibility policy in the application update loop or in a
   deliberate lower-frequency culling pass. Pause an action only when freezing
   its local time is correct; otherwise keep simulation advancing and skip only
@@ -447,7 +471,7 @@ raycasting: expand bounds conservatively and use a matching CPU proxy if needed.
 
 ## Official sources
 
-- [r186 Timer and animation system](https://github.com/mrdoob/three.js/blob/r186/src/core/Timer.js)
-- [r186 tracks, mixers, and actions](https://github.com/mrdoob/three.js/tree/r186/src/animation)
-- [r186 animation manual](https://github.com/mrdoob/three.js/blob/r186/manual/pages/animation-system.html)
+- [r187 Timer and animation system](https://github.com/mrdoob/three.js/blob/r187/src/core/Timer.js)
+- [r187 tracks, mixers, and actions](https://github.com/mrdoob/three.js/tree/r187/src/animation)
+- [r187 animation manual](https://github.com/mrdoob/three.js/blob/r187/manual/pages/animation-system.html)
 - [Migration guide: 182→183](https://github.com/mrdoob/three.js/wiki/Migration-Guide#182--183)

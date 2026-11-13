@@ -1,8 +1,8 @@
-# Interaction and Controls in Three.js 0.186.1
+# Interaction and Controls in Three.js 0.187.0
 
 ## Scope
 
-Use this reference for pointer coordinates, raycasting, selection, and the 0.186.1 addon controls. Rendering, camera construction, materials, animation systems, and physics belong to their named topics.
+Use this reference for pointer coordinates, raycasting, selection, and the 0.187.0 (r187) addon controls. Rendering, camera construction, materials, animation systems, and physics belong to their named topics.
 
 ## Decisions and invariants
 
@@ -113,11 +113,11 @@ function disposeInteraction() {
 }
 ```
 
-Refresh matrices before a pick, including before the first render. Call `invalidatePicking()` after model animation, camera changes outside controls, and resize; a stationary pointer can gain or lose a hit. The targeted world updates honor the core matrix-invalidation contract. [r186 Raycaster](https://github.com/mrdoob/three.js/blob/r186/src/core/Raycaster.js), [r186 Object3D](https://github.com/mrdoob/three.js/blob/r186/src/core/Object3D.js)
+Refresh matrices before a pick, including before the first render. Call `invalidatePicking()` after model animation, camera changes outside controls, and resize; a stationary pointer can gain or lose a hit. The targeted world updates honor the core matrix-invalidation contract. [r187 Raycaster](https://github.com/mrdoob/three.js/blob/r187/src/core/Raycaster.js), [r187 Object3D](https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js)
 
 Use pointer events for mouse, pen, and touch. Set `canvas.style.touchAction = "none"` when application gestures must suppress browser panning. For a drag, call `setPointerCapture(event.pointerId)` on pointer down, release it on pointer up, and clear drag/key state on `pointercancel`, `blur`, or control unlock.
 
-## Raycaster in 0.186.1
+## Raycaster in 0.187.0
 
 - `setFromCamera(ndc, camera)` accepts normalized device coordinates and a perspective or orthographic camera. For `set(origin, direction)`, normalize `direction`.
 - `intersectObject(object, recursive = true, target = [])` and `intersectObjects(objects, recursive = true, target = [])` return nearest-first results. `false` tests only supplied objects; a supplied `Group` normally needs recursion.
@@ -130,11 +130,11 @@ Use pointer events for mouse, pen, and touch. Set `canvas.style.touchAction = "n
 Treat an intersection as a type-dependent union, not as a fixed record:
 
 - All hits have `distance`, world-space `point`, and `object`.
-- Mesh hits may have `face` as `{ a, b, c, normal, materialIndex }`, `faceIndex`, `uv`, `uv1`, interpolated `normal`, and `barycoord`. `point` is world-space; `face.normal` and interpolated `normal` are object-local (the latter is oriented toward the ray). Transform a normal with the object's world normal matrix before using it as a world direction. There is no core `Face3` in 0.186.1. Attribute-derived values exist only when the geometry supplies the attributes.
+- Mesh hits may have `face` as `{ a, b, c, normal, materialIndex }`, `faceIndex`, `uv`, `uv1`, interpolated `normal`, and `barycoord`. `point` is world-space; `face.normal` and interpolated `normal` are object-local (the latter is oriented toward the ray). Transform a normal with the object's world normal matrix before using it as a world direction. There is no core `Face3` in 0.187.0. Attribute-derived values exist only when the geometry supplies the attributes.
 - Line and Points hits use `index`; Points also uses `distanceToRay`. Their face fields are `null`.
 - `InstancedMesh` adds `instanceId`; `BatchedMesh` adds `batchId`.
 
-These shapes and recursive defaults are defined by the [revision 186 Raycaster source](https://github.com/mrdoob/three.js/blob/r186/src/core/Raycaster.js), [revision 186 Mesh source](https://github.com/mrdoob/three.js/blob/r186/src/objects/Mesh.js), [revision 186 Line source](https://github.com/mrdoob/three.js/blob/r186/src/objects/Line.js), [revision 186 Points source](https://github.com/mrdoob/three.js/blob/r186/src/objects/Points.js), [revision 186 InstancedMesh source](https://github.com/mrdoob/three.js/blob/r186/src/objects/InstancedMesh.js), and [revision 186 BatchedMesh source](https://github.com/mrdoob/three.js/blob/r186/src/objects/BatchedMesh.js).
+These shapes and recursive defaults are defined by the [revision 187 Raycaster source](https://github.com/mrdoob/three.js/blob/r187/src/core/Raycaster.js), [revision 187 Mesh source](https://github.com/mrdoob/three.js/blob/r187/src/objects/Mesh.js), [revision 187 Line source](https://github.com/mrdoob/three.js/blob/r187/src/objects/Line.js), [revision 187 Points source](https://github.com/mrdoob/three.js/blob/r187/src/objects/Points.js), [revision 187 InstancedMesh source](https://github.com/mrdoob/three.js/blob/r187/src/objects/InstancedMesh.js), and [revision 187 BatchedMesh source](https://github.com/mrdoob/three.js/blob/r187/src/objects/BatchedMesh.js).
 
 The official `GaussianSplat` addon implements CPU raycasting against covariance ellipsoids.
 Its hits have `index` (splat ID), `distance`, world-space `point`, and `object`, with null
@@ -142,7 +142,7 @@ Its hits have `index` (splat ID), `distance`, world-space `point`, and `object`,
 Very faint splats are skipped, and the hit approximation is not exact blended-pixel coverage.
 After the bounds test it scans splats, so use narrow target arrays or selection proxies for large
 captures rather than assuming GPU rendering also accelerates picking. Wait for loader readiness.
-[r186 GaussianSplat raycast](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/objects/GaussianSplat.js)
+[r187 GaussianSplat raycast](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/objects/GaussianSplat.js)
 
 ## Layers and selection
 
@@ -163,18 +163,18 @@ For box selection, import `SelectionBox` and `SelectionHelper` from `three/addon
 .selectBox { position: fixed; border: 1px solid #55aaff; background: #55aaff33; pointer-events: none; }
 ```
 
-`selectionBox.collection` contains selected objects; `selectionBox.instances[uuid]` and `selectionBox.batches[uuid]` contain selected IDs for instanced and batched meshes. Selection tests geometry bounding-sphere centers for ordinary objects and transform origins for instanced or batched instances; it does not test triangle overlap. `select()` clears `collection`, but not the instance or batch result maps. Before selection when the traversed hierarchy can change, reset `selectionBox.instances = {}` and `selectionBox.batches = {}`, or filter their keys to current objects. Remove custom document listeners and call `selectionHelper.dispose()`. See the [revision 186 SelectionBox source](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/interactive/SelectionBox.js).
+`selectionBox.collection` contains selected objects; `selectionBox.instances[uuid]` and `selectionBox.batches[uuid]` contain selected IDs for instanced and batched meshes. Selection tests geometry bounding-sphere centers for ordinary objects and transform origins for instanced or batched instances; it does not test triangle overlap. `select()` clears `collection`, but not the instance or batch result maps. Before selection when the traversed hierarchy can change, reset `selectionBox.instances = {}` and `selectionBox.batches = {}`, or filter their keys to current objects. Remove custom document listeners and call `selectionHelper.dispose()`. See the [revision 187 SelectionBox source](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/interactive/SelectionBox.js).
 
 For `BatchedMesh`, `selectionBox.batches[uuid]` reports logical instance IDs,
-not geometry IDs or draw-order indices. r186 box selection cannot traverse a
+not geometry IDs or draw-order indices. r187 box selection still cannot traverse a
 batch containing deleted instance slots: its loop expects
 `validateInstanceId(id)` to return `false`, but that method throws for a deleted
 ID, aborting selection even when other instances remain active. Use this addon
 only with batches without deleted slots in the traversed hierarchy; filtering
 results afterward cannot prevent the exception. This is an addon limitation,
 not a requirement to patch or suppress errors in `BatchedMesh`.
-[r186 SelectionBox batch loop](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/interactive/SelectionBox.js#L268-L290),
-[r186 batch validation](https://github.com/mrdoob/three.js/blob/r186/src/objects/BatchedMesh.js#L453-L458)
+[r187 SelectionBox batch loop](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/interactive/SelectionBox.js),
+[r187 batch validation](https://github.com/mrdoob/three.js/blob/r187/src/objects/BatchedMesh.js)
 
 For an operational rectangle query, reuse one picker and call `select()` once
 when the captured drag ends. Inputs are `{ clientX, clientY }` pairs saved at
@@ -219,13 +219,13 @@ gesture, set `helper.isDown = false`, and remove `helper.element`; use
 `helper.dispose()` at mode teardown. Remove those application handlers too.
 
 `SelectionBox` does not apply Raycaster layers, visibility, or occlusion rules;
-filter its results according to the application's selection policy. Its r186
+filter its results according to the application's selection policy. Its r187
 orthographic path hardcodes near/far NDC at `-1`/`1`: use a non-reversed,
 WebGL-coordinate orthographic projection, or an application selection frustum
 adapted to the actual projection. Do not assume WebGPU orthographic or
 reversed-depth box selection is renderer-neutral.
-[r186 SelectionBox projection and traversal](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/interactive/SelectionBox.js#L136-L321),
-[r186 SelectionHelper lifecycle](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/interactive/SelectionHelper.js)
+[r187 SelectionBox projection and traversal](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/interactive/SelectionBox.js),
+[r187 SelectionHelper lifecycle](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/interactive/SelectionHelper.js)
 
 ## Ray-to-plane and screen coordinates
 
@@ -250,8 +250,8 @@ scratch vector, update the parent's world matrix, then use
 `object.position.copy(object.parent.worldToLocal(scratch))`; without a parent,
 copy the world point directly. Do not mutate a hit point that other consumers
 still need.
-[r186 Ray.intersectPlane](https://github.com/mrdoob/three.js/blob/r186/src/math/Ray.js),
-[r186 Object3D coordinate conversion](https://github.com/mrdoob/three.js/blob/r186/src/core/Object3D.js)
+[r187 Ray.intersectPlane](https://github.com/mrdoob/three.js/blob/r187/src/math/Ray.js),
+[r187 Object3D coordinate conversion](https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js)
 
 For world-to-screen overlays, cache the canvas CSS rectangle outside the frame
 loop. Refresh it on resize, scroll, or layout changes. Supply a world position
@@ -288,36 +288,39 @@ function createScreenProjector(camera, canvas) {
 }
 ```
 
-[r186 camera projection](https://github.com/mrdoob/three.js/blob/r186/src/cameras/PerspectiveCamera.js),
-[r186 NDC depth conventions](https://github.com/mrdoob/three.js/blob/r186/src/math/Matrix4.js#L1140-L1246)
+[r187 camera projection](https://github.com/mrdoob/three.js/blob/r187/src/cameras/PerspectiveCamera.js),
+[r187 NDC depth conventions](https://github.com/mrdoob/three.js/blob/r187/src/math/Matrix4.js)
 
 ## Controls lifecycle
 
-Addon control constructors given a DOM element connect immediately. `enabled = false` suppresses input but leaves listeners installed. Use `disconnect()` for a temporary detach, `connect(element)` to attach again, and `dispose()` for permanent teardown. `connect()` requires the element in 0.186.1; this cutover is documented in [r174 → r175](https://github.com/mrdoob/three.js/wiki/Migration-Guide#174--175). Remove application-owned listeners and helpers separately, except the TransformControls helper owned by its control. A control's `dispose()` does not dispose its camera, scene objects, or their materials.
+Addon control constructors given a DOM element connect immediately. `enabled = false` suppresses input but leaves listeners installed. Use `disconnect()` for a temporary detach, `connect(element)` to attach again, and `dispose()` for permanent teardown. `connect()` requires the element in 0.187.0; this cutover is documented in [r174 → r175](https://github.com/mrdoob/three.js/wiki/Migration-Guide#174--175). Remove application-owned listeners and helpers separately, except the TransformControls helper owned by its control. A control's `dispose()` does not dispose its camera, scene objects, or their materials. [r187 base Controls lifecycle](https://github.com/mrdoob/three.js/blob/r187/src/extras/Controls.js)
 
 ### OrbitControls and MapControls
 
-Import from `three/addons/controls/OrbitControls.js` or `MapControls.js`. Configure `target`, distance/zoom limits, polar and azimuth limits, and `enableRotate`, `enableZoom`, or `enablePan`. Damping requires `update()` every frame while it settles. Auto-rotation also requires `update()` every frame; pass `deltaSeconds` to `update(deltaSeconds)` for refresh-rate-independent auto-rotation. With no auto-rotation, the delta argument is optional. MapControls follows the same update and lifecycle contract. In a shared `renderer.setAnimationLoop` callback, derive one frame delta and pass that same value to every time-dependent subsystem. See [OrbitControls](https://threejs.org/docs/pages/OrbitControls.html), [MapControls](https://threejs.org/docs/pages/MapControls.html), and the [revision 186 OrbitControls source](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/controls/OrbitControls.js).
+Import from `three/addons/controls/OrbitControls.js` or `MapControls.js`. Configure `target`, distance/zoom limits, polar and azimuth limits, and `enableRotate`, `enableZoom`, or `enablePan`. Damping requires `update()` every frame while it settles. Auto-rotation also requires `update()` every frame; pass `deltaSeconds` to `update(deltaSeconds)` for refresh-rate-independent auto-rotation. With no auto-rotation, the delta argument is optional. MapControls follows the same update and lifecycle contract. In a shared `renderer.setAnimationLoop` callback, derive one frame delta and pass that same value to every time-dependent subsystem. See [OrbitControls](https://threejs.org/docs/pages/OrbitControls.html), [MapControls](https://threejs.org/docs/pages/MapControls.html), and the [revision 187 OrbitControls source](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/controls/OrbitControls.js).
 
-`zoomToCursor = true` directs wheel zoom toward the pointer. `change` reports
-camera changes; `start`/`end` bracket gestures. MapControls defaults left drag to
+`zoomToCursor = true` directs wheel zoom toward the pointer and, in r187, also
+supports mouse dolly dragging toward the drag-start pointer position.
+Do not implement an extra camera translation to compensate for the older mouse
+dolly bug. `change` reports camera changes; `start`/`end` bracket gestures.
+MapControls defaults left drag to
 pan and right drag to orbit, with `screenSpacePanning = false` for ground-parallel
 panning. `TrackballControls.staticMoving = true` disables its inertia; otherwise
 tune `dynamicDampingFactor`. Disabling input does not stop a control's explicit
 `update()` from applying damping or auto-rotation: skip camera-control updates
 while another tool owns the camera.
-[r186 OrbitControls](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/controls/OrbitControls.js),
-[r186 MapControls](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/controls/MapControls.js)
+[r187 OrbitControls cursor-dolly handling](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/controls/OrbitControls.js),
+[r187 MapControls](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/controls/MapControls.js)
 
 ### TrackballControls
 
 Import from `three/addons/controls/TrackballControls.js` for orbiting without a fixed camera-up
 direction. Call `update()` each frame while damping settles, and `handleResize()` after canvas
-layout changes. One touch rotates; two or more touches zoom and pan. In r186,
+layout changes. One touch rotates; two or more touches zoom and pan. In r187,
 `multiTouchRoll = true` additionally enables a two-finger twist around the view axis
 (`rollSpeed`, default `1`); `noRotate` disables that rotation too. This is optional roll,
 not a replacement for one-finger orbiting. Use the same connect/disconnect/dispose lifecycle.
-[r186 TrackballControls](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/controls/TrackballControls.js)
+[r187 TrackballControls](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/controls/TrackballControls.js)
 
 ### On-demand rendering
 
@@ -325,9 +328,9 @@ Use the coalesced scheduler owned by core rendering, routed through the skill in
 
 ### FlyControls and FirstPersonControls
 
-Both require `update(deltaSeconds)` every frame. Use `THREE.Timer`, call `timer.update(timestamp)`, then read `timer.getDelta()`; `Clock` was deprecated in r183 ([r182 → r183](https://github.com/mrdoob/three.js/wiki/Migration-Guide#182--183)). FlyControls exposes `movementSpeed`, `rollSpeed`, `autoForward`, and `dragToLook`. See the [revision 186 Timer source](https://github.com/mrdoob/three.js/blob/r186/src/core/Timer.js) and [FlyControls source](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/controls/FlyControls.js).
+Both require `update(deltaSeconds)` every frame. Use `THREE.Timer`, call `timer.update(timestamp)`, then read `timer.getDelta()`; `Clock` was deprecated in r183 ([r182 → r183](https://github.com/mrdoob/three.js/wiki/Migration-Guide#182--183)). FlyControls exposes `movementSpeed`, `rollSpeed`, `autoForward`, and `dragToLook`. See the [revision 187 Timer source](https://github.com/mrdoob/three.js/blob/r187/src/core/Timer.js) and [FlyControls source](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/controls/FlyControls.js).
 
-FirstPersonControls exposes `movementSpeed`, `lookSpeed`, `lookVertical`, vertical constraints, `dampingFactor`, and `lookAt()`. In 0.186.1, WASD/arrows move in the world XZ plane using camera yaw only; R/F move along world Y. Combined keyboard input is normalized, so diagonals are not faster. Mouse/touch movement instead follows the full look direction: left/right mouse and one/two touches move forward/backward; while a forward/back key is held, mouse presses only look. Pointer-captured drag offsets drive continuous look. Do not call deprecated `handleResize()`. The pointer interaction model arrived in [r183 → r184](https://github.com/mrdoob/three.js/wiki/Migration-Guide#183--184); world-axis keyboard movement and R/F are r186 behavior. Use an untransformed camera parent for these world-axis assumptions. [revision 186 FirstPersonControls](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/controls/FirstPersonControls.js)
+FirstPersonControls exposes `movementSpeed`, `lookSpeed`, `lookVertical`, vertical constraints, `dampingFactor`, and `lookAt()`. In 0.187.0, WASD/arrows move in the world XZ plane using camera yaw only; R/F move along world Y. Combined keyboard input is normalized, so diagonals are not faster. Mouse/touch movement instead follows the full look direction: left/right mouse and one/two touches move forward/backward; while a forward/back key is held, mouse presses only look. Pointer-captured drag offsets drive continuous look. Do not call deprecated `handleResize()`. The pointer interaction model arrived in [r183 → r184](https://github.com/mrdoob/three.js/wiki/Migration-Guide#183--184); world-axis keyboard movement and R/F arrived in r186 and remain supported. Use an untransformed camera parent for these world-axis assumptions. [revision 187 FirstPersonControls](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/controls/FirstPersonControls.js)
 
 ### PointerLockControls
 
@@ -346,7 +349,7 @@ function updatePointerLock(delta) {
 }
 ```
 
-Register named `keydown`, `keyup`, `blur`, `lock`, and `unlock` handlers and remove them at teardown. See [PointerLockControls revision 186](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/controls/PointerLockControls.js).
+Register named `keydown`, `keyup`, `blur`, `lock`, and `unlock` handlers and remove them at teardown. See [PointerLockControls revision 187](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/controls/PointerLockControls.js).
 
 `controls.object` is the managed camera; the removed `getObject()` accessor is
 not needed. With conventional world-up, `moveForward()` moves parallel to the
@@ -362,7 +365,7 @@ import { DragControls } from "three/addons/controls/DragControls.js";
 const drag = new DragControls(objects, camera, renderer.domElement);
 ```
 
-The `objects` array is mutable. Current configuration includes `recursive` (default `true`), `transformGroup`, `raycaster`, `mouseButtons`, `touches`, and `rotateSpeed`; left/middle default to pan and right to rotate. Listen for `hoveron`, `hoveroff`, `dragstart`, `drag`, and `dragend`. Use `connect(element)`, `disconnect()`, and `dispose()`; removed legacy accessors and `activate()`/`deactivate()` are not 0.186.1 APIs. See [DragControls revision 186](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/controls/DragControls.js) and the [r167 → r168 migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#167--168).
+The `objects` array is mutable. Current configuration includes `recursive` (default `true`), `transformGroup`, `raycaster`, `mouseButtons`, `touches`, and `rotateSpeed`; left/middle default to pan and right to rotate. Listen for `hoveron`, `hoveroff`, `dragstart`, `drag`, and `dragend`. Use `connect(element)`, `disconnect()`, and `dispose()`; removed legacy accessors and `activate()`/`deactivate()` are not 0.187.0 APIs. See [DragControls revision 187](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/controls/DragControls.js) and the [r167 → r168 migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#167--168).
 
 Panning uses a camera-facing plane; rotation uses camera up/right axes, not a
 world-ground constraint. With `transformGroup = true`, pass the intended group
@@ -426,7 +429,7 @@ If the helper uses a non-default layer, configure
 to the scene, or independently dispose the helper: the control owns its geometry
 and materials. Other application resources remain caller-owned.
 [r168 → r169 helper migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#168--169),
-[r186 TransformControls](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/controls/TransformControls.js)
+[r187 TransformControls](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/controls/TransformControls.js)
 
 ## WebGPU and GPU-deformation boundary
 
@@ -436,7 +439,7 @@ Core rendering through the skill index owns initialization of
 Both renderers use the same canvas-relative pointer X/Y, independent of device
 pixel ratio. On final teardown stop the application loop before controls and
 listeners; the WebGPU-capable renderer's loop shutdown/disposal is async.
-[r186 common renderer lifecycle](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js)
+[r187 common renderer lifecycle](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js)
 
 CPU mesh raycasting includes core CPU-accessible morph/skinning transforms, but
 not shader displacement or TSL `positionNode`/GPU-only compute changes. Pick a
@@ -445,8 +448,8 @@ separate GPU-picking design through the shaders/rendering topics in the index.
 An undisplaced proxy is an approximation, not exact visible-surface coverage.
 Refresh bounds after CPU deformation; GPU displacement also needs conservative
 render bounds. SelectionBox has the projection restrictions stated above.
-[r186 Mesh raycasting](https://github.com/mrdoob/three.js/blob/r186/src/objects/Mesh.js),
-[r186 SkinnedMesh raycasting](https://github.com/mrdoob/three.js/blob/r186/src/objects/SkinnedMesh.js)
+[r187 Mesh raycasting](https://github.com/mrdoob/three.js/blob/r187/src/objects/Mesh.js),
+[r187 SkinnedMesh raycasting](https://github.com/mrdoob/three.js/blob/r187/src/objects/SkinnedMesh.js)
 
 ## Performance
 

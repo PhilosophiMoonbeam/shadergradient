@@ -1,4 +1,4 @@
-# Post-processing (Three.js 0.186.1)
+# Post-processing (Three.js 0.187.0)
 
 ## Scope
 
@@ -38,12 +38,12 @@ renderer.setAnimationLoop(() => composer.render());
 tone mapping, exposure, and output color space. Keep preceding shader passes in
 working linear-sRGB and do not also apply `tonemapping_fragment` or
 `colorspace_fragment` in those intermediate passes. A `GammaCorrectionShader`
-pass is not a substitute. See [OutputPass r186](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/OutputPass.js)
+pass is not a substitute. See [OutputPass r187](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/OutputPass.js)
 and the [r154→r155 migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#154--155).
 
 Do not set an individual pass's `renderToScreen`. On every render, `EffectComposer`
 assigns it to the last enabled pass when `composer.renderToScreen` is true. Set the
-composer property false only for offscreen output. [EffectComposer r186](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/EffectComposer.js).
+composer property false only for offscreen output. [EffectComposer r187](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/EffectComposer.js).
 
 `composer.render()` advances its internal timer and supplies delta seconds to
 time-driven passes. Pass an explicit delta only when the application owns time.
@@ -76,8 +76,8 @@ function createMSAAComposer(renderer, width, height) {
 Require WebGL 2 and support for the selected half-float render-target/sample
 configuration. MSAA smooths rasterized geometry, not every edge introduced by a
 later full-screen filter. Profile before combining it with post-process AA.
-[r186 composer targets, timer, and sizing](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/EffectComposer.js),
-[r186 WebGL multisample storage](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLTextures.js)
+[r187 composer targets, timer, and sizing](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/EffectComposer.js),
+[r187 WebGL multisample storage](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLTextures.js)
 
 ## WebGL ordering invariant
 
@@ -90,8 +90,8 @@ Canonical order is:
 5. `FXAAPass`, if selected; FXAA expects sRGB input.
 
 **SMAA precedes `OutputPass`; FXAA follows `OutputPass`.** Do not append linear-space
-effects after output conversion. Sources: [SMAAPass](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/SMAAPass.js),
-[FXAAPass](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/FXAAPass.js).
+effects after output conversion. Sources: [SMAAPass](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/SMAAPass.js),
+[FXAAPass](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/FXAAPass.js).
 
 ## Resize and pixel-ratio ownership
 
@@ -114,7 +114,15 @@ function resize(width, height, dpr = Math.min(window.devicePixelRatio, 2)) {
 Do not multiply dimensions by DPR yourself. Do not update FXAA uniforms or bloom's
 `resolution` vector manually; the composer invokes each pass's `setSize()`. A smaller
 bloom constructor vector is also overwritten when added. Reduced-resolution bloom
-needs an offscreen pipeline and explicit composition. [Sizing source](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/EffectComposer.js).
+needs an offscreen pipeline and explicit composition. [Sizing source](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/EffectComposer.js).
+
+For custom offscreen passes in r187, `WebGLRenderer.setViewport()` and
+`setScissor()` use render-target pixel coordinates while a target is bound;
+they no longer multiply those coordinates by renderer DPR. Canvas coordinates
+still follow renderer DPR. This does not change the composer's logical-size
+contract above.
+[r186→r187 viewport/scissor migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#186--187),
+[r187 target coordinate handling](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js)
 
 ## Effects and current constructors
 
@@ -122,7 +130,7 @@ needs an offscreen pipeline and explicit composition. [Sizing source](https://gi
 
 `new UnrealBloomPass(resolution, strength, radius, threshold)` is valid. Lower
 `threshold` admits more bright pixels; `strength` scales and `radius` spreads bloom.
-Keep it before `OutputPass`. [Source](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/UnrealBloomPass.js).
+Keep it before `OutputPass`. [Source](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/UnrealBloomPass.js).
 
 ### Anti-aliasing
 
@@ -132,7 +140,7 @@ Keep it before `OutputPass`. [Source](https://github.com/mrdoob/three.js/blob/r1
 - Use `new FXAAPass()` after `OutputPass`; its `setSize()` owns reciprocal resolution.
 - Do not use `new ShaderPass(FXAAShader)` unless intentionally managing its uniforms.
 
-Sources: [SMAAPass r186](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/SMAAPass.js),
+Sources: [SMAAPass r187](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/SMAAPass.js),
 [r174→r175 migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#174--175).
 
 ### Ambient occlusion and depth of field
@@ -156,7 +164,7 @@ composer.addPass(dof);
 ```
 
 Increasing `aperture` increases defocus blur; decreasing it keeps more in focus. Sources:
-[SSAOPass](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/SSAOPass.js), [BokehPass](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/BokehPass.js).
+[SSAOPass](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/SSAOPass.js), [BokehPass](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/BokehPass.js).
 
 `SSAOPass.minDistance`/`maxDistance` gate accepted depth differences; expose
 `ssao.output = SSAOPass.OUTPUT.SSAO` (or `Blur`, `Depth`, `Normal`) to inspect the
@@ -168,17 +176,29 @@ Euclidean distance or an object's local position. For a world-space target, upda
 the camera's world matrix, transform the target by `camera.matrixWorldInverse`,
 and set focus to its negated view-space Z. `BokehPass` reads the previous color
 image and renders its own depth, so keep the preceding `RenderPass`.
-[r186 Bokeh shader depth/focus](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/shaders/BokehShader.js),
-[r186 SSAO output modes](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/SSAOPass.js)
+[r187 Bokeh shader depth/focus](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/shaders/BokehShader.js),
+[r187 SSAO output modes](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/SSAOPass.js)
+
+For `GTAOPass`, r187 removes combined packed depth+normal texture input.
+Use `new GTAOPass(scene, camera, width, height)` for an internally rendered
+G-buffer, or pass `{ depthTexture, normalTexture }` as the fifth constructor
+argument. `gtao.setGBuffer(depthTexture, normalTexture)` switches to externally
+rendered inputs, which must describe the same camera, dimensions, and surfaces.
+Depth and normals are separate; omitting `normalTexture` reconstructs normals
+from depth for AO/denoising and makes the normal debug output black.
+External textures remain caller-owned: render, resize, and dispose them yourself.
+`gtao.setGBuffer()` restores the internal G-buffer; `gtao.dispose()` releases its
+internally allocated targets, not external attachments.
+[r187 GTAOPass external-buffer contract](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/GTAOPass.js)
 
 ### Corrected constructors
 
-- Film grain: `new FilmPass(0.35, false)`; 0.186.1 accepts `(intensity, grayscale)`.
+- Film grain: `new FilmPass(0.35, false)`; 0.187.0 accepts `(intensity, grayscale)`.
   Scanline arguments were removed in r156.
 - Halftone: `new HalftonePass({ radius: 4, scatter: 0 })`; sizing is automatic.
 
-Sources: [FilmPass](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/FilmPass.js),
-[HalftonePass](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/HalftonePass.js),
+Sources: [FilmPass](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/FilmPass.js),
+[HalftonePass](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/HalftonePass.js),
 [r155→r156](https://github.com/mrdoob/three.js/wiki/Migration-Guide#155--156),
 [r174→r175](https://github.com/mrdoob/three.js/wiki/Migration-Guide#174--175).
 
@@ -241,11 +261,11 @@ and radius are shader controls, not a render-resolution switch. Color correction
 computes `mulRGB * pow(color + addRGB, powRGB)` in this linear chain; keep the
 power's base nonnegative. A LUT authored for display-encoded input instead needs
 an explicit color-domain decision, not automatic placement among linear filters.
-[r186 OutlinePass](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/OutlinePass.js),
-[r186 FilmPass](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/FilmPass.js),
-[r186 GlitchPass](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/GlitchPass.js),
-[r186 vignette](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/shaders/VignetteShader.js),
-[r186 color correction](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/shaders/ColorCorrectionShader.js)
+[r187 OutlinePass](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/OutlinePass.js),
+[r187 FilmPass](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/FilmPass.js),
+[r187 GlitchPass](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/GlitchPass.js),
+[r187 vignette](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/shaders/VignetteShader.js),
+[r187 color correction](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/shaders/ColorCorrectionShader.js)
 
 ### Pixelation renders the scene
 
@@ -278,7 +298,7 @@ function createPixelatedComposer(renderer, scene, camera) {
 
 Use the same caller ownership, loop, resize, and teardown contract as the preceding
 factory. Pixel size is in effective target pixels, so DPR changes its CSS appearance.
-[r186 RenderPixelatedPass](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/RenderPixelatedPass.js)
+[r187 RenderPixelatedPass](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/RenderPixelatedPass.js)
 
 ## Custom WebGL pass
 
@@ -334,7 +354,7 @@ function createWavePass() {
 
 Out-of-range UVs use the input target texture's wrapping; clamp explicitly if the
 effect must not sample its border. No output chunks belong in this linear pass.
-[r186 ShaderPass texture binding](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/ShaderPass.js)
+[r187 ShaderPass texture binding](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/ShaderPass.js)
 
 ## Selective effects and composition
 
@@ -346,7 +366,7 @@ Selective bloom needs two explicit paths, not “render bloom, then render the s
 4. Render a final composer containing the normal `RenderPass`, an additive
    `ShaderPass` sampling the bloom composer's output texture, then `OutputPass`.
 
-Follow the [r186 selective-bloom example](https://github.com/mrdoob/three.js/blob/r186/examples/webgl_postprocessing_unreal_bloom_selective.html).
+Follow the [r187 selective-bloom example](https://github.com/mrdoob/three.js/blob/r187/examples/webgl_postprocessing_unreal_bloom_selective.html).
 
 Keep a bloom-only render's background black/absent too: backgrounds are not meshes
 and otherwise bloom and are added twice. Restore `scene.background`, clear state,
@@ -356,10 +376,10 @@ particular ping-pong target is always final; additional swapping passes can chan
 the final buffer. Enable the bloom layer with `object.layers.enable(layer)` so it
 remains in the normal camera layer. Resize and dispose both composers and all
 passes, plus the temporary dark material.
-[r186 composer swaps/output buffer](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/EffectComposer.js)
+[r187 composer swaps/output buffer](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/EffectComposer.js)
 For multiple scenes, render one source offscreen and combine textures explicitly.
 Two screen-rendering composers do not imply compositing. When directly layering passes,
-configure `RenderPass.clear`; `renderer.autoClear = false` does not change its default `clear = true`. [Source](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/RenderPass.js).
+configure `RenderPass.clear`; `renderer.autoClear = false` does not change its default `clear = true`. [Source](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/RenderPass.js).
 
 ## WebGL renderer-owned effects without a composer
 
@@ -398,17 +418,23 @@ The caller owns canvas attachment, scene resources, and the animation callback:
 call this renderer's `render(scene, camera)` normally. The factory owns the
 renderer and bloom pass; remove its canvas when unmounting.
 
-In **0.186.1**, the renderer calls the internal effect runner without a delta.
+In **0.187.0**, the renderer calls the internal effect runner without a delta.
 Time-driven passes such as `FilmPass` therefore receive `undefined` and corrupt
 their time uniform; use `EffectComposer` for those. Do not assume composer masking
 or all arbitrary pass-state conventions are supported by this simpler runner.
 Passes retain their own resources and are not disposed by removing the list.
-[r186 setEffects and invocation](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js),
-[r186 HDR effect runner, MSAA, and disposal](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl/WebGLOutput.js)
+
+r187 supports depth-consuming renderer-owned effects that set
+`needsDepthTexture = true` and implement `setDepthTexture(depthTexture)`.
+`setEffects()` then allocates/resolves scene depth on demand (with renderer
+depth enabled) and supplies it to those effects. Keep that depth renderer-owned;
+this is not automatic compatibility for every composer pass.
+[r187 setEffects and invocation](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js),
+[r187 HDR effect runner, MSAA, and disposal](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLOutput.js)
 
 ## WebGPU: RenderPipeline and TSL
 
-Use npm `three@0.186.1` (r186) import boundaries and node APIs:
+Use npm `three@0.187.0` (r187) import boundaries and node APIs:
 
 ```js
 import * as THREE from 'three/webgpu';
@@ -432,15 +458,15 @@ place exactly one `renderOutput(...)` node at the point where conversion is need
 (for example, before an FXAA node); no automatic conversion is then applied. Resize
 the renderer with logical dimensions. Use `setResolutionScale()` or a node's
 `resolutionScale` where supported. Sources:
-[RenderPipeline](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/RenderPipeline.js),
-[r186 bloom](https://github.com/mrdoob/three.js/blob/r186/examples/webgpu_postprocessing_bloom.html).
+[RenderPipeline](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/RenderPipeline.js),
+[r187 bloom](https://github.com/mrdoob/three.js/blob/r187/examples/webgpu_postprocessing_bloom.html).
 
 For DOF, pass scene color and `scenePass.getViewZNode()` to `dof()` from
 `three/addons/tsl/display/DepthOfFieldNode.js`. Node AO is not WebGL `SSAOPass`;
 choose the graph below or `ao()` from `GTAONode.js` with depth/view-space normals.
 For lighting-aware integration, use an AO pre-pass and `builtinAOContext`, rather
-than darkening the fully lit image. Sources: [r186 DOF](https://github.com/mrdoob/three.js/blob/r186/examples/webgpu_postprocessing_dof.html),
-[r186 lighting-aware GTAO](https://github.com/mrdoob/three.js/blob/r186/examples/webgpu_postprocessing_ao.html).
+than darkening the fully lit image. Sources: [r187 DOF](https://github.com/mrdoob/three.js/blob/r187/examples/webgpu_postprocessing_dof.html),
+[r187 lighting-aware GTAO](https://github.com/mrdoob/three.js/blob/r187/examples/webgpu_postprocessing_ao.html).
 
 ### Node-effect inputs and composition
 
@@ -449,34 +475,42 @@ on-demand synchronous rendering; `setAnimationLoop()` initializes before its
 callback. `pass()` inherits `renderer.samples` unless overridden with `{ samples: 0 }`
 and follows the renderer's drawing-buffer size. Effects that sample depth may
 require single-sampled depth. The pipeline itself needs no `setSize()`.
-[r186 PassNode setup](https://github.com/mrdoob/three.js/blob/r186/src/nodes/display/PassNode.js)
+[r187 PassNode setup](https://github.com/mrdoob/three.js/blob/r187/src/nodes/display/PassNode.js)
 
 Factories below come from `three/addons/tsl/display/<file>.js`, **not** `three/tsl`.
 These are alternatives, not a recommended all-effects-at-once graph:
 
 | Effect / file | Inputs and returned signal |
 | --- | --- |
-| `bloom(color, strength, radius, threshold)` / [BloomNode](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/BloomNode.js) | Glow only; add to scene RGB. |
-| `dof(color, viewZ, focusDistance, focalLength, bokehScale)` / [DepthOfFieldNode](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/DepthOfFieldNode.js) | Complete filtered color; replace the image. Focus/focal-length controls are world-unit distances along the view direction; `bokehScale` is artistic, not a camera aperture. |
-| `film(color, intensity)` / [FilmNode](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/FilmNode.js); `rgbShift(color, amount, angle)` / [RGBShiftNode](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/RGBShiftNode.js); `chromaticAberration(color, strength, center, scale)` / [ChromaticAberrationNode](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/ChromaticAberrationNode.js) | Complete color filters. |
-| `afterImage(color, damp)` / [AfterImageNode](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/AfterImageNode.js) | Complete temporal image; retain/dispose the history owner. Higher `damp` in `[0, 1]` retains more history. |
-| `dotScreen(color, angle, scale)` / [DotScreenNode](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/DotScreenNode.js); `smaa(color)` / [SMAANode](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/SMAANode.js) | Complete filters; SMAA expects linear input. |
-| `lut3D(color, texture3D(lutTexture), size, intensity)` / [Lut3DNode](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/Lut3DNode.js) | Complete graded color; provide a ready `Data3DTexture` LUT, its edge size, and a correctly authored input color domain. The LUT is data, not an sRGB image. |
-| `pixelationPass(scene, camera, pixelSize)` / [PixelationPassNode](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/PixelationPassNode.js) | Renders a new scene image; replaces beauty `pass()`. |
-| `outline(scene, camera, { selectedObjects })` / [OutlineNode](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/OutlineNode.js) | Edge masks `.visibleEdge`/`.hiddenEdge`; color and add to the beauty RGB. |
-| `ssao(depth, normalView, camera)` / [SSAONode](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/SSAONode.js); `ao(depth, normalView, camera)` / [GTAONode](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/GTAONode.js) | Occlusion factor in `.r`; not a ready beauty image. Prefer lighting-context integration where appropriate. |
-| `traa(color, depth, velocity, camera)` / [TRAANode](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/TRAANode.js) | Complete temporally antialiased color; needs a velocity MRT and MSAA disabled. |
+| `bloom(color, strength, radius, threshold)` / [BloomNode](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/BloomNode.js) | Glow only; add to scene RGB. |
+| `dof(color, viewZ, focusDistance, focalLength, bokehScale)` / [DepthOfFieldNode](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/DepthOfFieldNode.js) | Complete filtered color; replace the image. Focus/focal-length controls are world-unit distances along the view direction; `bokehScale` is artistic, not a camera aperture. |
+| `film(color, intensity)` / [FilmNode](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/FilmNode.js); `rgbShift(color, amount, angle)` / [RGBShiftNode](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/RGBShiftNode.js); `chromaticAberration(color, strength, center, scale)` / [ChromaticAberrationNode](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/ChromaticAberrationNode.js) | Complete color filters. |
+| `afterImage(color, damp)` / [AfterImageNode](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/AfterImageNode.js) | Complete temporal image; retain/dispose the history owner. Higher `damp` in `[0, 1]` retains more history. |
+| `dotScreen(color, angle, scale)` / [DotScreenNode](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/DotScreenNode.js); `smaa(color)` / [SMAANode](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/SMAANode.js) | Complete filters; SMAA expects linear input. |
+| `lut3D(color, texture3D(lutTexture), size, intensity)` / [Lut3DNode](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/Lut3DNode.js) | Complete graded color; provide a ready `Data3DTexture` LUT, its edge size, and a correctly authored input color domain. The LUT is data, not an sRGB image. |
+| `pixelationPass(scene, camera, pixelSize)` / [PixelationPassNode](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/PixelationPassNode.js) | Renders a new scene image; replaces beauty `pass()`. In r187 `pixelSize` is a JavaScript `Number` only, not a node or uniform. |
+| `outline(scene, camera, { selectedObjects })` / [OutlineNode](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/OutlineNode.js) | Edge masks `.visibleEdge`/`.hiddenEdge`; color and add to the beauty RGB. |
+| `ssao(depth, normalView, camera)` / [SSAONode](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/SSAONode.js); `ao(depth, normalView, camera)` / [GTAONode](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/GTAONode.js) | Occlusion factor in `.r`; not a ready beauty image. Prefer lighting-context integration where appropriate. |
+| `traa(color, depth, velocity, camera)` / [TRAANode](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/TRAANode.js) | Complete temporally antialiased color; needs a velocity MRT and MSAA disabled. |
 
-Sources: [r186 display-node source directory](https://github.com/mrdoob/three.js/tree/r186/examples/jsm/tsl/display),
-[r186 LUT contract](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/Lut3DNode.js),
-[r186 DOF units](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/DepthOfFieldNode.js),
-[r186 outline composition](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/OutlineNode.js)
+Sources: [r187 display-node source directory](https://github.com/mrdoob/three.js/tree/r187/examples/jsm/tsl/display),
+[r187 LUT contract](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/Lut3DNode.js),
+[r187 DOF units](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/DepthOfFieldNode.js),
+[r187 outline composition](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/OutlineNode.js)
+
+For pixelation, import `pixelationPass` from the table's addon and pass, for
+example, `pixelationPass(scene, camera, 6)`. Change `pixelated.pixelSize = 8`
+on the returned pass for interactive sizing, not `pixelSize.value` or a
+`uniform(...)` input. Its per-frame sizing divides the target dimensions by that
+number; the normal/depth edge-strength arguments still accept numbers or nodes.
+[r186→r187 pixel-size migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#186--187),
+[r187 pixelation sizing and signature](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/PixelationPassNode.js)
 
 ### DOF followed by display-space FXAA
 
 The caller owns an initialized `WebGPURenderer`, scene/camera, loop, and size.
 This factory owns the scene pass, DOF/FXAA nodes, and pipeline. Use a perspective
-camera: r186 `PassNode.getViewZNode()` uses perspective depth reconstruction.
+camera: r187 `PassNode.getViewZNode()` uses perspective depth reconstruction.
 
 <!-- check: post-dof-fxaa -->
 ```js
@@ -510,8 +544,8 @@ function createDOFFXAAPipeline(renderer, scene, camera) {
 Change `focus.value` without rebuilding. After changing `outputNode` or
 `outputColorTransform` on an already-rendered pipeline, set `needsUpdate = true`.
 Do not add scene color to the DOF result; it already contains the scene.
-[r186 FXAA](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/FXAANode.js),
-[r186 pipeline output graph](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/RenderPipeline.js)
+[r187 FXAA](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/FXAANode.js),
+[r187 pipeline output graph](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/RenderPipeline.js)
 
 ### Custom screen warp and emissive-only bloom
 
@@ -556,17 +590,28 @@ contributions instead of treating the attachment as opaque. MRT needs backend
 attachment support; per-attachment blend modes on the WebGL fallback require
 `OES_draw_buffers_indexed`. The `WebGLRenderer` node-material bridge cannot run this
 graph. Keep color linear and leave the final transform automatic.
-[r186 emissive MRT bloom example](https://github.com/mrdoob/three.js/blob/r186/examples/webgpu_postprocessing_bloom_emissive.html),
-[r186 MRT blend modes](https://github.com/mrdoob/three.js/blob/r186/src/nodes/core/MRTNode.js),
-[r186 fallback blend support](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl-fallback/utils/WebGLState.js),
-[r186 screen UV](https://github.com/mrdoob/three.js/blob/r186/src/nodes/display/ScreenNode.js)
+[r187 emissive MRT bloom example](https://github.com/mrdoob/three.js/blob/r187/examples/webgpu_postprocessing_bloom_emissive.html),
+[r187 MRT blend modes](https://github.com/mrdoob/three.js/blob/r187/src/nodes/core/MRTNode.js),
+[r187 fallback blend support](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl-fallback/utils/WebGLState.js),
+[r187 screen UV](https://github.com/mrdoob/three.js/blob/r187/src/nodes/display/ScreenNode.js)
 
 For TRAA, create a renderer without antialiasing, set
 `scenePass.setMRT(mrt({ output, velocity }))`, and feed its `output`, `depth`, and
 `velocity` texture nodes plus the camera to `traa(...)`. Preserve history across
 frames and retain/dispose both TRAA and scene-pass owners. Do not independently
 jitter the camera or combine this with a multisampled scene pass.
-[r186 TRAA contract](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/TRAANode.js)
+[r187 TRAA contract](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/TRAANode.js)
+
+TAAU and `TemporalReprojectNode` now register depth/other input dependencies before
+consumers; temporal history preserves the scene depth texture's format/type.
+Retain the original pass-backed depth node rather than manually copying depth into
+a differently typed texture. TRAA owns the camera jitter and refreshes color history
+on resize; dispose its history owner rather than maintaining a second previous-depth
+target. These fixes do not make perspective-only depth consumers or every reduced-
+resolution temporal combination universally compatible.
+[r187 TRAA depth/history lifecycle](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/TRAANode.js),
+[r187 TAAU dependency registration](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/TAAUNode.js),
+[r187 reprojection depth dependencies/types](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/TemporalReprojectNode.js)
 
 ### Lighting-aware GTAO
 
@@ -610,12 +655,17 @@ The minimal graph leaves GTAO's default temporal filtering off and may be noisy:
 denoise it spatially, or enable `useTemporalFiltering` only with a TRAA/velocity
 graph. The normal pre-pass excludes transparent surfaces because their color and
 depth need not represent the same nearest surface.
-[r186 GTAO temporal contract](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/GTAONode.js)
-[r186 lighting-aware AO example](https://github.com/mrdoob/three.js/blob/r186/examples/webgpu_postprocessing_ao.html)
+[r187 GTAO temporal contract](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/GTAONode.js)
+[r187 lighting-aware AO example](https://github.com/mrdoob/three.js/blob/r187/examples/webgpu_postprocessing_ao.html)
+
+r187 GTAO also corrects distant slanted-surface self-occlusion and the
+orthographic-camera view direction. Those fixes are in `GTAONode`; they do not
+change the perspective-only `PassNode.getViewZNode()` caveat for the DOF recipe.
+[r187 GTAO camera/sampling implementation](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/GTAONode.js)
 
 Do not use `three/addons/nodes/Nodes.js`, `THREE.PostProcessing`, `TRAAPassNode`,
 `PassNode.setResolution()`, `AnamorphicNode`, or `SSAAPassNode.clearColor/clearAlpha`.
-In 0.186.1 use `three/tsl`, `THREE.RenderPipeline`, `TRAANode`,
+In 0.187.0 use `three/tsl`, `THREE.RenderPipeline`, `TRAANode`,
 `setResolutionScale()`, `BloomNode`, and renderer clear color. The r185 GTAO change means
 older tuning usually needs lower radius and scale.
 [Migration r170→r171](https://github.com/mrdoob/three.js/wiki/Migration-Guide#170--171),
@@ -670,7 +720,7 @@ function createOITPipeline(renderer, scene, camera) {
 
 Use `scenePass` itself as the color input for subsequent effects, not
 `scenePass.getTextureNode('output')`: the latter contains only ordinary objects,
-without OIT-qualified transparency. In r186, the OIT node composites RGB but
+without OIT-qualified transparency. In r187, the OIT node composites RGB but
 preserves the beauty pass's alpha unchanged. A transparent-only scene with the
 renderer default clear alpha `0` therefore produces alpha `0`; the pipeline's
 normal output transform maps that color to transparent black. This applies to
@@ -678,9 +728,9 @@ both native WebGPU and the WebGL fallback. The tagged pass is not an alpha-corre
 transparent-canvas/HTML compositing implementation. Use an opaque background;
 do not bypass the output transform or substitute the beauty texture to hide this
 limitation. Sources:
-[r186 OIT composite](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/OITPassNode.js#L211-L239),
-[r186 output transform](https://github.com/mrdoob/three.js/blob/r186/src/nodes/display/RenderOutputNode.js#L108-L139),
-[r186 zero-alpha handling](https://github.com/mrdoob/three.js/blob/r186/src/nodes/display/PremultiplyAlphaFunctions.js#L35-L39).
+[r187 OIT composite](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/OITPassNode.js),
+[r187 output transform](https://github.com/mrdoob/three.js/blob/r187/src/nodes/display/RenderOutputNode.js),
+[r187 zero-alpha handling](https://github.com/mrdoob/three.js/blob/r187/src/nodes/display/PremultiplyAlphaFunctions.js).
 
 Keep the pass's default `autoClear`, `autoClearColor`, and `autoClearDepth` enabled.
 The ordinary pass clears its color/depth; accumulation clears weighted color to
@@ -691,11 +741,11 @@ renderer normally: each frame both targets follow its drawing-buffer size and
 the pass's `setResolutionScale()`. `RenderPipeline` writes to the caller's active
 render target; select that target explicitly, or `renderer.setRenderTarget(null)`
 for the canvas. Sources:
-[r186 OIT render state and sizing](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/OITPassNode.js#L203-L312),
-[r186 pass sizing](https://github.com/mrdoob/three.js/blob/r186/src/nodes/display/PassNode.js#L935-L966),
-[r186 pipeline rendering](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/RenderPipeline.js#L130-L160).
+[r187 OIT render state and sizing](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/OITPassNode.js),
+[r187 pass sizing](https://github.com/mrdoob/three.js/blob/r187/src/nodes/display/PassNode.js),
+[r187 pipeline rendering](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/RenderPipeline.js).
 
-In 0.186.1 OIT inherits `PassNode`'s once-per-renderer-frame update cadence:
+In 0.187.0 OIT inherits `PassNode`'s once-per-renderer-frame update cadence:
 multiple `renderPipeline.render()` calls in the same renderer animation frame
 reuse the pass textures, even if objects were added or removed between calls.
 For deterministic dynamic updates, apply scene changes before `render()` in a
@@ -705,10 +755,10 @@ Adding or removing scene objects does not require `renderPipeline.needsUpdate`;
 set that flag when changing the output graph, not to invalidate scene contents.
 With the default clears above, the first pass render in the next renderer frame
 renders the current scene without retaining removed layers. Sources:
-[0.186.1 pass update cadence](https://unpkg.com/three@0.186.1/src/nodes/display/PassNode.js),
-[0.186.1 frame deduplication](https://unpkg.com/three@0.186.1/src/nodes/core/NodeFrame.js),
-[0.186.1 animation-frame advancement](https://unpkg.com/three@0.186.1/src/renderers/common/Animation.js),
-[0.186.1 pipeline graph updates](https://unpkg.com/three@0.186.1/src/renderers/common/RenderPipeline.js).
+[0.187.0 pass update cadence](https://unpkg.com/three@0.187.0/src/nodes/display/PassNode.js),
+[0.187.0 frame deduplication](https://unpkg.com/three@0.187.0/src/nodes/core/NodeFrame.js),
+[0.187.0 animation-frame advancement](https://unpkg.com/three@0.187.0/src/renderers/common/Animation.js),
+[0.187.0 pipeline graph updates](https://unpkg.com/three@0.187.0/src/renderers/common/RenderPipeline.js).
 
 Materials qualify only with `transparent = true`, `NormalBlending`, no positive
 transmission, and no `transmissionNode` or `backdropNode`. Other materials stay in
@@ -716,13 +766,13 @@ the ordinary pass. OIT-qualified objects do not populate custom MRT attachments;
 do not reuse those attachments as if they contained transparent normals or motion.
 MSAA is supported on native WebGPU; this pass disables MSAA on the WebGL backend
 because its shared depth texture cannot use that path. Independent attachment
-blending requires `OES_draw_buffers_indexed` on the fallback: without it r186 warns
+blending requires `OES_draw_buffers_indexed` on the fallback: without it r187 warns
 and applies one material blend mode to every attachment, which is not correct OIT.
 Use conventional transparency deliberately if the extension is unavailable.
 Assign a custom `scenePass.weightNode` before the first render, not per frame.
-[r186 OIT qualification, graph, MSAA, and disposal](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/OITPassNode.js),
-[r186 fallback MRT blending](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl-fallback/utils/WebGLState.js),
-[r186 extension initialization](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl-fallback/WebGLBackend.js)
+[r187 OIT qualification, graph, MSAA, and disposal](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/OITPassNode.js),
+[r187 fallback MRT blending](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl-fallback/utils/WebGLState.js),
+[r187 extension initialization](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl-fallback/WebGLBackend.js)
 
 ### Fast SSAO or GTAO
 
@@ -769,7 +819,7 @@ This simple composite darkens all surface color, including emissive/direct light
 use `builtinAOContext` when AO should affect the lighting model instead. Keep the
 depth and view-space normals from the same camera/pass. Tune `radius.value`,
 `samples.value`, `bias.value`, and `blurSharpness.value`; lower resolution reduces
-cost but can lose thin contacts. [r186 SSAO setup and ownership](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/SSAONode.js)
+cost but can lose thin contacts. [r187 SSAO setup and ownership](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/SSAONode.js)
 
 For another scalar screen-space signal, import `depthAwareBlur` from
 `three/addons/tsl/display/depthAwareBlur.js`. It filters the red channel using five
@@ -777,13 +827,72 @@ taps, scene depth, a one-texel direction, camera, sharpness, and world-space rad
 Run horizontal and vertical passes with an intermediate texture; it is not a
 complete two-axis blur or a color blur by itself. Its non-logarithmic branch uses
 perspective-depth conversion; verify depth conventions before other camera/depth
-modes. [r186 depth-aware blur](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/depthAwareBlur.js)
+modes. [r187 depth-aware blur](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/depthAwareBlur.js)
 
-Prefer GTAO when contact/horizon quality justifies its sampling cost. In r186,
+Prefer GTAO when contact/horizon quality justifies its sampling cost. In r187,
 `distanceExponent` and `distanceFallOff` remain deprecated properties but are not
 used by its quadratic ray-stepping distance model. Remove those tuning controls;
 adjust radius, thickness, scale, and samples against the new result instead.
-[r186 GTAO parameters and sampling](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/GTAONode.js)
+[r187 GTAO parameters and sampling](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/GTAONode.js)
+
+### SSGI resolution and reflection inputs
+
+Import `ssgi` from `three/addons/tsl/display/SSGINode.js` and construct
+`ssgi(beautyTextureNode, depthTextureNode, normalViewTextureNode, camera)`.
+Use a perspective camera, matching pass-backed inputs, and a single-sampled depth
+source. `normalViewTextureNode` may be `null` for depth-reconstructed normals.
+The node returns separate `getAONode()` and `getGINode()` signals, not a complete
+beauty image. Apply them to a separate lit beauty pass with
+`builtinGIContext(ssgiNode.getAONode().sample(screenUV).r,
+ssgiNode.getGINode().sample(screenUV).rgb)`; do not feed that same dependent beauty
+pass back into SSGI. `builtinGIContext` takes **AO first, irradiance second**, and
+avoids occluding the GI a second time.
+
+In r187, `ssgiNode.resolutionScale = 0.75` reduces both internal AO/GI targets.
+Resize only the renderer; the node tracks its drawing-buffer size each frame.
+Lower scales, especially near `0.5`, increase noise: reduce renderer DPR first and
+tune scale afterward. `useTemporalFiltering` defaults to `true` and requires TRAA
+with velocity; without TRAA, set it to `false` and add explicit spatial denoising.
+Keep all source/temporal owners and dispose the SSGI node's targets via
+`ssgiNode.dispose()`. Its MRT output still requires backend attachment support;
+this does not run through the classic WebGL node-material bridge.
+[r187 SSGI inputs, resolution, outputs, and disposal](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/SSGINode.js),
+[r187 lighting-context signal order](https://github.com/mrdoob/three.js/blob/r187/src/nodes/core/ContextNode.js)
+
+For custom depth consumers, import `projectionDepth` from `three/tsl`:
+`projectionDepth(rawDepth, cameraNear, cameraFar)` converts renderer logarithmic
+depth to projection depth and otherwise returns its input. This is the final r187
+export name; the earlier same-release `getProjectionDepth` name is not public.
+The result is not linear view distance. Use the matching camera projection for
+position reconstruction and `isBackgroundDepth(depth)` for reversed-aware
+background rejection instead of hard-coding `depth === 1`.
+[r187 final projection-depth implementation](https://github.com/mrdoob/three.js/blob/r187/src/nodes/display/ViewportDepthNode.js),
+[r187 TSL export chain](https://github.com/mrdoob/three.js/blob/r187/src/nodes/TSL.js),
+[r187 background-depth helper](https://github.com/mrdoob/three.js/blob/r187/src/nodes/utils/PostProcessingUtils.js)
+
+For screen-space reflections, import `ssr` from
+`three/addons/tsl/display/SSRNode.js` and use
+`ssr(colorTextureNode, depthTextureNode, normalViewTextureNode, options)`.
+Supply `camera` in `options` when it cannot be inferred from a color pass.
+In stochastic mode (`{ stochastic: true }`), provide matching material MRTs via
+`metalnessNode`, `roughnessNode`, `specularNode` (material F0, typically
+`specularColorBlended`), and `specularF90Node` (typically `specularF90`).
+F0 already includes IOR/specular intensity/metalness; raw material `specularColor`
+is not an equivalent replacement. Defaults approximate F0 from metalness/base
+color and use F90 = 1. `mirrorBias.value` now defaults to `0` for the full GGX VNDF
+lobe; increasing it reduces noise by biasing samples toward mirror reflection.
+
+Use a temporal/spatial reflection denoiser downstream for stochastic noise. SSR's
+RGB is a reflection contribution, not complete scene color, and alpha carries
+ray distance/history metadata, **not canvas opacity**. Composite reflection RGB
+deliberately while preserving beauty alpha. `binaryRefine: true` enables refined
+hits; r187 clips traversal to the viewport and revalidates refined bounds/depth/
+surface orientation. Screen-space misses remain possible; its optional
+`environmentNode` expects an equirectangular HDR texture with CPU `image.data`,
+not the new cube PMREM or `scene.environment` cubemap. Retain/dispose the SSR and
+denoiser/history owners independently; do not assume native/fallback feature parity.
+[r187 SSR material inputs, sampling, hit validation, and output](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/SSRNode.js),
+[r187 specular reprojection](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/TemporalReprojectNode.js)
 
 ### Stylized knobs
 
@@ -794,8 +903,15 @@ arguments become fixed nodes, not automatically mutable uniform controls.
 Angles are radians; dot-screen scale increases dot density, while RGB amount is
 a UV offset. Build once, preserve the single output conversion, and retain any
 intermediate texture owners created by a composed effect.
-[r186 dot-screen](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/DotScreenNode.js),
-[r186 RGB shift](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/RGBShiftNode.js)
+[r187 dot-screen](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/DotScreenNode.js),
+[r187 RGB shift](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/RGBShiftNode.js)
+
+For lens dirt, import `lensDirt` from `three/addons/tsl/display/lensDirt.js`.
+`lensDirt(bloomNode, texture(dirtMap), intensityNode)` multiplies the dirt texture
+by blurred bright-scene input (commonly bloom). Add its `.rgb` contribution to
+linear scene/glow RGB while preserving scene alpha; its returned alpha is `1`,
+not the source image's opacity. Retain the caller-owned dirt texture separately.
+[r187 lens dirt function](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/lensDirt.js)
 
 ### VXGI decision
 
@@ -817,8 +933,8 @@ is absent. The VXGI node owns its volume and disposes it with its own targets an
 material; dispose separate scene/temporal pass owners too. Choose lower-cost
 screen-space AO/SSGI or baked probes when those costs do not fit; VXGI is not a
 drop-in scene-color filter.
-[r186 VXGI contract and lifecycle](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/lighting/vxgi/VXGINode.js),
-[r186 volume setup, backend, and costs](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/lighting/vxgi/VXGIVolume.js)
+[r187 VXGI contract and lifecycle](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/lighting/vxgi/VXGINode.js),
+[r187 volume setup, backend, and costs](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/lighting/vxgi/VXGIVolume.js)
 
 ### Direct output without screen-space effects
 
@@ -827,10 +943,13 @@ drop-in scene-color filter.
 processing in material shaders, avoiding the intermediate framebuffer and output
 pass. It changes blending because output transforms occur before blending, and
 is incompatible with materials that sample the framebuffer, including
-transmission. Use it only when that trade-off fits; retain `RenderPipeline` for
-the screen-space graphs above. Keep and dispose the direct-pipeline instance.
-[r186 direct pipeline restrictions](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/DirectRenderPipeline.js),
-[r186 public export](https://github.com/mrdoob/three.js/blob/r186/src/Three.WebGPU.js)
+transmission. On the WebGL backend, `antialias` has no effect with this pipeline.
+Use it only when those trade-offs fit; retain `RenderPipeline` for the screen-space
+graphs above. Keep and dispose the direct-pipeline instance. The independent
+`renderer.drawingPipeline` selects scene draws, not final-output processing;
+visibility-buffer drawing uses hardware meshlet rendering for MRT/velocity passes.
+[r187 direct pipeline restrictions](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/DirectRenderPipeline.js),
+[r187 public export](https://github.com/mrdoob/three.js/blob/r187/src/Three.WebGPU.js)
 
 ## Cost and lifecycle
 
@@ -845,10 +964,12 @@ materials, textures, and owned render targets. For WebGPU, retain handles for ev
 owned effect/pass node. Call `bloomPass.dispose()` and `scenePass.dispose()` before
 `renderPipeline.dispose()`. Pipeline disposal alone releases only its fullscreen
 material, not node-owned render targets or materials. Sources:
-[RenderPipeline r186](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/RenderPipeline.js),
-[BloomNode r186](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/tsl/display/BloomNode.js).
+[RenderPipeline r187](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/RenderPipeline.js),
+[BloomNode r187](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/tsl/display/BloomNode.js).
 Dispose application-owned scene resources; set `renderPipeline.needsUpdate = true` after changing its output graph.
+r187's internal `WeakRef`/`FinalizationRegistry` usage does not replace explicit
+application teardown or disposal of caller-owned resources.
 After stopping all producers and awaiting in-flight work, release an owned
-`WebGPURenderer` with `await renderer.dispose()`; r186 disposal awaits the backend.
+`WebGPURenderer` with `await renderer.dispose()`; r187 disposal awaits the backend.
 Do not dispose a shared renderer from a pass factory.
-[r186 async renderer disposal](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js)
+[r187 async renderer disposal](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js)

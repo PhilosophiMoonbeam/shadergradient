@@ -1,4 +1,4 @@
-# Geometry — Three.js 0.186.1
+# Geometry — Three.js 0.187.0
 
 ## Scope
 Use this reference for built-in geometry generators, custom `BufferGeometry`, lines,
@@ -7,7 +7,7 @@ textures, shaders/TSL, animation, interaction, and render-loop policy have separ
 owners.
 
 Core classes import from `three`. Example addons import through `three/addons/...`.
-All APIs and behavior below target Three.js 0.186.1 exactly.
+All APIs and behavior below target Three.js 0.187.0 (r187) exactly.
 ## Decisions and invariants
 - A `BufferGeometry` is attribute streams plus an optional index. Ordinary vertex
   attributes (`position`, normals, UVs, and colors) must describe the same vertex
@@ -23,8 +23,8 @@ All APIs and behavior below target Three.js 0.186.1 exactly.
 - Use `Uint32Array` when a vertex index reaches `65535`; WebGL 2 reserves the
   maximum 16-bit value for primitive restart. `setIndex()` selects the correct
   width for a regular JavaScript array. A manually supplied typed attribute must
-  already use the correct width. [r186 index selection](https://github.com/mrdoob/three.js/blob/r186/src/core/BufferGeometry.js),
-  [r186 primitive-restart threshold](https://github.com/mrdoob/three.js/blob/r186/src/utils.js)
+  already use the correct width. [r187 index selection](https://github.com/mrdoob/three.js/blob/r187/src/core/BufferGeometry.js),
+  [r187 primitive-restart threshold](https://github.com/mrdoob/three.js/blob/r187/src/utils.js)
 
 ## Built-in generators
 Common full positional signatures, where positional detail is useful:
@@ -42,7 +42,7 @@ TorusKnotGeometry(radius, tube, tubularSegments, radialSegments, p, q)
 ```
 `CapsuleGeometry.height` is the straight middle height; `heightSegments` defaults to
 1. r176 rewrote its segmentation and UV distribution, so pre-r176 vertex/UV output
-is not stable against Three.js 0.186.1. [revision 186 source](https://github.com/mrdoob/three.js/blob/r186/src/geometries/CapsuleGeometry.js)
+is not stable against Three.js 0.187.0. [revision 187 source](https://github.com/mrdoob/three.js/blob/r187/src/geometries/CapsuleGeometry.js)
 | [r176 change](https://github.com/mrdoob/three.js/releases/tag/r176)
 
 Also use `DodecahedronGeometry`, `IcosahedronGeometry`, `OctahedronGeometry`, or
@@ -62,9 +62,9 @@ XY `Vector2` profile around Y; a `Shape` lies in XY, and ordinary extrusion exte
 along +Z. `TubeGeometry` sweeps along a 3D curve. Their segment/bevel settings
 control generated topology; changing the original curve or `.parameters` does not
 regenerate existing buffers. Construct a replacement when topology changes.
-[r186 LatheGeometry](https://github.com/mrdoob/three.js/blob/r186/src/geometries/LatheGeometry.js),
-[r186 ExtrudeGeometry](https://github.com/mrdoob/three.js/blob/r186/src/geometries/ExtrudeGeometry.js),
-[r186 TubeGeometry](https://github.com/mrdoob/three.js/blob/r186/src/geometries/TubeGeometry.js)
+[r187 LatheGeometry](https://github.com/mrdoob/three.js/blob/r187/src/geometries/LatheGeometry.js),
+[r187 ExtrudeGeometry](https://github.com/mrdoob/three.js/blob/r187/src/geometries/ExtrudeGeometry.js),
+[r187 TubeGeometry](https://github.com/mrdoob/three.js/blob/r187/src/geometries/TubeGeometry.js)
 
 <!-- check: geometry-paths -->
 ```js
@@ -99,7 +99,7 @@ import { FontLoader } from "three/addons/loaders/FontLoader.js";
 import { TextGeometry } from "three/addons/geometries/TextGeometry.js";
 
 const font = await new FontLoader().loadAsync("/fonts/helvetiker_regular.typeface.json");
-const text = new TextGeometry("0.186.1", {
+const text = new TextGeometry("0.187.0", {
   font,
   size: 0.5,
   depth: 0.12,
@@ -108,13 +108,13 @@ const text = new TextGeometry("0.186.1", {
 });
 text.center();
 ```
-The application must host that JSON URL. Three.js 0.186.1 does not publish `examples/fonts`
+The application must host that JSON URL. Three.js 0.187.0 does not publish `examples/fonts`
 in the npm package. Use `depth`, not the pre-r163 option name `height`.
 `direction` accepts `"ltr"`, `"rtl"`, or `"tb"`; select a font whose glyphs cover
 the text. This is extruded geometry, not a complete shaping/layout engine.
 Dispose `text` after its last consumer; the loaded font is CPU data.
 [Font asset removal](https://github.com/mrdoob/three.js/pull/33744) |
-[TextGeometry revision 186 source](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/geometries/TextGeometry.js)
+[TextGeometry revision 187 source](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/geometries/TextGeometry.js)
 
 ## Custom BufferGeometry
 This complete pattern creates a lit, indexed quad with two material groups:
@@ -159,7 +159,7 @@ geometry.setAttribute("color", new THREE.BufferAttribute(bytes, 3, true));
 ```
 With `normalized: true`, attribute getters/setters expose normalized values while
 `.array` remains raw integer storage. Enable `material.vertexColors` when consuming
-`color`. [BufferAttribute revision 186 source](https://github.com/mrdoob/three.js/blob/r186/src/core/BufferAttribute.js)
+`color`. [BufferAttribute revision 187 source](https://github.com/mrdoob/three.js/blob/r187/src/core/BufferAttribute.js)
 Normalization does not perform sRGB conversion. Convert authored CSS/sRGB colors
 to the working space before packing vertex colors. Normals/UVs/color discontinuities
 require separate vertices even when positions coincide; welding positions alone
@@ -193,9 +193,15 @@ function createInterleavedQuad() {
 ```
 
 `BufferGeometryUtils.interleaveAttributes()` can pack compatible existing
-attributes. Dispose the geometry, not its attribute objects.
-[r186 InterleavedBuffer](https://github.com/mrdoob/three.js/blob/r186/src/core/InterleavedBuffer.js),
-[r186 InterleavedBufferAttribute](https://github.com/mrdoob/three.js/blob/r186/src/core/InterleavedBufferAttribute.js)
+attributes. Dispose the owning geometry to release its interleaved GPU buffers;
+neither `InterleavedBuffer` nor `InterleavedBufferAttribute` exposes `dispose()`.
+In r187, cloning/serializing views into a larger shared `ArrayBuffer` copies only
+each view's range and keys sharing by byte offset and length. Use a shared metadata
+object with `data.clone(meta)`/`data.toJSON(meta)` to retain matching ranges;
+`geometry.clone()`/`toJSON()` manage that metadata. An attribute's standalone
+`clone()`/`toJSON()` without metadata still deinterleaves it.
+[r187 InterleavedBuffer](https://github.com/mrdoob/three.js/blob/r187/src/core/InterleavedBuffer.js),
+[r187 InterleavedBufferAttribute](https://github.com/mrdoob/three.js/blob/r187/src/core/InterleavedBufferAttribute.js)
 
 
 ## Mutation, update ranges, and bounds
@@ -227,12 +233,12 @@ and clear uploaded ranges. For interleaved attributes, usage, ranges, and
 be changed after first render; dispose the geometry and create a replacement.
 [BufferGeometry update manual](https://threejs.org/manual/en/how-to-update-things.html) |
 [BufferAttribute update-range API](https://threejs.org/docs/pages/BufferAttribute.html) |
-[revision 186 BufferGeometry source](https://github.com/mrdoob/three.js/blob/r186/src/core/BufferGeometry.js)
+[revision 187 BufferGeometry source](https://github.com/mrdoob/three.js/blob/r187/src/core/BufferGeometry.js)
 
 `applyMatrix4`, `rotateX/Y/Z`, `translate`, `scale`, and `center` mutate vertex
 data; they mark affected attributes and refresh bounds that already exist. Use
 `Object3D` transforms for ordinary runtime motion; these are one-time CPU edits.
-[BufferGeometry#applyMatrix4, revision 186](https://github.com/mrdoob/three.js/blob/r186/src/core/BufferGeometry.js)
+[BufferGeometry#applyMatrix4, revision 187](https://github.com/mrdoob/three.js/blob/r187/src/core/BufferGeometry.js)
 
 ## Lines, points, and derived geometry
 ```js
@@ -252,9 +258,9 @@ adjacent face-normal angle meets the threshold (degrees);
 `WireframeGeometry(source)` emits all triangle edges, including triangulation
 diagonals. Render either result with `LineSegments`; dispose the derived geometry
 separately from its source.
-[r186 common line restrictions](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js),
-[r186 EdgesGeometry](https://github.com/mrdoob/three.js/blob/r186/src/geometries/EdgesGeometry.js),
-[r186 WireframeGeometry](https://github.com/mrdoob/three.js/blob/r186/src/geometries/WireframeGeometry.js)
+[r187 common line restrictions](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js),
+[r187 EdgesGeometry](https://github.com/mrdoob/three.js/blob/r187/src/geometries/EdgesGeometry.js),
+[r187 WireframeGeometry](https://github.com/mrdoob/three.js/blob/r187/src/geometries/WireframeGeometry.js)
 
 ### Wide lines
 
@@ -283,9 +289,9 @@ retain the same `LineGeometry`. `linewidth` uses screen pixels unless
 do not overwrite them without preserving that work. For dashed lines set
 `dashed: true` and call `line.computeLineDistances()`. At retirement detach the
 line, call `line.dispose()`, and dispose its owned geometry/material.
-[r186 WebGL Line2](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/lines/Line2.js),
-[r186 LineMaterial](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/lines/LineMaterial.js),
-[r186 WebGPU Line2](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/lines/webgpu/Line2.js)
+[r187 WebGL Line2](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/lines/Line2.js),
+[r187 LineMaterial](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/lines/LineMaterial.js),
+[r187 WebGPU Line2](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/lines/webgpu/Line2.js)
 
 ### Sized points under WebGPU
 
@@ -310,6 +316,11 @@ function createSizedPoints() {
   const points = new THREE.Sprite(material);
   points.count = centers.count;
   points.frustumCulled = false; // Default sprite bounds omit these centers.
+  function disposeCenters() {
+    points.removeEventListener("dispose", disposeCenters);
+    centers.dispose(); // Independently owned node attribute, not sprite geometry.
+  }
+  points.addEventListener("dispose", disposeCenters);
   return points;
 }
 ```
@@ -317,10 +328,11 @@ function createSizedPoints() {
 Initialize the renderer before rendering; add the returned sprite to the scene.
 The positions are local to its object transform. For larger clouds, partition into
 spatially bounded objects or implement conservative bounds rather than disabling
-culling globally. The sprite quad geometry is shared internally: retire this
-object and its material, not the shared quad after each cloud.
-[r186 PointsNodeMaterial](https://github.com/mrdoob/three.js/blob/r186/src/materials/nodes/PointsNodeMaterial.js),
-[r186 Sprite](https://github.com/mrdoob/three.js/blob/r186/src/objects/Sprite.js)
+culling globally. Call `points.dispose()` to retire the object and its owned
+centers, then dispose its material after its last consumer. The sprite quad
+geometry is shared internally: do not dispose it after each cloud.
+[r187 PointsNodeMaterial](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/PointsNodeMaterial.js),
+[r187 Sprite](https://github.com/mrdoob/three.js/blob/r187/src/objects/Sprite.js)
 
 ## Instancing
 Prefer `InstancedMesh` when geometry and material are shared:
@@ -348,7 +360,7 @@ After runtime transform changes, mark `instanceMatrix`, then recompute the spher
 before culling or raycasting; recompute the box when application code uses it.
 After runtime color changes, mark `instanceColor.needsUpdate`. `Raycaster`
 intersections report `instanceId`. Instance matrices must not encode a negative
-scale. [InstancedMesh revision 186 source](https://github.com/mrdoob/three.js/blob/r186/src/objects/InstancedMesh.js)
+scale. [InstancedMesh revision 187 source](https://github.com/mrdoob/three.js/blob/r187/src/objects/InstancedMesh.js)
 All instance matrices are local to the `InstancedMesh`; its `matrixWorld` then
 places the whole population. `getMatrixAt(id, target)` reads one matrix for editing.
 One combined sphere culls the entire population, not individual instances: split
@@ -376,7 +388,7 @@ const dots = new THREE.Mesh(instanced, new THREE.ShaderMaterial({
 dots.frustumCulled = false; // Shader offsets are absent from CPU bounds.
 scene.add(dots);
 ```
-[InstancedBufferGeometry revision 186 source](https://github.com/mrdoob/three.js/blob/r186/src/core/InstancedBufferGeometry.js)
+[InstancedBufferGeometry revision 187 source](https://github.com/mrdoob/three.js/blob/r187/src/core/InstancedBufferGeometry.js)
 
 For `WebGPURenderer`, use TSL rather than `ShaderMaterial`. This factory uses
 custom per-instance positions without `InstancedMesh`, skinning, or morph targets;
@@ -411,8 +423,8 @@ Keep these explicit bounds synchronized with offset edits. Automatic geometry
 bounds and CPU raycasting cannot infer shader displacement. Do not generalize
 this replacement position to skinned/morphed/`InstancedMesh` pipelines; use the
 shaders and TSL topic through the index for transform composition.
-[r186 node position assignment](https://github.com/mrdoob/three.js/blob/r186/src/materials/nodes/NodeMaterial.js),
-[r186 attribute nodes](https://github.com/mrdoob/three.js/blob/r186/src/nodes/accessors/BufferAttributeNode.js)
+[r187 node position assignment](https://github.com/mrdoob/three.js/blob/r187/src/materials/nodes/NodeMaterial.js),
+[r187 attribute nodes](https://github.com/mrdoob/three.js/blob/r187/src/nodes/accessors/BufferAttributeNode.js)
 
 ## BatchedMesh
 
@@ -420,8 +432,12 @@ Use a batch for different compatible geometries sharing a material, with
 independently addressable geometry IDs and instance IDs. Adding geometry alone
 does not render it: call `addInstance(geometryId)`. Allocate instance capacity
 separately from the total unique-geometry vertex/index capacities. The first
-geometry establishes the attribute layout; all later inputs must match its
-attributes, item sizes, normalization, and indexed/non-indexed state.
+geometry establishes the stored attribute layout; all later inputs must supply
+those attributes with matching item sizes, normalization, and indexed/non-indexed
+state. Extra attributes are ignored, and different typed-array classes or
+interleaved inputs are copied/converted into the first layout. Do not assume
+morph targets or arbitrary source material groups are preserved.
+[r187 compatibility and copying](https://github.com/mrdoob/three.js/blob/r187/src/objects/BatchedMesh.js)
 
 <!-- check: geometry-batched -->
 ```js
@@ -452,16 +468,26 @@ culling (`perObjectFrustumCulled`, default `true`) does not repair a stale aggre
 sphere. `setVisibleAt()` controls an instance, `deleteInstance()` retires its ID,
 and `deleteGeometry()` also retires its referencing instances. Deleted IDs may
 be reused; do not treat them as permanent application identifiers.
+`sortObjects` defaults to `true`: opaque entries sort front-to-back, transparent
+entries back-to-front. `setCustomSort()` receives a list and camera; reorder the
+provided list; do not retain or mutate its pooled entries outside that call.
+r187 fixes pooled-list sort corruption; no application workaround is needed.
+`Box3.setFromObject(batch, true)` now uses the batch's object bounds instead of
+scanning its packed vertex capacity; recompute `batch.boundingBox` after edits.
+`setGeometrySize()` preserves draw ranges when capacity changes.
+[r187 batch sorting, resizing, and bounds](https://github.com/mrdoob/three.js/blob/r187/src/objects/BatchedMesh.js),
+[r187 precise Box3 batch handling](https://github.com/mrdoob/three.js/blob/r187/src/math/Box3.js)
 
 WebGL uses `WEBGL_multi_draw` when available and otherwise loops over draws.
-The native WebGPU backend currently issues a draw per visible batch entry, so
+The native WebGPU backend merges consecutive entries with the same geometry range
+into instanced draws, but different ranges still require separate draws;
 do not promise a single draw on either renderer. At teardown detach the batch,
 call `batch.dispose()` **once** for its internal geometry/textures, then dispose
 the externally owned material after its last consumer. Do not separately dispose
 `batch.geometry`.
-[r186 BatchedMesh](https://github.com/mrdoob/three.js/blob/r186/src/objects/BatchedMesh.js),
-[r186 WebGL batch draws](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js),
-[r186 WebGPU batch draws](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgpu/WebGPUBackend.js)
+[r187 BatchedMesh](https://github.com/mrdoob/three.js/blob/r187/src/objects/BatchedMesh.js),
+[r187 WebGL batch draws](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js),
+[r187 WebGPU batch draws](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgpu/WebGPUBackend.js)
 
 
 ## Utilities and tangents
@@ -471,18 +497,37 @@ const merged = BufferGeometryUtils.mergeGeometries([geometryA, geometryB], true)
 if (merged === null) throw new Error("Geometry attributes or indices are incompatible");
 ```
 Inputs to `mergeGeometries` must consistently be indexed or non-indexed and expose
-compatible attributes/morph attributes. `true` creates one group per input.
+compatible attributes/morph attributes. Morph attribute names and target counts
+must match, and `morphTargetsRelative` must agree; r187 validates these and preserves
+the relative-target flag in the result. `true` creates one group per input.
 `geometry.computeTangents()` requires an index plus `position`, `normal`, and `uv`.
 For authored tangent-space normal maps, prefer
-`computeMikkTSpaceTangents(geometry, MikkTSpace)` after `await MikkTSpace.ready`,
-importing `MikkTSpace` from `three/addons/libs/mikktspace.module.js`.
-[Utility revision 186 source](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/utils/BufferGeometryUtils.js)
+`computeMikkTSpaceTangents(geometry, MikkTSpace)`, with
+`import * as MikkTSpace from "three/addons/libs/mikktspace.module.js"`.
+The r187 bundled implementation is synchronous JavaScript and ready immediately:
+no WASM asset, initialization, or `await MikkTSpace.ready` is required. Only an
+alternative asynchronous WASM implementation needs that readiness wait.
+Tangents match normalized Int8/Int16 normals' precision; otherwise they use Float32.
+[Utility revision 187 source](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/utils/BufferGeometryUtils.js),
+[r187 MikkTSpace implementation](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/libs/mikktspace.module.js)
 
 `mergeVertices(geometry, tolerance)` returns a new indexed geometry and only welds
 vertices with matching attributes within tolerance, not all coincident positions.
 Retain deliberate UV/normal seams. MikkTSpace computes tangents and converts an
 indexed input to non-indexed data **in place**; clone first if other consumers need
 the old topology.
+r187 `mergeVertices()` accepts interleaved attributes and remaps morph attributes
+with the retained vertices. Welding compares ordinary attributes, not morph
+differences, so do not weld vertices whose distinct morph behavior must survive.
+`deinterleaveGeometry(geometry)` mutates both ordinary and morph attribute arrays
+in place; clone first when the input is shared.
+`remapAttribute(attribute, sourceIndices, buffers = new Map())` returns an attribute
+whose output vertex `i` copies source vertex `sourceIndices[i]`, preserving typed
+storage and normalization. Reuse one `buffers` map across related interleaved
+attributes in one remap so they share one remapped buffer; use a new map for a
+different index mapping. It does not remap a geometry's index or other attributes
+for you.
+[r187 remap, weld, and deinterleave contracts](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/utils/BufferGeometryUtils.js)
 
 For a single-material static merge, bake transforms into owned temporary geometry
 and merge without groups. This CPU-only factory preserves its source generators'
@@ -516,7 +561,7 @@ transforms, preserve arbitrary source material groups, or merge materials.
 Using `useGroups: true` creates one group per input for a material array; each
 group remains a separate draw. A merged object has one aggregate culling bound;
 prefer spatial clusters over a world-sized static merge.
-[r186 merge/weld/tangent utilities](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/utils/BufferGeometryUtils.js)
+[r187 merge/weld/tangent utilities](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/utils/BufferGeometryUtils.js)
 
 
 ### Triangulation and simplification
@@ -526,7 +571,7 @@ prefer spatial clusters over a world-sized static merge.
 (creating one if needed), and clears groups. It does not copy attributes. Clone
 first when preserving the input; rebuild material groups for the resulting triangle
 index. `TrianglesDrawMode` already represents triangles and returns the input with
-a warning. [r186 conversion](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/utils/BufferGeometryUtils.js)
+a warning. [r187 conversion](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/utils/BufferGeometryUtils.js)
 
 `await new SimplifyModifier().modify(geometry, count)` returns a **new indexed**
 `BufferGeometry`; `count` is the approximate number of vertices to remove, not
@@ -540,7 +585,7 @@ replacement for skinned/morph or multi-material geometry. Recompute result bound
 restore any applicable groups, and dispose the old geometry only after its last
 consumer. Meshoptimizer is a bundled third-party library, not a core API; no
 separate CDN script is required.
-[r186 modifier](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/modifiers/SimplifyModifier.js)
+[r187 modifier](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/modifiers/SimplifyModifier.js)
 
 The caller owns all three returned geometries and must dispose each after use:
 
@@ -598,8 +643,8 @@ appropriate normal targets; recomputing base normals does not generate target
 normals. Bounds include authored position targets, but arbitrary influence
 extrapolation or combined relative targets may require a larger conservative
 bound. Use the animation topic through the index for animated influence bindings.
-[r186 morph bounds](https://github.com/mrdoob/three.js/blob/r186/src/core/BufferGeometry.js),
-[r186 Mesh morph setup](https://github.com/mrdoob/three.js/blob/r186/src/objects/Mesh.js)
+[r187 morph bounds](https://github.com/mrdoob/three.js/blob/r187/src/core/BufferGeometry.js),
+[r187 Mesh morph setup](https://github.com/mrdoob/three.js/blob/r187/src/objects/Mesh.js)
 
 ## Geometry choice versus LOD
 
@@ -631,7 +676,7 @@ With `autoUpdate = false`, the application owns all updates. At retirement notif
 every variant and the LOD, dispose each owned geometry, and dispose the shared
 material once. See the performance topic through the index for choosing LOD
 versus batching/instancing based on measured cost.
-[r186 LOD](https://github.com/mrdoob/three.js/blob/r186/src/objects/LOD.js)
+[r187 LOD](https://github.com/mrdoob/three.js/blob/r187/src/objects/LOD.js)
 
 
 ## Gaussian splat representation
@@ -640,9 +685,9 @@ Use the official addon `GaussianSplat` from
 `three/addons/objects/GaussianSplat.js`.
 It requires `WebGPURenderer` and node materials; that renderer's `forceWebGL`
 fallback is supported, ordinary `WebGLRenderer` is not. Resolve both `three/webgpu`
-and `three/tsl`. [r186 object](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/objects/GaussianSplat.js)
+and `three/tsl`. [r187 object](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/objects/GaussianSplat.js)
 
-There is no exported `GaussianSplatGeometry` class in 0.186.1. Loader output is
+There is no exported `GaussianSplatGeometry` class in 0.187.0. Loader output is
 `BufferGeometry`; for authored arrays, use the exported factory:
 
 ```js
@@ -663,7 +708,7 @@ packed `Uint32Array` words: 3/4/6 words per splat respectively, four clamped-byt
 coefficients per word decoded as `(byte - 128) / 128`. Attribute names are
 `position`, `covariance`, normalized `color`, and `sphericalHarmonics1/2/3`.
 Do not feed ordinary PLY point geometry or floating SH arrays to `GaussianSplat`.
-[r186 representation and factory](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/utils/GaussianSplatUtils.js)
+[r187 representation and factory](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/utils/GaussianSplatUtils.js)
 
 `splats.splatGeometry` is the source data; `splats.geometry` is a separate internal
 instanced quad. Treat source data as immutable once the object is constructed:
@@ -677,8 +722,8 @@ coordinates; it is not exact rendered-pixel selection. Raycasting scans splats,
 so bound query frequency for large assets. Automatic depth sorting is approximate
 4096-bin counting sort; the official bundled `CountingSort` uses GPU compute or
 CPU sorting for the WebGL fallback, not an external sort worker.
-[r186 bounds, picking, and sorting](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/objects/GaussianSplat.js) ·
-[r186 CountingSort](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/gpgpu/CountingSort.js)
+[r187 bounds, picking, and sorting](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/objects/GaussianSplat.js) ·
+[r187 CountingSort](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/gpgpu/CountingSort.js)
 
 ## Lifecycle and performance
 - Reuse indexed vertices, merge compatible static geometry, or instance repeated
@@ -694,18 +739,33 @@ CPU sorting for the WebGL fallback, not an external sort worker.
   releasing resources, and retire shared resources only after their last user.
 - Call `InstancedMesh.dispose()` for resources owned by that instance object; it does
   not recursively dispose its shared geometry or material.
+- r187 `BufferAttribute.dispose()` (including instanced/storage subclasses) releases
+  its GPU allocation with `WebGPURenderer`, including that renderer's WebGL fallback.
+  This is useful for independently owned TSL/compute attributes or a replaced
+  attribute no longer reachable from its geometry. It is **not** a classic
+  `WebGLRenderer` attribute-disposal API; that renderer releases attributes through
+  `geometry.dispose()`. Keep geometry disposal as the ordinary mesh owner boundary,
+  not a second blanket per-attribute teardown pass. Neither API transfers ownership
+  or makes it safe to retire data still shared by live consumers.
+  [r187 BufferAttribute disposal](https://github.com/mrdoob/three.js/blob/r187/src/core/BufferAttribute.js),
+  [r187 common attribute lifecycle](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Attributes.js),
+  [r187 common geometry lifecycle](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Geometries.js),
+  [r187 classic geometry lifecycle](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLGeometries.js)
+- Both renderers now use `WeakRef`/`FinalizationRegistry` internally; garbage
+  collection is not a deterministic teardown schedule. Keep explicit disposal.
+  [186 → 187 migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#186--187)
 - For `GaussianSplat`, separately dispose the object, its internal geometry/material,
-  and the source `splatGeometry` after their final users. In r186, internal sort and
+  and the source `splatGeometry` after their final users. In r187, internal sort and
   SH compute resources have no public per-splat teardown API. With a renderer-created
   native `GPUDevice`, bound their GPU lifetime to the owning renderer and await its
   final disposal. A supplied device remains caller-owned; renderer disposal alone
   cannot guarantee private compute retirement, so its owner must retire the device
   after its final users.
-  [r186 Object3D disposal](https://github.com/mrdoob/three.js/blob/r186/src/core/Object3D.js) ·
-  [r186 renderer disposal](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js) ·
-  [r186 native backend device ownership](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgpu/WebGPUBackend.js#L3271-L3275)
+  [r187 Object3D disposal](https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js) ·
+  [r187 renderer disposal](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js) ·
+  [r187 native backend device ownership](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgpu/WebGPUBackend.js)
 
 Official references: [BufferGeometry](https://threejs.org/docs/pages/BufferGeometry.html),
 [geometry constants and constructors](https://threejs.org/docs/index.html#api/en/geometries/BoxGeometry),
 [cleanup manual](https://threejs.org/manual/#en/cleanup), and
-[r186 release notes](https://github.com/mrdoob/three.js/releases/tag/r186).
+[r187 release notes](https://github.com/mrdoob/three.js/releases/tag/r187).

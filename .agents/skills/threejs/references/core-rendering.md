@@ -1,10 +1,10 @@
-# Core Rendering — Three.js 0.186.1
+# Core Rendering — Three.js 0.187.0
 
 ## Scope
 
-Own the scene graph, cameras, renderer lifecycle, renderer-loop scheduling, resizing, transforms, color output, disposal, and render-performance decisions. [r186 Renderer loop](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js#L2058-L2073), [r186 Timer](https://github.com/mrdoob/three.js/blob/r186/src/core/Timer.js)
+Own the scene graph, cameras, renderer lifecycle, renderer-loop scheduling, resizing, transforms, color output, disposal, and render-performance decisions. [r187 Renderer loop](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js), [r187 Timer](https://github.com/mrdoob/three.js/blob/r187/src/core/Timer.js)
 Use the geometry, materials, lighting and shadows, textures and render targets, animation, asset loading, interaction and controls, shaders and TSL, and post-processing topics for their details.
-All APIs below target exactly Three.js 0.186.1.
+All APIs below target exactly Three.js 0.187.0.
 
 ## Imports and renderer decision
 
@@ -16,10 +16,11 @@ import * as THREE from 'three';
 - Use `WebGLRenderer` from `three` for the mature WebGL 2 path and broad material/addon support.
 - Use `WebGPURenderer` from `three/webgpu` when WebGPU, node materials, or TSL is a requirement. It selects WebGPU when available and otherwise falls back to a WebGL 2 backend; `{ forceWebGL: true }` deliberately selects that fallback.
 - WebGPU/renderer classes come from `three/webgpu`; TSL functions come from `three/tsl`; ordinary addons use `three/addons/...`.
-- `WebGLRenderer` is ready after construction. `WebGPURenderer.setAnimationLoop()` asynchronously initializes its backend before installing the loop. For on-demand rendering or synchronous feature queries, `await renderer.init()` before calling `renderer.render()`; do not use deprecated `renderAsync()`. [WebGPU renderer guide](https://threejs.org/manual/en/webgpurenderer.html), [r186 Renderer initialization and loop](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js), [r186 WebGPURenderer](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgpu/WebGPURenderer.js)
-- For `Renderer`/`WebGPURenderer`, call `await renderer.init()` first, then use synchronous `renderer.hasFeature(name)` for selected-backend capability checks; r186 throws when called before initialization. `hasFeatureAsync()` is deprecated. [r186 Renderer feature checks](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js#L3033-L3043)
+- `WebGLRenderer` is ready after construction. `WebGPURenderer.setAnimationLoop()` asynchronously initializes its backend before installing the loop. For on-demand rendering or synchronous feature queries, `await renderer.init()` before calling `renderer.render()`; do not use deprecated `renderAsync()`. Initialization alone no longer starts the common renderer's internal animation tick in r187; first `render()`, `compute()`, or a non-null animation callback starts it. [WebGPU renderer guide](https://threejs.org/manual/en/webgpurenderer.html), [r187 Renderer initialization and loop](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js), [r187 WebGPURenderer](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgpu/WebGPURenderer.js)
+- For `Renderer`/`WebGPURenderer`, call `await renderer.init()` first, then use synchronous `renderer.hasFeature(name)` for selected-backend capability checks; r187 throws when called before initialization, despite its stale JSDoc saying `false`. `hasFeatureAsync()` is deprecated. [r187 Renderer feature checks](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js)
 - WebGL defaults `alpha` to `false`; WebGPU defaults it to `true`. Prefer an opaque clear/background unless HTML compositing is intentional. r185 changed WebGPU premultiplied-alpha behavior. [r184→r185](https://github.com/mrdoob/three.js/wiki/Migration-Guide#184--185)
-- When another library changes a shared raw WebGL context, call `renderer.resetState()` before Three.js resumes rendering. This is not a per-frame requirement for an exclusively owned context. Common `Renderer` requires initialization first; its WebGPU backend makes this a no-op. [r186 common resetState](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js#L2302-L2316), [r186 WebGLRenderer](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js)
+- When another library changes a shared raw WebGL context, call `renderer.resetState()` before Three.js resumes rendering. This is not a per-frame requirement for an exclusively owned context. Common `Renderer` requires initialization first; its WebGPU backend makes this a no-op. [r187 common resetState](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js), [r187 WebGLRenderer](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js)
+- Both renderer families now require runtime `WeakRef` and `FinalizationRegistry` support. Their weak resource tracking avoids retaining JavaScript owners solely through renderer bookkeeping; garbage collection is not a deterministic GPU-disposal or teardown mechanism. Keep the explicit ownership/disposal sequence below. [r187 WebGL geometry tracking](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLGeometries.js), [r187 common texture tracking](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Textures.js), [r186→r187](https://github.com/mrdoob/three.js/wiki/Migration-Guide#186--187)
 
 ```js
 import * as THREE from 'three/webgpu';
@@ -31,15 +32,15 @@ renderer.render(scene, camera);
 
 ## Browser import maps
 
-For browser-only CDN loading, choose one import map and pin every Three.js URL to `0.186.1`:
+For browser-only CDN loading, choose one import map and pin every Three.js URL to `0.187.0`:
 
 ```html
 <!-- WebGL -->
 <script type="importmap">
 {
   "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+    "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
   }
 }
 </script>
@@ -50,16 +51,16 @@ For browser-only CDN loading, choose one import map and pin every Three.js URL t
 <script type="importmap">
 {
   "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.webgpu.js",
-    "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.webgpu.js",
-    "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.tsl.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
+    "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+    "three/webgpu": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js",
+    "three/tsl": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
   }
 }
 </script>
 ```
 
-With npm or a bundler, install `three@0.186.1`; its package exports provide the same boundaries without an import map. [r186 package exports](https://github.com/mrdoob/three.js/blob/r186/package.json)
+With npm or a bundler, install `three@0.187.0`; its package exports provide the same boundaries without an import map. [r187 package exports](https://github.com/mrdoob/three.js/blob/r187/package.json)
 
 ## Minimal WebGL lifecycle
 
@@ -128,8 +129,10 @@ function dispose() {
 }
 ```
 
-For continuous rendering, use `renderer.setAnimationLoop()`; it also supports WebXR. Update one `Timer` at frame start, then reuse its stable `getDelta()` and `getElapsed()` values. `Clock` remains deprecated in Three.js 0.186.1. [r186 Timer](https://github.com/mrdoob/three.js/blob/r186/src/core/Timer.js), [r182→r183](https://github.com/mrdoob/three.js/wiki/Migration-Guide#182--183)
+For continuous rendering, use `renderer.setAnimationLoop()`; it also supports WebXR. Update one `Timer` at frame start, then reuse its stable `getDelta()` and `getElapsed()` values. `Clock` remains deprecated in Three.js 0.187.0. [r187 Timer](https://github.com/mrdoob/three.js/blob/r187/src/core/Timer.js), [r182→r183](https://github.com/mrdoob/three.js/wiki/Migration-Guide#182--183)
 This uses the `setPixelRatio()` strategy: `setSize()` receives CSS-pixel dimensions and applies the renderer's pixel ratio once. Do not pass `width * dpr` and also leave a non-`1` pixel ratio configured. If physical dimensions are managed manually instead, set the renderer pixel ratio to `1` and pass the multiplied drawing-buffer dimensions. [Responsive rendering manual](https://threejs.org/manual/en/responsive.html)
+
+For `WebGLRenderer.setViewport()` and `setScissor()`, canvas rectangles use logical/CSS pixels and the renderer applies DPR. In r187, with a render target bound, these methods instead take physical target-pixel rectangles and do **not** multiply by DPR. Bind the intended target before setting its rectangle; remove old target-side DPR compensation. Render-target dimensions and `target.viewport`/`target.scissor` are target pixels regardless of canvas DPR. This does not change the separate `ArrayCamera` viewport convention below. [r187 WebGLRenderer target pixel ratio](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js), [r186→r187](https://github.com/mrdoob/three.js/wiki/Migration-Guide#186--187)
 
 ### Application-created canvas
 
@@ -151,7 +154,7 @@ Keep the remaining baseline setup. At the end of its `dispose()`, after stopping
 canvas.remove();
 ```
 
-Leave a host-owned canvas in place. Renderer disposal releases renderer resources; DOM removal is a separate ownership action. With `WebGPURenderer`, remove an owned canvas only after `await renderer.dispose()` completes. [r186 WebGLRenderer disposal](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js#L1082-L1109), [r186 common Renderer disposal](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js#L2692-L2726)
+Leave a host-owned canvas in place. Renderer disposal releases renderer resources; DOM removal is a separate ownership action. With `WebGPURenderer`, remove an owned canvas only after `await renderer.dispose()` completes. [r187 WebGLRenderer disposal](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js), [r187 common Renderer disposal](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js)
 
 ## Continuous versus on-demand rendering
 
@@ -190,6 +193,8 @@ function disposeScheduling() {
 
 Set `frameId` back to `null` before rendering so damping-triggered `change` events schedule at most one next frame. Invalidate after controls, resize, and asset/data changes; call `disposeScheduling()` before disposing controls or the renderer. This avoids a continuously running loop and avoids duplicate queued frames. [Rendering on demand manual](https://threejs.org/manual/en/rendering-on-demand.html)
 
+For the common renderer, `await renderer.setAnimationLoop(null)` removes the application callback and does not start an unused internal tick, but it does not stop a tick already started by rendering or compute. On-demand rendering avoids repeated scene submissions, not all internal RAF bookkeeping; final `await renderer.dispose()` stops that internal loop. Do not call private animation methods or add a second continuous application scheduler. [r187 Renderer loop](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js), [r187 Animation lifecycle](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Animation.js)
+
 ## Scene appearance and renderer options
 
 `scene.background` is independent of lighting: a `Color` clears to a solid color,
@@ -201,8 +206,8 @@ loading and lighting topics through the index for environment preparation.
 `material.envMapIntensity` scales that material's explicit `envMap`. Standard and
 physical materials support environment lighting on both renderers; WebGL also
 supports the legacy Lambert/Phong environment path.
-[r186 Scene](https://github.com/mrdoob/three.js/blob/r186/src/scenes/Scene.js),
-[r186 WebGL environment uniforms](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js)
+[r187 Scene](https://github.com/mrdoob/three.js/blob/r187/src/scenes/Scene.js),
+[r187 WebGL environment uniforms](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js)
 
 ```js
 scene.background = new THREE.Color(0x111318);
@@ -213,8 +218,8 @@ scene.fog = new THREE.Fog(0x111318, 10, 100); // camera-space depth, scene units
 
 Fog affects materials with fog support enabled; matching the clear color hides
 the far boundary. `Fog` uses near/far distances; `FogExp2` uses density. Neither
-is volumetric lighting. [r186 Fog](https://github.com/mrdoob/three.js/blob/r186/src/scenes/Fog.js),
-[r186 FogExp2](https://github.com/mrdoob/three.js/blob/r186/src/scenes/FogExp2.js)
+is volumetric lighting. [r187 Fog](https://github.com/mrdoob/three.js/blob/r187/src/scenes/Fog.js),
+[r187 FogExp2](https://github.com/mrdoob/three.js/blob/r187/src/scenes/FogExp2.js)
 
 Choose constructor-only context options before creating `WebGLRenderer`:
 `antialias: true` requests MSAA, `alpha: true` permits page compositing, and
@@ -224,11 +229,13 @@ For transparent output, leave `scene.background = null` and use
 `renderer.setClearColor(0x000000, 0)` with an alpha-enabled renderer.
 Do not enable `preserveDrawingBuffer` by default; see screenshot guidance below.
 Shadows also require `renderer.shadowMap.enabled`, participating light/object
-flags, and the lighting topic's setup. [r186 WebGLRenderer options](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js)
+flags, and the lighting topic's setup. [r187 WebGLRenderer options](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js)
 
 ## Cameras
 
 A `PerspectiveCamera(fov, aspect, near, far)` uses a vertical field of view in degrees. Keep `near > 0` and the near/far interval as tight as practical for depth precision. After changing `fov`, `aspect`, `near`, or `far`, call `updateProjectionMatrix()`.
+
+In XR on either renderer, the parent XR camera's transform and projection derive from the first subcamera (normally the left eye), not a synthetic stereo-center/union projection. Use the individual subcameras for eye-specific operations; do not use the parent projection as a combined-eye culling frustum. The renderer's `FrustumArray` handles the union for visibility. [r187 WebXRManager](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webxr/WebXRManager.js), [r187 common XRManager](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/XRManager.js), [r186→r187](https://github.com/mrdoob/three.js/wiki/Migration-Guide#186--187)
 
 For an `OrthographicCamera`, preserve a vertical span on resize:
 
@@ -241,7 +248,7 @@ camera.bottom = -span / 2;
 camera.updateProjectionMatrix();
 ```
 
-With `WebGLRenderer`, `ArrayCamera` subcamera viewports are drawing-buffer pixel rectangles, not normalized fractions. Recompute them after every renderer resize; the layout below is WebGL-specific. With common `Renderer`/`WebGPURenderer`, use logical pixels for canvas rendering (`renderer.getSize()`), but target pixels for offscreen rendering. Both common backends apply the canvas pixel ratio themselves. [r186 WebGL array-camera example](https://github.com/mrdoob/three.js/blob/r186/examples/webgl_camera_array.html), [r186 WebGPU viewport scaling](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgpu/WebGPUBackend.js#L2260-L2294), [r186 fallback viewport scaling](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgl-fallback/WebGLBackend.js#L1271-L1330)
+With `WebGLRenderer`, `ArrayCamera` subcamera viewports are drawing-buffer pixel rectangles, not normalized fractions. Recompute them after every renderer resize; the layout below is WebGL-specific. With common `Renderer`/`WebGPURenderer`, use logical pixels for canvas rendering (`renderer.getSize()`), but target pixels for offscreen rendering. Both common backends apply the canvas pixel ratio themselves. [r187 WebGL array-camera example](https://github.com/mrdoob/three.js/blob/r187/examples/webgl_camera_array.html), [r187 WebGPU viewport scaling](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgpu/WebGPUBackend.js), [r187 fallback viewport scaling](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl-fallback/WebGLBackend.js)
 
 ```js
 const bufferSize = new THREE.Vector2();
@@ -264,12 +271,13 @@ function layoutArrayCamera(renderer, subCameras, columns, rows) {
 Initialize each `subCamera.viewport` to a `Vector4` before calling this layout.
 If subcameras are not scene children, call `subCamera.updateMatrixWorld()` after
 moving them; updating the `ArrayCamera` does not update its `cameras` array.
-WebGL culls against the outer `ArrayCamera` frustum, not each subcamera's frustum:
-configure that camera's pose/projection to enclose all required views. Common
-`Renderer` uses the union of subcamera frusta. Do not disable scene-wide culling
-to conceal an incorrectly configured outer camera.
-[r186 WebGL culling and array rendering](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js),
-[r186 FrustumArray](https://github.com/mrdoob/three.js/blob/r186/src/math/FrustumArray.js)
+Both renderer families now use `FrustumArray` to test the union of subcamera
+frusta; the old WebGL workaround of expanding the outer camera's projection is
+unnecessary. Common-renderer backends additionally cull draws per subcamera.
+Do not disable scene-wide culling to conceal stale bounds or camera matrices.
+[r187 WebGL culling and array rendering](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js),
+[r187 standard drawing pipeline](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/StandardDrawingPipeline.js),
+[r187 FrustumArray](https://github.com/mrdoob/three.js/blob/r187/src/math/FrustumArray.js)
 
 A `CubeCamera` capture must exclude the reflective object to prevent feedback:
 
@@ -290,7 +298,7 @@ function captureEnvironment(reflector) {
 // At owner teardown: target.dispose().
 ```
 
-Use `CubeRenderTarget`, not `WebGLCubeRenderTarget`, with `WebGPURenderer` in Three.js 0.186.1. [r186 CubeCamera](https://github.com/mrdoob/three.js/blob/r186/src/cameras/CubeCamera.js), [r182→r183](https://github.com/mrdoob/three.js/wiki/Migration-Guide#182--183)
+Use `CubeRenderTarget`, not `WebGLCubeRenderTarget`, with `WebGPURenderer` in Three.js 0.187.0. [r187 CubeCamera](https://github.com/mrdoob/three.js/blob/r187/src/cameras/CubeCamera.js), [r182→r183](https://github.com/mrdoob/three.js/wiki/Migration-Guide#182--183)
 
 ## Scene graph and transforms
 
@@ -309,7 +317,7 @@ non-uniformly scaled ancestors. Ordinary objects face local +Z; cameras look −
 `layers.enable(1)` retains layer 0, while `layers.set(1)` replaces the mask;
 enable the relevant layer on cameras and lights as well. `traverse()` visits the
 root and every descendant; collect hierarchy changes and apply them after traversal.
-[r186 Object3D](https://github.com/mrdoob/three.js/blob/r186/src/core/Object3D.js)
+[r187 Object3D](https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js)
 
 Use `pivot` for a rotation/scale center in object-local coordinates without
 rewriting shared geometry. This CPU-only example returns a hierarchy whose child
@@ -342,7 +350,7 @@ function createTransformHierarchy() {
 
 The `before` and `after` vectors both contain `(3, 0, 0)`; subsequent rotation
 uses the right group's local pivot. Notify all returned objects on retirement;
-this example creates no GPU resources. [r186 pivot composition](https://github.com/mrdoob/three.js/blob/r186/src/core/Object3D.js)
+this example creates no GPU resources. [r187 pivot composition](https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js)
 
 ### Core math conventions
 
@@ -367,10 +375,10 @@ only when an independent allocation is needed.
 - `MathUtils.clamp`, `lerp`, `mapLinear`, `smoothstep`, `degToRad`, `radToDeg`,
   and `randFloat` avoid hand-written scalar conversions/interpolation.
 
-[r186 Vector3](https://github.com/mrdoob/three.js/blob/r186/src/math/Vector3.js),
-[r186 Matrix4](https://github.com/mrdoob/three.js/blob/r186/src/math/Matrix4.js),
-[r186 Quaternion](https://github.com/mrdoob/three.js/blob/r186/src/math/Quaternion.js),
-[r186 MathUtils](https://github.com/mrdoob/three.js/blob/r186/src/math/MathUtils.js)
+[r187 Vector3](https://github.com/mrdoob/three.js/blob/r187/src/math/Vector3.js),
+[r187 Matrix4](https://github.com/mrdoob/three.js/blob/r187/src/math/Matrix4.js),
+[r187 Quaternion](https://github.com/mrdoob/three.js/blob/r187/src/math/Quaternion.js),
+[r187 MathUtils](https://github.com/mrdoob/three.js/blob/r187/src/math/MathUtils.js)
 
 ### Matrix invalidation contract
 
@@ -378,47 +386,47 @@ only when an independent allocation is needed.
 - With it `false`, call `updateMatrix()` after changing position/quaternion/scale.
 - If application code writes `matrix` directly while automatic updates are off, set `matrixWorldNeedsUpdate = true` before a non-forced world update.
 - `updateMatrixWorld(force)` updates descendants; reserve `force = true` for an intentional full refresh.
-- `updateWorldMatrix(updateParents, updateChildren, force)` gives explicit ancestor/descendant control. In Three.js 0.186.1 it honors `matrixWorldNeedsUpdate`. [r186 Object3D](https://github.com/mrdoob/three.js/blob/r186/src/core/Object3D.js), [r184→r185](https://github.com/mrdoob/three.js/wiki/Migration-Guide#184--185)
+- `updateWorldMatrix(updateParents, updateChildren, force)` gives explicit ancestor/descendant control. In Three.js 0.187.0 it honors `matrixWorldNeedsUpdate`. [r187 Object3D](https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js), [r184→r185](https://github.com/mrdoob/three.js/wiki/Migration-Guide#184--185)
 
 ### Visibility and culling
 
 `visible = false` hides a subtree, while camera layers filter individual objects.
 Keep `frustumCulled` enabled when CPU bounds describe the rendered shape.
-`Mesh`, `Line`, and `Points` implement r186 `intersectsFrustum(frustum)` using
+`Mesh`, `Line`, and `Points` implement r187 `intersectsFrustum(frustum)` using
 object/geometry bounding spheres; `Sprite` uses its sprite bound. The base
 `Object3D` method is an empty override hook, not a general scene/group query.
 Custom renderables can override it with their own bounds: return a boolean and
-handle `FrustumArray` for common-renderer `ArrayCamera`.
+handle `FrustumArray` for `ArrayCamera` on either renderer family.
 
 Refresh bounds after vertex/instance changes; for shader-only deformation,
 supply conservative CPU bounds or disable culling on that object. Culling changes
 render submission, not animation evaluation. Geometry through the SKILL index
 owns bound-update recipes.
-[r186 Object3D hook](https://github.com/mrdoob/three.js/blob/r186/src/core/Object3D.js#L1063-L1072),
-[r186 Mesh implementation](https://github.com/mrdoob/three.js/blob/r186/src/objects/Mesh.js#L218-L230),
-[r186 common renderer culling](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js#L3264-L3294),
-[r186 Frustum](https://github.com/mrdoob/three.js/blob/r186/src/math/Frustum.js)
+[r187 Object3D hook](https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js),
+[r187 Mesh implementation](https://github.com/mrdoob/three.js/blob/r187/src/objects/Mesh.js),
+[r187 common renderer culling](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/StandardDrawingPipeline.js),
+[r187 Frustum](https://github.com/mrdoob/three.js/blob/r187/src/math/Frustum.js)
 
 ## Renderer output and color
 
 - `renderer.outputColorSpace` already defaults to `THREE.SRGBColorSpace`; assigning it again is unnecessary.
 - Lighting calculations use Linear-sRGB. `Color` stores Linear-sRGB working values; hex and CSS colors are interpreted as sRGB and converted automatically.
 - `color.setRGB(r, g, b)` treats values as working-space components unless its optional source color space is supplied. Linear/HDR values may exceed 1.
-- `color.setHSL(h, s, l)` also uses the working space unless a source color space is supplied. `color.lerp(other, alpha)` and `multiplyScalar(value)` mutate the color; interpolate linear values, not unconverted sRGB components. [r186 Color](https://github.com/mrdoob/three.js/blob/r186/src/math/Color.js)
+- `color.setHSL(h, s, l)` also uses the working space unless a source color space is supplied. `color.lerp(other, alpha)` and `multiplyScalar(value)` mutate the color; interpolate linear values, not unconverted sRGB components. [r187 Color](https://github.com/mrdoob/three.js/blob/r187/src/math/Color.js)
 - Mark color PNG/JPEG textures with `texture.colorSpace = THREE.SRGBColorSpace`; non-color/data maps generally retain `THREE.NoColorSpace`. Color HDR data such as EXR uses `THREE.LinearSRGBColorSpace`. Texture ownership belongs to the textures topic. [Color management](https://threejs.org/manual/en/color-management.html)
-- `renderer.toneMapping = THREE.ACESFilmicToneMapping` is an artistic choice; Three.js 0.186.1 still defaults to `NoToneMapping`. Set `renderer.toneMappingExposure` to adjust exposure when using a tone mapper; AgX and Neutral are other available operators. [r186 renderer tone mapping](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js)
-- Direct rendering to the screen applies renderer tone mapping and output-color-space conversion; ordinary offscreen render targets remain in their configured texture color space. A WebGL `EffectComposer` should end with `OutputPass` for final tone mapping and color conversion. [Color management](https://threejs.org/manual/en/color-management.html), [r186 WebGLRenderer output](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js), [r154→r155](https://github.com/mrdoob/three.js/wiki/Migration-Guide#154--155), [r186 OutputPass](https://github.com/mrdoob/three.js/blob/r186/examples/jsm/postprocessing/OutputPass.js)
-- A WebGPU `RenderPipeline` normally leaves `outputColorTransform` enabled; disable it only when the pipeline graph explicitly adds `renderOutput()`. `preserveDrawingBuffer` is a WebGL-only renderer option and normally remains `false`; for a WebGL screenshot, render immediately before `canvas.toBlob()` or `toDataURL()`. [r186 RenderPipeline](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/RenderPipeline.js), [r186 WebGPURenderer options](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgpu/WebGPURenderer.js), [Screenshot guidance](https://threejs.org/manual/en/tips.html#taking-a-screenshot-of-the-canvas)
+- `renderer.toneMapping = THREE.ACESFilmicToneMapping` is an artistic choice; Three.js 0.187.0 still defaults to `NoToneMapping`. Set `renderer.toneMappingExposure` to adjust exposure when using a tone mapper; AgX and Neutral are other available operators. [r187 renderer tone mapping](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js)
+- Direct rendering to the screen applies renderer tone mapping and output-color-space conversion; ordinary offscreen render targets remain in their configured texture color space. A WebGL `EffectComposer` should end with `OutputPass` for final tone mapping and color conversion. [Color management](https://threejs.org/manual/en/color-management.html), [r187 WebGLRenderer output](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js), [r154→r155](https://github.com/mrdoob/three.js/wiki/Migration-Guide#154--155), [r187 OutputPass](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/OutputPass.js)
+- A WebGPU `RenderPipeline` normally leaves `outputColorTransform` enabled; disable it only when the pipeline graph explicitly adds `renderOutput()`. `preserveDrawingBuffer` is a WebGL-only renderer option and normally remains `false`; for a WebGL screenshot, render immediately before `canvas.toBlob()` or `toDataURL()`. [r187 RenderPipeline](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/RenderPipeline.js), [r187 WebGPURenderer options](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgpu/WebGPURenderer.js), [Screenshot guidance](https://threejs.org/manual/en/tips.html#taking-a-screenshot-of-the-canvas)
 
 ## Disposal and ownership
 
 Stop producers before freeing consumers: stop the animation loop, cancel queued on-demand frames, disconnect observers/listeners, and stop new async loads/readbacks. Wait for tracked loads and GPU readbacks to settle while their renderer and targets remain alive; settlement does not imply success. Then dispose timers, controls, and animation bindings, detach retiring objects, notify object consumers, and free each owned allocation exactly once after its last user. Dispose the renderer last. [Disposal guide](https://threejs.org/manual/en/how-to-dispose-of-objects.html)
 
-- In r186, base `Object3D.dispose()` only dispatches a `dispose` event. It does not remove the object, visit children, or dispose geometry, material, texture, or skeleton. Notify each retiring object separately; common renderer object caches listen for this event. Removing an object alone is not disposal. [r186 Object3D.dispose](https://github.com/mrdoob/three.js/blob/r186/src/core/Object3D.js#L1656-L1675), [r186 RenderObject listeners](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/RenderObject.js#L346-L360)
-- Custom `Object3D` subclasses that override `dispose()` must call `super.dispose()` to preserve notification, then release only their owned resources. Resource-specific overrides differ: `InstancedMesh` releases its morph texture; `BatchedMesh` also releases its internal geometry and textures. Exclude override-owned allocations from separate disposal sets; do not apply a generic “dispose object, then every geometry” traversal to them. Shared geometry/material/texture ownership remains external. [r186 InstancedMesh.dispose](https://github.com/mrdoob/three.js/blob/r186/src/objects/InstancedMesh.js#L390-L405), [r186 BatchedMesh.dispose](https://github.com/mrdoob/three.js/blob/r186/src/objects/BatchedMesh.js#L1496-L1520)
+- In r187, base `Object3D.dispose()` only dispatches a `dispose` event. It does not remove the object, visit children, or dispose geometry, material, texture, or skeleton. Notify each retiring object separately; common renderer object caches listen for this event. Removing an object alone is not disposal. [r187 Object3D.dispose](https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js), [r187 RenderObject listeners](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/RenderObject.js)
+- Custom `Object3D` subclasses that override `dispose()` must call `super.dispose()` to preserve notification, then release only their owned resources. Resource-specific overrides differ: `InstancedMesh` releases its morph texture; `BatchedMesh` also releases its internal geometry and textures. Exclude override-owned allocations from separate disposal sets; do not apply a generic “dispose object, then every geometry” traversal to them. Shared geometry/material/texture ownership remains external. [r187 InstancedMesh.dispose](https://github.com/mrdoob/three.js/blob/r187/src/objects/InstancedMesh.js), [r187 BatchedMesh.dispose](https://github.com/mrdoob/three.js/blob/r187/src/objects/BatchedMesh.js)
 - Material disposal does not dispose its textures. Asset loading and textures define load-boundary ownership.
-- `WebGLRenderer.dispose()` remains synchronous. Common `Renderer`/`WebGPURenderer.dispose()` is asynchronous in r186: await it before replacing the renderer or removing an owned canvas. Do not treat base object notification as release of every compute or GPU allocation. [r186 WebGL disposal](https://github.com/mrdoob/three.js/blob/r186/src/renderers/WebGLRenderer.js#L1082-L1109), [r186 common disposal](https://github.com/mrdoob/three.js/blob/r186/src/renderers/common/Renderer.js#L2692-L2726)
-- With the native WebGPU backend, final renderer disposal destroys a renderer-created `GPUDevice`, but does not destroy a supplied device. A supplied device remains caller-owned: its owner must retire it after its last user. Awaiting renderer disposal is not a guarantee that every internal GPU allocation on a supplied device has been released. Producer shutdown, readback settlement, and owned scene-resource cleanup remain required either way. [r186 WebGPUBackend disposal](https://github.com/mrdoob/three.js/blob/r186/src/renderers/webgpu/WebGPUBackend.js#L3252-L3277)
+- `WebGLRenderer.dispose()` remains synchronous. Common `Renderer`/`WebGPURenderer.dispose()` is asynchronous in r187: await it before replacing the renderer or removing an owned canvas. It waits for initialization already in progress, skips uninitialized managers when never initialized, and retires drawing-pipeline/canvas-target resources before the backend. Do not treat base object notification as release of every compute or GPU allocation. [r187 WebGL disposal](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js), [r187 common disposal](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js)
+- With the native WebGPU backend, final renderer disposal destroys a renderer-created `GPUDevice`, but does not destroy a supplied device. A supplied device remains caller-owned: its owner must retire it after its last user. r187 explicitly cleans renderer managers and backend caches; this does not transfer ownership of shared application resources or remove the need for producer shutdown, readback settlement, and owned scene-resource cleanup. [r187 WebGPUBackend disposal](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgpu/WebGPUBackend.js), [r187 common disposal](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js)
 
 For an initialized `WebGPURenderer` using its default renderer-created device and owning the same ordinary mesh, geometry, material, scene, observer, and timer as the baseline, use this asynchronous teardown. The caller first stops other producers; `pendingReadbacks` contains every outstanding readback promise. Adapt resource ownership before adding controls, loaders, or targets. Rejected readbacks are reported after all settlements and cleanup:
 
@@ -450,7 +458,7 @@ retains frame scheduling, resize, matrix invalidation, visibility and disposal.
 
 ## Official sources
 
-- [Three.js revision 186 source](https://github.com/mrdoob/three.js/tree/r186)
+- [Three.js revision 187 source](https://github.com/mrdoob/three.js/tree/r187)
 - [WebGLRenderer](https://threejs.org/docs/pages/WebGLRenderer.html)
 - [Object3D](https://threejs.org/docs/pages/Object3D.html)
 - [PerspectiveCamera](https://threejs.org/docs/pages/PerspectiveCamera.html), [OrthographicCamera](https://threejs.org/docs/pages/OrthographicCamera.html), [ArrayCamera](https://threejs.org/docs/pages/ArrayCamera.html)
