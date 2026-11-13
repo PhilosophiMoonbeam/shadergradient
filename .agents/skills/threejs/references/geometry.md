@@ -147,7 +147,7 @@ it allocates a new geometry.
 
 `BufferAttribute` requires a typed array; convenience classes such as
 `Float32BufferAttribute` convert regular JavaScript arrays to typed storage.
-[BufferAttribute constructor](https://threejs.org/docs/pages/BufferAttribute.html#constructor)
+[BufferAttribute constructor](https://threejs.org/docs/#BufferAttribute.BufferAttribute)
 
 For compact color storage, normalization is required. These four Linear-sRGB
 colors match the quad's four-vertex domain:
@@ -231,7 +231,7 @@ Call `clearUpdateRanges()` only when resetting ranges manually; renderers consum
 and clear uploaded ranges. For interleaved attributes, usage, ranges, and
 `needsUpdate` belong to the shared `InterleavedBuffer`. Morph attribute data cannot
 be changed after first render; dispose the geometry and create a replacement.
-[BufferGeometry update manual](https://threejs.org/manual/en/how-to-update-things.html) |
+[BufferGeometry update manual](https://threejs.org/manual/pages/how-to-update-things.html) |
 [BufferAttribute update-range API](https://threejs.org/docs/pages/BufferAttribute.html) |
 [revision 187 BufferGeometry source](https://github.com/mrdoob/three.js/blob/r187/src/core/BufferGeometry.js)
 

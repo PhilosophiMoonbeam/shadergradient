@@ -356,7 +356,7 @@ renderer.setAnimationLoop((timestamp) => {
 });
 ```
 
-`THREE.Color` values are interpreted in the working Linear-sRGB space. The last two chunks are for a shader rendered directly to the canvas. Omit them when writing an intermediate render target that a later `OutputPass` will tone-map and convert; applying both paths double-transforms the image. See [Color management](https://threejs.org/manual/en/color-management.html) and [r187 built-in output order](https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderLib/meshbasic.glsl.js).
+`THREE.Color` values are interpreted in the working Linear-sRGB space. The last two chunks are for a shader rendered directly to the canvas. Omit them when writing an intermediate render target that a later `OutputPass` will tone-map and convert; applying both paths double-transforms the image. See [Color management](https://threejs.org/manual/pages/color-management.html) and [r187 built-in output order](https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderLib/meshbasic.glsl.js).
 
 ## GLSL source forms
 

@@ -473,13 +473,13 @@ shadow value's dimensionality instead of substituting unrelated fragment output.
 - Do not add broad ambient intensity to fix exposure; tune renderer exposure, IBL, materials, and direct-light units deliberately.
 - Reduce shadow-casting lights first. Then reduce caster count, tighten frusta/ranges, lower map sizes, and freeze static maps.
 - Bake static diffuse lighting when scene constraints permit. Each analytic light adds shading work; each shadow adds scene renders and texture memory.
-- Static scenes should render on demand rather than in a continuous animation loop; request a render when assets, lights, materials, camera, or display size changes. [Rendering on demand manual](https://threejs.org/manual/en/rendering-on-demand.html)
+- Static scenes should render on demand rather than in a continuous animation loop; request a render when assets, lights, materials, camera, or display size changes. [Rendering on demand manual](https://threejs.org/manual/pages/rendering-on-demand.html)
 - On teardown, remove lights and their targets. In r187, `DirectionalLight`, `PointLight`, `SpotLight`, and addon `SunLight` dispose their shadows in `light.dispose()` after the inherited object-dispose event; do not also dispose those shadows. Dispose helpers and application-owned cube/PMREM targets separately, and HDR textures after their last user. `Object3D.dispose()` alone does not recursively dispose a scene. [r187 DirectionalLight](https://github.com/mrdoob/three.js/blob/r187/src/lights/DirectionalLight.js) · [r187 PointLight](https://github.com/mrdoob/three.js/blob/r187/src/lights/PointLight.js) · [r187 SpotLight](https://github.com/mrdoob/three.js/blob/r187/src/lights/SpotLight.js) · [r187 SunLight](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/lights/SunLight.js) · [r187 Object3D](https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js)
 
 ## Official sources
 
 - [Lights documentation](https://threejs.org/docs/#api/en/lights/Light)
-- [Shadows manual](https://threejs.org/manual/en/shadows.html)
+- [Shadows manual](https://threejs.org/manual/pages/shadows.html)
 - [RectAreaLight revision 187](https://github.com/mrdoob/three.js/blob/r187/src/lights/RectAreaLight.js)
 - [LightProbe revision 187](https://github.com/mrdoob/three.js/blob/r187/src/lights/LightProbe.js)
 - [Three.js migration guide](https://github.com/mrdoob/three.js/wiki/Migration-Guide)

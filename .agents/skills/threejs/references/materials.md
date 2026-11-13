@@ -15,7 +15,7 @@ for light design, and `shaders-and-tsl` for shader tutorials.
   [revision 187 `HDRLoader`](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/HDRLoader.js))
 - Work in the default Linear-sRGB working space and sRGB output workflow. Annotate color textures;
   do not use removed `encoding` or gamma APIs.
-  ([color management](https://threejs.org/manual/en/color-management.html),
+  ([color management](https://threejs.org/manual/pages/color-management.html),
   [r151→r152](https://github.com/mrdoob/three.js/wiki/Migration-Guide#151--152))
 - For `WebGLRenderer`, use built-in materials from `three`. `WebGPURenderer` converts supported
   built-ins to node materials, so ordinary Basic/Standard/Physical assets can carry over. Prefer
@@ -145,7 +145,7 @@ function disposeSurface() {
 }
 ```
 
-The setup includes the input annotations needed to use the material directly; texture sampling and explicit environment preprocessing remain owned by the textures topic. [r187 HDRLoader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/HDRLoader.js), [r187 WebGL environments](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLEnvironments.js), [color management](https://threejs.org/manual/en/color-management.html)
+The setup includes the input annotations needed to use the material directly; texture sampling and explicit environment preprocessing remain owned by the textures topic. [r187 HDRLoader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/HDRLoader.js), [r187 WebGL environments](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLEnvironments.js), [color management](https://threejs.org/manual/pages/color-management.html)
 
 Reuse one packed texture when slots share UV and sampler state. For different UV sets or transforms, use the texture-cloning rules in the textures topic.
 
@@ -252,7 +252,7 @@ the data actually stored. Linear HDR/EXR light maps use `LinearSRGBColorSpace`; 
 texture must use its encoded color space. Color constants and CSS-style color inputs are interpreted
 as sRGB and converted into the working space. Do not tag data maps as sRGB. `HDRLoader` produces a
 Linear-sRGB texture in 0.187.0.
-([color-space roles](https://threejs.org/manual/en/color-management.html#roles-of-color-spaces),
+([color-space roles](https://threejs.org/manual/pages/color-management.html#roles-of-color-spaces),
 [revision 187 `HDRLoader`](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/HDRLoader.js),
 [revision 187 `MeshStandardMaterial`](https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshStandardMaterial.js))
 
@@ -392,7 +392,7 @@ filtering changed highlights, rough surfaces, and IBL before the r187 cube-targe
   WebGL detects effective environment changes during rendering; an explicit `needsUpdate` after
   changing environment representation is conservative, not a universal requirement.
   [r187 alpha-test setter](https://github.com/mrdoob/three.js/blob/r187/src/materials/Material.js) · [r187 environment detection](https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js)
-  ([updating materials](https://threejs.org/manual/en/how-to-update-things.html#materials),
+  ([updating materials](https://threejs.org/manual/pages/how-to-update-things.html#materials),
   [`needsUpdate`](https://threejs.org/docs/pages/Material.html#needsUpdate),
   [revision 187 program parameters](https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLPrograms.js))
 - Set `texture.needsUpdate = true` after changing texture source data; changing dimensions, format,
@@ -403,14 +403,14 @@ filtering changed highlights, rough surfaces, and IBL before the r187 cube-targe
   textures or geometry and does not remove meshes. Dispose every owned texture (including channel
   clones) and geometry once, after all users have finished; never dispose a shared resource early.
   ([revision 187 material copy/dispose](https://github.com/mrdoob/three.js/blob/r187/src/materials/Material.js),
-  [disposal guide](https://threejs.org/manual/en/how-to-dispose-of-objects.html))
+  [disposal guide](https://threejs.org/manual/pages/how-to-dispose-of-objects.html))
 
 ## Draw calls and performance
 
 - Share identical materials to reduce allocations, shader programs, and state changes. Shared material
   identity does **not** batch separate meshes; they still issue separate render submissions.
 - Reduce submissions with `InstancedMesh`, `BatchedMesh`, or merged compatible geometry.
-  ([object optimization](https://threejs.org/manual/en/optimize-lots-of-objects.html))
+  ([object optimization](https://threejs.org/manual/pages/optimize-lots-of-objects.html))
 - Every geometry group/material pair is another submission. Avoid gratuitous multi-material meshes.
 - A material array uses geometry groups: `start`/`count` address indices for indexed geometry and
   vertices otherwise; `materialIndex` selects the array entry. For example, on a `BoxGeometry`,
@@ -431,6 +431,6 @@ Route custom GLSL declarations, renderer-owned matrix uniforms, shader output co
 - [MeshStandardMaterial](https://threejs.org/docs/pages/MeshStandardMaterial.html)
 - [MeshPhysicalMaterial](https://threejs.org/docs/pages/MeshPhysicalMaterial.html)
 - [Texture](https://threejs.org/docs/pages/Texture.html)
-- [Color management](https://threejs.org/manual/en/color-management.html)
+- [Color management](https://threejs.org/manual/pages/color-management.html)
 - [Revision 187 material sources](https://github.com/mrdoob/three.js/tree/r187/src/materials)
 - [Migration guide](https://github.com/mrdoob/three.js/wiki/Migration-Guide)

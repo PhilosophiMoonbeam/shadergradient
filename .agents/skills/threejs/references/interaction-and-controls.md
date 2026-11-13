@@ -324,7 +324,7 @@ not a replacement for one-finger orbiting. Use the same connect/disconnect/dispo
 
 ### On-demand rendering
 
-Use the coalesced scheduler owned by core rendering, routed through the skill index. Connect the controls' `change` event to its invalidation callback. With damping, call `controls.update()` inside the scheduled frame so changes schedule subsequent frames until settling; never render synchronously from `change`. Auto-rotation requires continuous updates. Invalidate both picking and rendering when scene state changes. [Official on-demand pattern](https://threejs.org/manual/en/rendering-on-demand.html)
+Use the coalesced scheduler owned by core rendering, routed through the skill index. Connect the controls' `change` event to its invalidation callback. With damping, call `controls.update()` inside the scheduled frame so changes schedule subsequent frames until settling; never render synchronously from `change`. Auto-rotation requires continuous updates. Invalidate both picking and rendering when scene state changes. [Official on-demand pattern](https://threejs.org/manual/pages/rendering-on-demand.html)
 
 ### FlyControls and FirstPersonControls
 
@@ -365,7 +365,7 @@ import { DragControls } from "three/addons/controls/DragControls.js";
 const drag = new DragControls(objects, camera, renderer.domElement);
 ```
 
-The `objects` array is mutable. Current configuration includes `recursive` (default `true`), `transformGroup`, `raycaster`, `mouseButtons`, `touches`, and `rotateSpeed`; left/middle default to pan and right to rotate. Listen for `hoveron`, `hoveroff`, `dragstart`, `drag`, and `dragend`. Use `connect(element)`, `disconnect()`, and `dispose()`; removed legacy accessors and `activate()`/`deactivate()` are not 0.187.0 APIs. See [DragControls revision 187](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/controls/DragControls.js) and the [r167 → r168 migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#167--168).
+The `objects` array is mutable. Current configuration includes `recursive` (default `true`), `transformGroup`, `raycaster`, `mouseButtons`, `touches`, and `rotateSpeed`; left/middle default to pan and right to rotate. Listen for `hoveron`, `hoveroff`, `dragstart`, `drag`, and `dragend`. Use `connect(element)`, `disconnect()`, and `dispose()`; removed legacy accessors and `activate()`/`deactivate()` are not 0.187.0 APIs. See [DragControls revision 187](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/controls/DragControls.js) and the [r167 → r168 migration](https://github.com/mrdoob/three.js/wiki/Migration-Guide#167--r168).
 
 Panning uses a camera-facing plane; rotation uses camera up/right axes, not a
 world-ground constraint. With `transformGroup = true`, pass the intended group
@@ -463,5 +463,5 @@ render bounds. SelectionBox has the projection restrictions stated above.
 
 - [Raycaster documentation](https://threejs.org/docs/pages/Raycaster.html)
 - [Controls documentation](https://threejs.org/docs/pages/Controls.html)
-- [Official picking manual](https://threejs.org/manual/en/picking.html)
+- [Official picking manual](https://threejs.org/manual/pages/picking.html)
 - [Three.js migration guide](https://github.com/mrdoob/three.js/wiki/Migration-Guide)

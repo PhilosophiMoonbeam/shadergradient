@@ -18,7 +18,7 @@ texture ownership, and GPU-memory decisions in 0.187.0. Materials own slot-to-ch
 - A render target owns more than its exposed texture; dispose the target, not only `.texture`.
 - Keep addons and core on 0.187.0 and import addons only through `three/addons/...`.
 
-Color-role rules: [Color management](https://threejs.org/manual/en/color-management.html#input-color-space),
+Color-role rules: [Color management](https://threejs.org/manual/pages/color-management.html#input-color-space),
 [`Texture.colorSpace`](https://threejs.org/docs/pages/Texture.html#colorSpace), [r187
 HDRLoader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/HDRLoader.js), and
 [r187 EXRLoader](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/EXRLoader.js).
@@ -111,7 +111,7 @@ Do not use repeat wrapping to tile one atlas cell: it repeats the whole atlas.
   `CompressedTexture.mipmaps` now defaults to `[]`, which is not populated image data.
   [r187 CompressedTexture](https://github.com/mrdoob/three.js/blob/r187/src/textures/CompressedTexture.js)
 - The 0.187.0 `WebGLRenderer` requires WebGL 2, so NPOT textures may use repeat wrapping and mipmaps; do not disable either merely because dimensions are NPOT.
-  [`WebGLRenderer`](https://threejs.org/docs/pages/WebGLRenderer.html), [`Migration r162→r163`](https://github.com/mrdoob/three.js/wiki/Migration-Guide#r162--r163)
+  [`WebGLRenderer`](https://threejs.org/docs/pages/WebGLRenderer.html), [`Migration r162→r163`](https://github.com/mrdoob/three.js/wiki/Migration-Guide#162--r163)
 - In r187, `texture.mipmapsAutoUpdate` defaults to `true`. With `generateMipmaps = true`,
   set it to `false` to keep mip storage but stop automatic regeneration while writing levels
   yourself; it does not generate valid mip contents for you. RenderTarget accepts the same option.
@@ -408,7 +408,7 @@ gl_FragColor = result;
 ```
 
 Include tone mapping only when that final pass should apply renderer tone mapping. Do not apply final output conversion blindly to intermediate targets.
-See [output color space](https://threejs.org/manual/en/color-management.html#output-color-space),
+See [output color space](https://threejs.org/manual/pages/color-management.html#output-color-space),
 [`RenderTarget`](https://threejs.org/docs/pages/RenderTarget.html), and [r187
 RenderTarget source](https://github.com/mrdoob/three.js/blob/r187/src/core/RenderTarget.js).
 
@@ -529,6 +529,6 @@ Choose resolution from content, quality tier, bandwidth, and measured GPU budget
 Atlases reduce state changes but require padding and careful mips/repeat. Sharing avoids duplicate uploads but does not merge draw calls.
 `renderer.info.memory.textures` is a resource count, not a byte measurement.
 
-Official lifecycle guidance: [disposing objects](https://threejs.org/manual/en/how-to-dispose-of-objects.html#textures),
+Official lifecycle guidance: [disposing objects](https://threejs.org/manual/pages/how-to-dispose-of-objects.html#textures),
 [`RenderTarget.dispose`](https://threejs.org/docs/pages/RenderTarget.html#dispose), and [r187
 render-target texture management](https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Textures.js).

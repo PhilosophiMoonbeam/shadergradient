@@ -588,7 +588,7 @@ deduplicate shared geometries, materials, textures, and skeletons before disposi
 Close loader-owned `ImageBitmap` objects with `image.close()` only after every texture user is gone.
 Clearing a map is not disposal. Remove scene references before final resource disposal.
 [revision 187 SkeletonUtils.clone](https://github.com/mrdoob/three.js/blob/r187/examples/jsm/utils/SkeletonUtils.js) ·
-[official disposal guide](https://threejs.org/manual/en/how-to-dispose-of-objects.html)
+[official disposal guide](https://threejs.org/manual/pages/how-to-dispose-of-objects.html)
 
 In r187, call `object.dispose()` on each owned subtree object to release per-object renderer
 state (including instanced buffers). It does not recurse or release geometry/material/texture
