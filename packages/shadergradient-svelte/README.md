@@ -4,19 +4,19 @@
 
 ## Availability and setup
 
-**Available now: local, unpublished `0.1.0` packages.** Neither `@shadergradient/core@0.1.0` nor `@shadergradient/svelte@0.1.0` is a promised registry release. Follow [the contributor guide](../../CONTRIBUTING-SVELTE.md) to build and pack both packages, then install the actual paired tarballs in an isolated consumer. The native tarball depends on core `^0.1.0`: manual installs need the core tarball and a core `file:` override, not an attempted registry fetch. Do not substitute workspace source aliases for the packed public API.
+**Available now: local, unpublished `0.1.0` packages.** Build and pack `@shadergradient/core`, `@shadergradient/three` and `@shadergradient/svelte`, in that order, then install all three actual tarballs in an isolated consumer. Manual installs need `file:` overrides for Core and the Three kernel rather than attempted registry fetches. Do not substitute workspace source aliases for the packed public API. Registry publication is a separate release operation.
 
 | Dependency         | Declared / qualified scope                                               |
-| ------------------ | ------------------------------------------------------------------------ | --- | -------- | --- | ---------------------------------------------- |
+| ------------------ | ------------------------------------------------------------------------ |
 | Svelte             | `>=5.40.0 <=5.57.3`; plain consumer minimum `5.40.0`, current `5.57.3`   |
 | `@threlte/core`    | Exactly `8.6.1`                                                          |
 | `three`            | Exactly `0.186.1`                                                        |
 | SvelteKit consumer | Svelte minimum `5.57.1`, current `5.57.3` in the qualified Kit toolchain |
-| Repository Node    | `^22.19.0                                                                |     | ^24.11.0 |     | >=26.0.0`; actual qualification used `24.15.0` |
+| Repository Node    | `^22.19.0 \|\| ^24.11.0 \|\| >=26.0.0`; qualification used `24.15.0`     |
 
 The SDK includes `camera-controls@2.9.0`; it does not require React, R3F or TresJS. These bounds describe this SDK/toolchain, not a demand to upgrade unrelated legacy React/Vue apps. See [plain and Kit examples](../../apps/examples/README.md) for complete local preparation and consumer commands. A plain Svelte app uses its Svelte Vite compiler; SvelteKit uses its normal compiled SSR pipeline. Keep SSR enabled: do not add `ssr = false` or browser-only import workarounds. Raw Node can import the built framework-neutral core, but cannot parse the native package's uncompiled `.svelte` files; that is not compiled SvelteKit SSR failure.
 
-**Only after actual paired 0.1.x registry publication**, an installation could instead use `npm install @shadergradient/core@^0.1.0 @shadergradient/svelte@^0.1.0 @threlte/core@8.6.1 three@0.186.1 svelte@5.57.3`. Check the demonstrated release plan for exact published versions; this range does not promise that 0.1.0 itself will publish. This is conditional future guidance, not an available-now command.
+**Only after actual matching registry publication**, an installation could instead use `bun add @shadergradient/core@^0.1.0 @shadergradient/three@^0.1.0 @shadergradient/svelte@^0.1.0 @threlte/core@8.6.1 three@0.186.1 svelte@5.57.3`. Check the release plan for exact published versions; this is conditional future guidance, not an available-now command. Current preparation uses Bun 1.4.4, fresh public local tarball root overrides and a genuinely generated consumer `bun.lock`, followed by `bun install --linker isolated --frozen-lockfile` outside the checkout. Preserve ambient-type overrides; no Bun install/render success is asserted here.
 
 ## Managed gradient
 
@@ -75,6 +75,10 @@ This complete component works as a plain app component or a Kit route component.
 ```
 
 Managed mode is the default. It owns its gradient mesh/material/time, camera/controls, lighting/environment, grain and axes helpers, and releases its own resources on teardown. Only one managed Gradient may own a scene; a second reports `duplicate-managed`. Additional host scene content is allowed. Do not assume it will leave host camera/environment/render hooks untouched while managed ownership is active; use external mode when the host must remain the owner.
+
+Canvas defaults to `backend="auto"`: Three's r186 `WebGPURenderer` selects WebGPU when initialization succeeds and its common WebGL2 backend otherwise. `backend="webgl2"` forces that same node-material renderer's WebGL2 path; it is not the legacy `WebGLRenderer` shader-hook path. `onRendererState` reports the actual selected backend and generation. Initialization alone is not readiness: `ready` follows successful selected physical output. A browser with no usable backend renders the semantic fallback and reports the failure.
+
+All twelve shader/geometry combinations and ten Core presets use the shared portable material on both common backends. Mesh, uniform slots and time remain stable across ordinary settings updates; only a topology/material-family change replaces its owned resources. Pausing stops temporal advancement and native draws, while an explicit prop, camera, HDR or size invalidation can still draw. No View-owned or second SDK animation loop is involved.
 
 `onCameraUpdate` is a Gradient callback, not a Canvas or Source `onReady` callback. `CameraUpdate` reports integer-degree azimuth/polar, plus two-decimal `cDistance` for non-spheres or `cameraZoom` for spheres. Camera input angles and mesh rotations are degrees. The callback can feed your own UI; avoid unnecessary feedback that rewrites the same props. `onError(GradientError)` reports typed error codes such as `unsupported-webgl`, `renderer`, `environment` and `context-lost`.
 
@@ -141,6 +145,8 @@ Use `mode="external"` inside an existing Threlte Canvas when its camera, rendere
 ```
 
 The ordinary Threlte Canvas remains host-owned, including WebGL failure handling, reduced-motion policy and SSR markup. In the compiled SSR example it emits a canvas element as HTML; that is not server-side WebGL construction. The adjacent description remains meaningful without graphics. The SDK's managed Canvas fallback/lazy/context lifecycle is not automatically installed on an arbitrary host Canvas. No custom React bridge is needed.
+
+The host's actual renderer selects the material path: initialized common WebGPU/WebGL2 renderers use the portable node material; a classic `WebGLRenderer` keeps the local classic material. External mode does not convert a classic host to WebGPU. Register host cameras through Threlte's public `makeDefault` mechanism, as above. In Threlte `8.6.1`, a bare camera-store assignment with no registered default camera is reset to the framework fallback; that is not SDK camera ownership.
 
 ## One Source, multiple Views
 
@@ -209,12 +215,26 @@ Source defaults are width/height `1024`, pixel density `1`, maximum dimension `2
 
 `createGradientSource({ label? })` returns `GradientSourceHandle`; the label is diagnostic, never a global lookup key. `state` is a reactive lifecycle snapshot (`absent`, `loading`, `ready`, `error`, `disposed`) with a generation, not per-frame state. `demand` exposes `visibleViews` and `pendingFrames`.
 
-- `subscribe(listener)` and `subscribeFrames(listener)` return unsubscribe functions. Release them when their owner ends.
+The native factory is a Svelte-reactive facade over the single renderer-neutral
+`@shadergradient/core` Source protocol, specialized to `HTMLCanvasElement`; it
+does not maintain a second producer/demand state machine. Source and View also
+accept plain Core handles with that specialization. Plain Core getters do not
+become Svelte runes: use their subscriptions when displaying state or demand.
+Keep each handle local to its component, tree or SSR request.
+
+- `subscribe(listener)`, `subscribeDemand(listener)` and `subscribeFrames(listener)` return unsubscribe functions. Release them when their owner ends.
 - Frame callbacks receive `CompletedFrame` and `ProducerToken`. The frame object and its canvas are **borrowed synchronously only**: copy needed pixels during the callback, never retain either for asynchronous use.
 - `requestFrame()` returns a `FrameLease`; call `release()` to cancel an unfulfilled one-shot request. It is idempotent after completion/release. This is not a private animation ticker and does not create a missing producer.
 - `attachView(visible)` returns a `SourceViewLease` with `setVisible` and `release`. Normal consumers use View, which owns that lease for them.
 - The public producer protocol comprises `attachProducer`, `resetProducer`, `setProducerState`, `publishFrame` and `detachProducer`. Tokens scope writes to the current generation; normal consumers let Source own this protocol. It is not a second renderer or an independent View interaction API.
 - `dispose()` is the caller's terminal teardown operation. A disposed handle cannot be revived by remounting Source. Producer removal without handle disposal is a different operation; the surviving handle can accept a later producer generation.
+
+Publications follow the selected renderer's completed final output, including
+grain, rather than initialization or an offscreen scene pass. Reset, producer
+removal, failure and terminal disposal clear affected Views; unrelated handles
+remain independent even when their diagnostic labels match. A paused View
+resize requests a fresh frame and cover copy without restarting shader time or
+creating another renderer.
 
 ## Settings, queries, time and presets
 
@@ -236,12 +256,14 @@ Canvas and View wrappers default to decorative `aria-hidden`; fallback text unde
 
 Canvas defaults to `respectReducedMotion={true}`, `active={true}`, `lazyLoad={true}`, `pixelDensity={1}`, `fov={45}` and `pointerEvents="none"`. Reduced motion stops temporal advancement, not all rendering: props, camera, resize or HDR completion can still cause one-shot redraws. `active` gates temporal work similarly. Lazy visibility uses `threshold` and `rootMargin`; without IntersectionObserver the Canvas becomes visible normally. SSR renders wrapper/fallback UI without allocating a WebGL renderer; hydration starts browser work. In a host Threlte Canvas, implement host motion/visibility policy yourself.
 
-The managed Canvas requires WebGL2. Context loss stops work and reports `context-lost`; recovery waits for a real `webglcontextrestored` event before constructing a new renderer/scene generation. There is no guarantee that the driver will restore it. A deliberate component remount is an application retry boundary for unrecoverable renderer failures, not automatic endless retry. Reuse only a still-live handle or create a fresh one after terminal disposal. DPR/FOV/size updates are not renderer recreation boundaries; creation-time `preserveDrawingBuffer` and `powerPreference` are. Neither option guarantees recovery or cross-device rendering behavior.
+The managed Canvas supports WebGPU with common WebGL2 fallback. Native device/context loss revokes the old generation and stops its work; WebGL recovery waits for a genuine `webglcontextrestored` event before creating a fresh generation. Driver restoration is not guaranteed. A deliberate component remount is an application retry boundary for unrecoverable failures, not automatic endless retry. DPR/FOV/size updates do not recreate the renderer; creation-time `backend`, `preserveDrawingBuffer` and `powerPreference` do. Every owned renderer is retired once, including initialization cancellation. Callback replacements remain live while mounted; asynchronous retirement after destruction uses the last valid callbacks.
 
 ## Verified support and exclusions
 
-Current evidence includes paired packed plain-Svelte and SvelteKit consumers, compiled SSR/type gates and a 34-project browser matrix: 1,808 rows, 1,684 passes and 124 adjudicated applicability skips, with no unexpected, flaky, unknown or unexecuted rows. Chromium, Firefox and WebKit were exercised locally; current Firefox WebGL2 works headless and headed on container Mesa llvmpipe, with the suite using headed Xvfb. Touch evidence is emulated, not physical-device testing; Firefox uses `hasTouch=true` / `isMobile=false`, and trusted touch-move limitations in Firefox/WebKit are not a blanket waiver of tap/mouse/keyboard scenarios.
+The current implementation has actual independently installed Chromium evidence for all twelve variants and ten presets on presenting software WebGPU and genuine automatic WebGL2 fallback, plus real controls, time, HDR failure/late completion, grain, axes, external classic/common hosts and owned lifecycle transitions. Source/View additionally passes 383 checks on each of those two paths: synchronous final-frame cover copies, paused resize/DPR, hidden one-shot demand, reset/failure/loss clearing, duplicate/reentrant ownership, SSR/hydration and same-label handle isolation. This is not hardware certification or complete current-candidate peer-bound, Firefox/WebKit or CI acceptance; those gates remain separate.
 
-Default-launch SwiftShader stress completed 100 cycles and 1,796 checks. Opt-in AMD/RADV stress instead failed with native Chromium SIGFPE; that hardware limit remains explicit and no SDK cause was established. JS heap growth (about 16 to 18 MB overall), scoped allocation flags and disposal counters are not universal zero-allocation or GPU-leak proof. Local image-equivalent CI is not evidence of actual hosted GitHub Actions execution. Framer/Figma bundle builds are not hosted-editor qualification. See [browser evidence and limitations](../../tests/browser/README.md) for scope and reproduction details.
+The preceding WebGL-only native candidate had paired packed plain-Svelte/SvelteKit consumers and a 34-project browser matrix: 1,808 rows, 1,684 passes and 124 adjudicated applicability skips. Those original results are historical evidence, not renewed acceptance of the common-renderer candidate. Touch evidence was emulated, not physical-device testing; trusted touch-move limits do not waive tap, mouse or keyboard scenarios.
 
-This SDK does not expose React stores/UI controls, Framer/Figma editor integration, React spring options/tooling callbacks, custom React bridges, WebGPU rendering or independent interactive View cameras. It does not rewrite or replace the React/Vue packages. For development and packed consumer setup see [CONTRIBUTING-SVELTE](../../CONTRIBUTING-SVELTE.md), and for runnable app entry points see [examples](../../apps/examples/README.md).
+That preceding candidate's default-launch SwiftShader stress completed 100 cycles and 1,796 checks. Opt-in AMD/RADV stress failed with native Chromium SIGFPE; the hardware limit remains explicit and no SDK cause was established. Historical JS heap observations, scoped allocation flags and disposal counters are not universal zero-allocation or GPU-leak proof. Local image-equivalent CI is not hosted GitHub Actions evidence; Framer/Figma bundle builds are not hosted-editor qualification. See [browser evidence and limitations](../../tests/browser/README.md).
+
+This SDK does not expose React stores/UI controls, Framer/Figma editor integration, React spring options/tooling callbacks, custom React bridges or independent interactive View cameras. It does not rewrite or replace the React/Vue packages. For development and packed consumer setup see [CONTRIBUTING-SVELTE](../../CONTRIBUTING-SVELTE.md), and for runnable app entry points see [examples](../../apps/examples/README.md).

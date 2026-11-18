@@ -1,7 +1,10 @@
 'use client'
 
-import { ShaderGradientCanvas, ShaderGradient } from '@shadergradient/react'
-import { useFrame, useThree } from '@react-three/fiber'
+import {
+  ShaderGradient,
+  type BackendPreference,
+} from '@shadergradient/react/webgpu'
+import { useThree } from '@react-three/fiber'
 import {
   Component,
   Suspense,
@@ -13,17 +16,18 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import { type InstancedMesh, Object3D } from 'three'
 import {
-  ACESFilmicToneMapping,
-  InstancedMesh,
-  Object3D,
-  SRGBColorSpace,
-} from 'three'
+  BackendControl,
+  ModernCanvas,
+  RendererControl,
+  type SceneObservation,
+} from './ModernScene'
 import styles from './page.module.css'
 
 type Geometry = 'sphere' | 'plane' | 'waterPlane'
 type Backdrop = 'lines' | 'checker' | 'plain'
-type SceneStatus = 'loading' | 'ready' | 'error'
+type SceneStatus = SceneObservation['status']
 type CameraView = {
   cAzimuthAngle: number
   cPolarAngle: number
@@ -86,78 +90,13 @@ class SceneBoundary extends Component<
   componentDidCatch(error: Error) {
     console.error('Glass Studio could not initialize its scene.', error)
     this.props.onError(
-      'The 3D scene or its HDR environment could not load. Check your connection and WebGL support, then reload to try again.'
+      'The 3D scene or its HDR environment could not load. Check your connection and WebGPU / WebGL 2 support, then reload to try again.'
     )
   }
 
   render() {
     return this.state.failed ? null : this.props.children
   }
-}
-
-// This observes the SDK's renderer; it does not create a second render loop.
-function SceneHealth({
-  onReady,
-  onError,
-}: {
-  onReady: () => void
-  onError: (message: string) => void
-}) {
-  const gl = useThree((state) => state.gl)
-  const reported = useRef(false)
-  const failed = useRef(false)
-
-  useLayoutEffect(() => {
-    const oldColorSpace = gl.outputColorSpace
-    const oldToneMapping = gl.toneMapping
-    const oldExposure = gl.toneMappingExposure
-    const oldShaderError = gl.debug.onShaderError
-    gl.outputColorSpace = SRGBColorSpace
-    gl.toneMapping = ACESFilmicToneMapping
-    gl.toneMappingExposure = 1
-    gl.debug.onShaderError = (context, program, vertex, fragment) => {
-      failed.current = true
-      console.error('Glass Studio shader compilation failed.', {
-        program: context.getProgramInfoLog(program),
-        vertex: context.getShaderInfoLog(vertex),
-        fragment: context.getShaderInfoLog(fragment),
-      })
-      onError(
-        'The glass shader could not compile on this graphics device. The scene is unavailable; no fallback material is being shown.'
-      )
-      oldShaderError?.(context, program, vertex, fragment)
-    }
-    const handleContextLost = (event: Event) => {
-      event.preventDefault()
-      failed.current = true
-      onError(
-        'The WebGL graphics context was lost. Reload to restore the studio.'
-      )
-    }
-    gl.domElement.addEventListener('webglcontextlost', handleContextLost)
-    return () => {
-      gl.domElement.removeEventListener('webglcontextlost', handleContextLost)
-      gl.debug.onShaderError = oldShaderError
-      gl.outputColorSpace = oldColorSpace
-      gl.toneMapping = oldToneMapping
-      gl.toneMappingExposure = oldExposure
-    }
-  }, [gl, onError])
-
-  useFrame(({ scene }) => {
-    if (
-      !reported.current &&
-      !failed.current &&
-      scene.environment &&
-      scene.getObjectByName('shadergradient-mesh') &&
-      gl.info.render.frame > 2 &&
-      !gl.getContext().isContextLost()
-    ) {
-      reported.current = true
-      onReady()
-    }
-  })
-  return null
 }
 
 function Checkerboard({ visible }: { visible: boolean }) {
@@ -201,8 +140,8 @@ function StudioBackdrop({ pattern }: { pattern: Backdrop }) {
           <meshBasicMaterial color='#dce4d8' toneMapped={false} />
         </mesh>
         <group visible={pattern === 'lines'}>
-          {gridOffsets.map((offset, index) => (
-            <group key={index}>
+          {gridOffsets.map((offset) => (
+            <group key={offset}>
               <mesh position={[offset, 0, -2.58]}>
                 <planeGeometry args={[0.018, 16]} />
                 <meshBasicMaterial color='#6d8473' toneMapped={false} />
@@ -239,7 +178,7 @@ function GlassSubject({
   deformation,
   paused,
   revision,
-  viewRevision,
+  cameraReset,
   showGlass,
 }: {
   geometry: Geometry
@@ -248,49 +187,66 @@ function GlassSubject({
   deformation: number
   paused: boolean
   revision: number
-  viewRevision: number
+  cameraReset: CameraView
   showGlass: boolean
 }) {
   const aspect = useThree(
     (state) => state.size.width / Math.max(state.size.height, 1)
   )
+  const get = useThree((state) => state.get)
   const fit = Math.min(1, aspect / 1.15)
   const colors = tints[tint].colors
   const isSphere = geometry === 'sphere'
   const [cameraView, setCameraView] = useState(homeCameraView)
 
+  // The page owns reset requests and their concrete target pose. Orbit updates
+  // remain local; optics edits do not reset the camera or remount the subject.
   useEffect(() => {
-    setCameraView(homeCameraView)
-  }, [geometry, revision, viewRevision])
+    setCameraView(cameraReset)
+  }, [cameraReset])
 
-  // The SDK reports user and programmatic camera rests. Keep the public props
-  // in sync so resetting them changes the real pose without remounting glass.
-  // Equal reports retain the same state, preventing a rest/prop feedback loop.
-  const trackCamera = useCallback(
-    (updates: Partial<CameraView>) => {
-      setCameraView((current) => {
-        const next: CameraView = {
-          cAzimuthAngle: updates.cAzimuthAngle ?? current.cAzimuthAngle,
-          cPolarAngle: updates.cPolarAngle ?? current.cPolarAngle,
-          cDistance:
-            updates.cDistance === undefined
-              ? current.cDistance
-              : updates.cDistance * fit,
-          cameraZoom:
-            updates.cameraZoom === undefined
-              ? current.cameraZoom
-              : updates.cameraZoom / fit,
-        }
-        return next.cAzimuthAngle === current.cAzimuthAngle &&
-          next.cPolarAngle === current.cPolarAngle &&
-          next.cDistance === current.cDistance &&
-          next.cameraZoom === current.cameraZoom
-          ? current
-          : next
-      })
-    },
-    [fit]
-  )
+  // SDK rest notifications round angles for UI display. Preserve the actual
+  // public root controller's unrounded pose so even a sub-degree orbit changes
+  // the controlled props, and Reset view can restore the real home pose.
+  const trackCamera = useCallback(() => {
+    const state = get()
+    const controls = state.controls as unknown as {
+      readonly camera: typeof state.camera
+      readonly azimuthAngle: number
+      readonly polarAngle: number
+      readonly distance: number
+    } | null
+    if (!controls || controls.camera !== state.camera) return
+    const zoom =
+      'zoom' in state.camera && typeof state.camera.zoom === 'number'
+        ? state.camera.zoom
+        : NaN
+    const azimuth = controls.azimuthAngle * (180 / Math.PI)
+    const polar = controls.polarAngle * (180 / Math.PI)
+    if (
+      !Number.isFinite(azimuth) ||
+      !Number.isFinite(polar) ||
+      !Number.isFinite(controls.distance) ||
+      !Number.isFinite(zoom)
+    )
+      throw new Error(
+        'The native camera rest did not expose a finite actual pose'
+      )
+    setCameraView((current) => {
+      const next: CameraView = {
+        cAzimuthAngle: azimuth,
+        cPolarAngle: polar,
+        cDistance: isSphere ? current.cDistance : controls.distance * fit,
+        cameraZoom: isSphere ? zoom / fit : current.cameraZoom,
+      }
+      return next.cAzimuthAngle === current.cAzimuthAngle &&
+        next.cPolarAngle === current.cPolarAngle &&
+        next.cDistance === current.cDistance &&
+        next.cameraZoom === current.cameraZoom
+        ? current
+        : next
+    })
+  }, [fit, get, isSphere])
   return (
     <group scale={isSphere ? 1 : 0.24} visible={showGlass}>
       <ShaderGradient
@@ -341,14 +297,22 @@ export default function Home() {
   const [paused, setPaused] = useState(true)
   const [reducedMotion, setReducedMotion] = useState(true)
   const [revision, setRevision] = useState(0)
-  const [viewRevision, setViewRevision] = useState(0)
+  const [cameraReset, setCameraReset] = useState(homeCameraView)
   const [status, setStatus] = useState<SceneStatus>('loading')
   const [error, setError] = useState('')
   const [slowLoading, setSlowLoading] = useState(false)
-  const markReady = useCallback(
-    () => setStatus((current) => (current === 'error' ? current : 'ready')),
-    []
+  const [backend, setBackend] = useState<BackendPreference>('auto')
+  const [rendererLoaded, setRendererLoaded] = useState(true)
+  const [output, setOutput] = useState(
+    'Backend pending · waiting for final output'
   )
+  const [fov, setFov] = useState(45)
+  const [pixelDensity, setPixelDensity] = useState(1.5)
+  const observe = useCallback((observation: SceneObservation) => {
+    setStatus(observation.status)
+    setOutput(observation.message)
+    if (observation.status === 'error') setError(observation.message)
+  }, [])
   const markError = useCallback((message: string) => {
     setError(message)
     setStatus('error')
@@ -380,10 +344,13 @@ export default function Home() {
     setShowGlass(true)
     setPaused(reducedMotion)
     setRevision((value) => value + 1)
-    setViewRevision((value) => value + 1)
+    setCameraReset({ ...homeCameraView })
+    setFov(45)
+    setPixelDensity(1.5)
   }
 
-  const selectedGeometry = geometries.find((item) => item.value === geometry)!
+  const selectedGeometry = geometries.find((item) => item.value === geometry)
+  if (!selectedGeometry) throw new Error('Unknown Glass Studio geometry')
 
   return (
     <main className={styles.studio}>
@@ -409,7 +376,9 @@ export default function Home() {
             <h1 id='studio-title'>
               Glass Studio.
               <br />
-              <span>Reflection &amp; refraction.</span>
+              <span className={styles.introAccent}>
+                Reflection &amp; refraction.
+              </span>
             </h1>
           </div>
           <p className={styles.introCopy}>
@@ -433,24 +402,20 @@ export default function Home() {
                 role='status'
               >
                 <span className={styles.statusDot} />
-                {status === 'ready'
-                  ? showGlass
-                    ? 'City HDR loaded'
-                    : 'Backdrop only'
-                  : status === 'error'
-                  ? 'Scene unavailable'
-                  : 'Loading scene & HDR'}
+                {status === 'error' ? 'Scene unavailable' : output}
               </span>
             </div>
             <div className={styles.viewport}>
-              {status !== 'error' && (
-                <SceneBoundary onError={markError}>
-                  <ShaderGradientCanvas
-                    pixelDensity={1.5}
-                    fov={45}
-                    lazyLoad={false}
+              {rendererLoaded && status !== 'error' && (
+                <SceneBoundary key={backend} onError={markError}>
+                  <ModernCanvas
+                    scenePaused={paused}
+                    key={backend}
+                    backend={backend}
+                    onObservation={observe}
+                    pixelDensity={pixelDensity}
+                    fov={fov}
                   >
-                    <SceneHealth onReady={markReady} onError={markError} />
                     <StudioBackdrop pattern={backdrop} />
                     <Suspense fallback={null}>
                       <GlassSubject
@@ -460,11 +425,11 @@ export default function Home() {
                         deformation={deformation}
                         paused={paused}
                         revision={revision}
-                        viewRevision={viewRevision}
+                        cameraReset={cameraReset}
                         showGlass={showGlass}
                       />
                     </Suspense>
-                  </ShaderGradientCanvas>
+                  </ModernCanvas>
                 </SceneBoundary>
               )}
               {status !== 'ready' && (
@@ -476,19 +441,24 @@ export default function Home() {
                     {status === 'error' ? '!' : 'G'}
                   </span>
                   <h2>
-                    {status === 'error'
-                      ? 'The studio could not render.'
-                      : 'Preparing the glass study.'}
+                    {status === 'unloaded'
+                      ? 'The preview is unloaded.'
+                      : status === 'error'
+                        ? 'The studio could not render.'
+                        : 'Preparing the glass study.'}
                   </h2>
                   <p>
-                    {status === 'error'
-                      ? error
-                      : slowLoading
-                      ? 'Still loading the real HDR environment. This needs a working network connection and WebGL 2; no preview is being substituted.'
-                      : 'Starting WebGL and loading the city HDR environment. The scene will appear when both are ready.'}
+                    {status === 'unloaded'
+                      ? 'The 3D preview has been removed. Load the renderer to start a fresh scene with the same controls.'
+                      : status === 'error'
+                        ? error
+                        : slowLoading
+                          ? 'Still loading the real HDR environment. This needs a working network connection and WebGPU or WebGL 2; no preview is being substituted.'
+                          : 'Initializing the native renderer and loading the city HDR environment. The scene will appear after a completed final output.'}
                   </p>
                   {status === 'error' && (
                     <button
+                      type='button'
                       className={styles.reloadButton}
                       onClick={() => window.location.reload()}
                     >
@@ -508,8 +478,8 @@ export default function Home() {
                   {!showGlass
                     ? 'Backdrop comparison'
                     : paused
-                    ? 'Motion paused'
-                    : 'Live deformation'}
+                      ? 'Motion paused'
+                      : 'Live deformation'}
                 </span>
               </div>
             </div>
@@ -522,7 +492,8 @@ export default function Home() {
                 Scroll to zoom
               </p>
               <button
-                onClick={() => setViewRevision((value) => value + 1)}
+                type='button'
+                onClick={() => setCameraReset({ ...homeCameraView })}
                 disabled={status !== 'ready'}
               >
                 Reset view <span aria-hidden='true'>↗</span>
@@ -540,6 +511,63 @@ export default function Home() {
                 ≡
               </span>
             </div>
+            <div className={styles.controlGroup}>
+              <BackendControl
+                className={styles.backendControl}
+                value={backend}
+                onChange={(value) => {
+                  setStatus(rendererLoaded ? 'loading' : 'unloaded')
+                  setSlowLoading(false)
+                  setOutput(
+                    rendererLoaded
+                      ? 'Initializing renderer…'
+                      : 'Preview unloaded'
+                  )
+                  setBackend(value)
+                }}
+              />
+              <RendererControl
+                className={styles.rendererButton}
+                loaded={rendererLoaded}
+                onChange={(loaded) => {
+                  setRendererLoaded(loaded)
+                  setStatus(loaded ? 'loading' : 'unloaded')
+                  setSlowLoading(false)
+                  setError('')
+                  setOutput(
+                    loaded ? 'Initializing renderer…' : 'Preview unloaded'
+                  )
+                }}
+              />
+              <label className={styles.controlLabel} htmlFor='glass-fov'>
+                Field of view <output>{fov}°</output>
+              </label>
+              <input
+                id='glass-fov'
+                className={styles.range}
+                type='range'
+                min={20}
+                max={100}
+                step={1}
+                value={fov}
+                onChange={(event) => setFov(Number(event.target.value))}
+              />
+              <label className={styles.controlLabel} htmlFor='glass-density'>
+                Pixel density <output>{pixelDensity.toFixed(1)}×</output>
+              </label>
+              <input
+                id='glass-density'
+                className={styles.range}
+                type='range'
+                min={0.5}
+                max={3}
+                step={0.5}
+                value={pixelDensity}
+                onChange={(event) =>
+                  setPixelDensity(Number(event.target.value))
+                }
+              />
+            </div>
             <fieldset
               className={styles.controlFieldset}
               disabled={status === 'error'}
@@ -551,34 +579,39 @@ export default function Home() {
                 <p className={styles.controlLabel} id='geometry-label'>
                   Geometry
                 </p>
-                <div
+                <fieldset
                   className={styles.segmented}
-                  role='group'
                   aria-labelledby='geometry-label'
                 >
                   {geometries.map((item) => (
                     <button
+                      type='button'
                       key={item.value}
                       aria-pressed={geometry === item.value}
-                      onClick={() => setGeometry(item.value)}
+                      onClick={() => {
+                        if (geometry !== item.value) {
+                          setGeometry(item.value)
+                          setCameraReset({ ...homeCameraView })
+                        }
+                      }}
                     >
                       {item.label}
                     </button>
                   ))}
-                </div>
+                </fieldset>
               </div>
 
               <div className={styles.controlGroup}>
                 <p className={styles.controlLabel} id='tint-label'>
                   Glass tint <span>{tints[tint].label}</span>
                 </p>
-                <div
+                <fieldset
                   className={styles.swatches}
-                  role='group'
                   aria-labelledby='tint-label'
                 >
                   {tints.map((item, index) => (
                     <button
+                      type='button'
                       key={item.label}
                       className={styles.swatch}
                       aria-label={`${item.label} tint`}
@@ -591,7 +624,7 @@ export default function Home() {
                       </span>
                     </button>
                   ))}
-                </div>
+                </fieldset>
               </div>
 
               <div className={styles.controlGroup}>
@@ -644,13 +677,13 @@ export default function Home() {
                 <p className={styles.controlLabel} id='backdrop-label'>
                   Backdrop
                 </p>
-                <div
+                <fieldset
                   className={styles.segmented}
-                  role='group'
                   aria-labelledby='backdrop-label'
                 >
                   {backdropOptions.map((item) => (
                     <button
+                      type='button'
                       key={item.value}
                       aria-pressed={backdrop === item.value}
                       onClick={() => setBackdrop(item.value)}
@@ -658,7 +691,7 @@ export default function Home() {
                       {item.label}
                     </button>
                   ))}
-                </div>
+                </fieldset>
               </div>
               <label className={styles.comparisonToggle}>
                 <input
@@ -674,6 +707,7 @@ export default function Home() {
 
               <div className={styles.actions}>
                 <button
+                  type='button'
                   className={styles.motionButton}
                   aria-pressed={!paused}
                   onClick={() => setPaused((value) => !value)}
@@ -681,19 +715,25 @@ export default function Home() {
                   <span aria-hidden='true'>{paused ? '▷' : 'Ⅱ'}</span>{' '}
                   {paused ? 'Resume motion' : 'Pause motion'}
                 </button>
-                <button className={styles.resetButton} onClick={reset}>
+                <button
+                  type='button'
+                  className={styles.resetButton}
+                  onClick={reset}
+                >
                   Reset all
                 </button>
               </div>
             </fieldset>
             <p className={styles.controlNote}>
-              {status === 'error'
-                ? 'The 3D scene is unavailable.'
-                : status === 'loading'
-                ? 'Waiting for city HDR lighting.'
-                : showGlass
-                ? 'City HDR lighting · physical transmission.'
-                : 'Backdrop-only comparison. Glass is hidden, not removed.'}
+              {status === 'unloaded'
+                ? 'Preview removed. Load the renderer when you’re ready.'
+                : status === 'error'
+                  ? 'The 3D scene is unavailable.'
+                  : status === 'loading'
+                    ? 'Waiting for city HDR lighting.'
+                    : showGlass
+                      ? 'City HDR lighting · physical transmission.'
+                      : 'Backdrop-only comparison. Glass is hidden, not removed.'}
               <br />
               {reducedMotion
                 ? 'Motion starts paused to respect your preference.'
@@ -715,12 +755,12 @@ export default function Home() {
             refraction, or raise roughness to soften reflections.
           </p>
           <span className={styles.materialTag}>
-            @shadergradient/react <span>shader='glass'</span>
+            @shadergradient/react/webgpu <span>shader=&apos;glass&apos;</span>
           </span>
         </section>
         <footer className={styles.footer}>
           <span>Glass Studio</span>
-          <span>Built with ShaderGradient · WebGL</span>
+          <span>Built with ShaderGradient · WebGPU / common WebGL 2</span>
         </footer>
       </div>
     </main>

@@ -1,128 +1,89 @@
-# ShaderGradient Svelte + Vite starter
+# Native Svelte + Vite shader studio
 
-An independent plain Svelte 5 app named `example-vite-svelte`. It consumes the
-public native `ShaderGradientCanvas` and `ShaderGradient` exports, not workspace
-source. This starter does not need SvelteKit, React, repository aliases, a root
-configuration, hoisted dependencies, or files outside this directory at runtime.
+An independent Svelte 5 / Threlte 8 application using the public root
+`@shadergradient/svelte` SDK, Core settings/presets and Three engine types.
+No React/Vue runtime, checkout aliases or private SDK imports are required.
 
-**The core and native Svelte packages used here are unpublished.** The declared
-`0.1.0` versions are the versions of the actual locally packed artifacts, not a
-claim that either version is available from npm. Both tarballs are required.
+## Packages and commands
 
-## Toolchain
+Use Bun 1.4.4 and the repository-supported Node range (^22.19.0 || ^24.11.0 || >=26.0.0). The manifest supports Svelte 5.40–5.57.3,
+Threlte 8.6.1 and Three 0.186.1 (types 0.186.0). Vite/plugin/type tools are pinned
+in this app, not inherited from the repository. Vite deduplicates the public
+Svelte/Threlte/Three packages so one initialized native context owns the tree.
 
-Use Node **22.17.0 or newer** and **pnpm 10.12.4** (also pinned in
-`packageManager`). The app pins Svelte `5.57.3`, Threlte `8.6.1`, Three `0.186.1`,
-Vite `8.2.1`, vite-plugin-svelte `7.3.0`, TypeScript `6.0.3`, svelte-check `4.7.7`,
-Three declarations `0.186.0`, and Node declarations `24.10.1` locally.
+Core, Three engine and native Svelte are declared by their ordinary public names
+at 0.1.0. **Those versions are not a claim of registry publication.** Before
+publication, an integration owner must build and pack all three real packages and
+supply exact public-name dependency overrides for those tarballs in a temporary
+consumer preparation overlay, including transitive Core/engine resolutions.
+Do not replace application dependencies with workspace links, private source
+aliases, empty tarballs or absolute temporary paths. The integration owner alone
+regenerates the app-local lock from the actual artifacts; a prior lock describing
+old tarballs must not be used as evidence for current bytes.
 
-## 1. Build and pack the real packages
+Follow the [three-package portable handoff](../README.md#prepare-portable-public-package-consumers)
+with `FRAMEWORK=svelte`. Carry the copied workspace, all three relative artifact
+files and the real generated local lock; original-toolchain qualification is
+separate from the lower/current peer matrix.
 
-Before publication, a maintainer with this repository must prepare the artifacts.
-Run from the **repository root**, using its installed build dependencies:
-
-```sh
-pnpm install --frozen-lockfile
-pnpm --filter @shadergradient/core build
-pnpm --filter @shadergradient/svelte build
-pnpm --dir packages/shadergradient-core pack --pack-destination "$PWD/apps/examples/example-vite-svelte"
-pnpm --dir packages/shadergradient-svelte pack --pack-destination "$PWD/apps/examples/example-vite-svelte"
-```
-
-The output filenames must be exactly:
-
-```text
-shadergradient-core-0.1.0.tgz
-shadergradient-svelte-0.1.0.tgz
-```
-
-The starter declares both as `file:./…` dependencies. Its own
-`pnpm-workspace.yaml` also overrides **every** `@shadergradient/core` resolution
-to the local core tarball. This includes the native package's public transitive
-core dependency after `pnpm pack` converts its workspace range. Merely adding a
-direct core dependency without that override would still allow a registry lookup
-for an unavailable core release.
-
-Do not create empty tarballs, substitute repository source paths, or replace the
-file dependencies with unpublished npm versions.
-
-## 2. Generate or refresh the starter-local lock
-
-After preparing those exact artifacts, a maintainer generates the real lockfile
-from this starter's own manifest and local workspace policy:
+Once the named packages are available through the registry or the prepared
+artifact overlay, copy this directory (without node_modules/build/dist/tarballs)
+outside the checkout and use its own package boundary:
 
 ```sh
-pnpm --dir apps/examples/example-vite-svelte install --lockfile-only --no-frozen-lockfile
+bun install --linker isolated # integration owner generates the actual bun.lock
+bun install --linker isolated --frozen-lockfile
+bun run check
+bun run build
+bun run preview --host 127.0.0.1 --port 3112
 ```
 
-Keep the resulting **starter-local `pnpm-lock.yaml`** with the source. Never copy
-the monorepo lockfile or hand-author tarball integrity fields. Refresh this lock
-when repacking a changed package, even if its version and filename stay the same;
-the integrity must describe the new bytes. The tarballs themselves, `node_modules`,
-Vite caches and generated `dist` are ignored and must not be committed.
+Use `bun run dev` for development on port 3012. Carry the consumer's root manifest
+overrides and generated `bun.lock` with all three verified public tarballs.
+Do not assume historical pnpm policy files enforce Bun peer or script policy.
+These are qualification instructions, not claims of exercised checks.
 
-## 3. Copy and install outside the checkout
+## Explore
 
-From the repository root, copy only the starter source/configuration, local lock,
-and the two real tarballs into a new independent directory:
+- All ten Core presets apply their full supported visual/time settings, with
+  preset FOV and DPR sent separately to Canvas. Shape × shader selects all twelve
+  variants; palettes, deformation, transforms, camera, HDR/ambient lighting,
+  reflection, grain and axes remain editable.
+- Auto requests WebGPU first; common WebGL2 explicitly selects the common renderer
+  fallback. The status line reports the actual initialized backend and original
+  native errors, not the preference or navigator.gpu.
+- Pause keeps explicit edits and resize invalidation alive. Raw time changes seek;
+  loop duration/range controls use Core's native semantics. Reduced motion is
+  respected by default and is never advertised as an advancing clock.
+- The query editor uses the public Core query resolver. Opening
+  `/?preset=mint&shader=cosmic&type=sphere&animate=off&backend=webgl2`
+  initializes that component's settings; encode color hashes as %23.
+- “One explicit Source, two Views” demonstrates one producer and two native 2D
+  mirror surfaces. The source factory receives only a label; dimensions/settings
+  are Source component props. No mirror ticker or second scene scheduler exists.
+- Dimensioned static palette fallback and accessible controls are SSR-safe.
+  `src/App.svelte` accepts an optional `initialQuery` for a plain compiled SSR
+  consumer; the browser entry supplies location.search without a server global.
+- HDR uses the SDK's public remote asset manifest. An offline/failed environment
+  remains an original visible error and cannot qualify final-ready output.
 
-```sh
-starter="$PWD/apps/examples/example-vite-svelte"
-standalone="$(mktemp -d /var/tmp/shadergradient-vite-svelte.XXXXXX)"
-cp "$starter/package.json" "$starter/pnpm-workspace.yaml" "$starter/pnpm-lock.yaml" "$standalone/"
-cp "$starter/index.html" "$starter/tsconfig.json" "$starter/vite.config.ts" "$starter/svelte.config.js" "$standalone/"
-cp "$starter/README.md" "$starter/.gitignore" "$standalone/"
-cp "$starter/shadergradient-core-0.1.0.tgz" "$starter/shadergradient-svelte-0.1.0.tgz" "$standalone/"
-cp -R "$starter/src" "$standalone/src"
-cd "$standalone"
-pnpm install --frozen-lockfile
-pnpm check
-pnpm build
-pnpm preview --host 127.0.0.1 --port 3112
-```
+## Bounded observation
 
-Open <http://127.0.0.1:3112>. The preview command serves the actual production
-build. For development, stop preview and run `pnpm dev` (default port `3012`).
-Ordinary framework/toolchain dependencies still come from their public registry;
-only the two unpublished ShaderGradient packages come from local tarballs.
+The component owns client-only `window.packedGradientStarter` with
+`observe()` and idempotent async `unmount()`. Unmount removes its Canvas/Source
+and waits for actual aggregate native retirement acknowledgments, including old
+surfaces retired by explicit recreation. Cleanup failure rejects the original
+error and remains non-disposed; the terminal hook is retained after removal.
+Canvas alone disposes its renderer.
 
-Keep `pnpm-workspace.yaml` when copying. It is the local workspace/approval
-boundary, disables workspace linking and root peer resolution, and approves only
-`esbuild` dependency build scripts. Do not use `--ignore-workspace`, copy a parent
-`node_modules`, enable all dependency scripts, or rely on root build approvals.
-
-These commands are the installation and qualification procedure, not an assertion
-that a new artifact has already passed it. Browser/WebGL rendering must be checked
-separately from typechecking and bundling. For a portability proof, run in the
-copied directory with the repository unavailable and inspect module resolution;
-there must be no links or imports back into the checkout.
-
-## The example
-
-- The preview has explicit width and a responsive **20–38rem height**. A package
-  Canvas needs a nonzero parent size; it does not invent viewport dimensions.
-- The labelled native select applies all ten public presets without replacing the
-  Canvas. The pause/resume button sets `animate` to `off`/`on`; changing presets
-  while paused still redraws. Pause does not remount or reset the scene.
-- System reduced motion is respected. “Animation enabled” expresses the requested
-  state, not a promise that a motion-reduced browser is advancing time.
-- Presets retain their canonical lighting, including HDR environment selection.
-  The initial Halo preset uses ambient `3d` lighting and needs no HDR download.
-  Canvas FOV is passed separately from the preset metadata.
-- Selecting an HDR preset uses the package's default remote assets. For self-hosted
-  HDR, pass a public `envBasePath` to Canvas and provide the actual HDR files at the
-  package's documented manifest paths; never use a path into this repository.
-  HDR presets require network access or those self-hosted assets. Asset failures
-  are reported by the native `onError` callback, not silently replaced with ambient
-  lighting. No preset depends on checkout assets or external fonts.
-- Fallback text distinguishes deferred, first-frame loading, unsupported WebGL and
-  renderer errors. It is not a static gradient advertised as successful rendering.
-  The last reported error is labelled as historical, not as current readiness.
-- Public presets retain legacy export-tool metadata; those extra fields do not
-  create native feature promises. No private native helpers or fixture API are
-  imported. Source/View composition is not required by this Canvas/Gradient starter.
-
-When an authorized release actually publishes core and the native adapter, replace
-both local dependencies with real published versions, remove the local core
-override, and regenerate this starter's lock. Publication is not performed by these
-instructions.
+The app-local initialized snippet probe uses public Svelte context inspection,
+public Engine lifecycle types and the real Threlte renderer/scene. Per-instance
+render/renderAsync wrappers forward original this/arguments/result and restore
+owned descriptors. Selected direct versus fullscreen-grain output is observed
+from actual default-framebuffer rendering, then accepted only with a synchronous
+lifecycle completed-output receipt and ready/disabled environment. Borrowed frame
+canvases are never retained. Pipeline instance counts and raw elapsed time remain
+null where not observable. `finalFrame.resolvedTime` reads the actual material
+`uTime` after Core projection, before shader `uSpeed` multiplication—not the input
+setting. Historical errors
+are bounded and never overwritten with decorative success.

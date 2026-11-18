@@ -5,14 +5,19 @@ Threlte and Three.js. It is not a React bridge. Read the
 [native package guide](packages/shadergradient-svelte/README.md),
 [consumer examples and local installation guide](apps/examples/README.md), and
 [browser qualification guide](tests/browser/README.md) alongside this document.
-Core and native version `0.1.0` are **local, unpublished artifacts**; a successful
-local pack is not evidence of registry availability.
+Core, Three engine and native version `0.1.0` are **local, unpublished artifacts**;
+a successful local pack is not evidence of registry availability.
 
 ## Scoped toolchain
 
-Use the root engine range, `^22.19.0 || ^24.11.0 || >=26.0.0`, and the pinned
-`pnpm@10.12.4` (the engine minimum is pnpm 10.2.1). Current qualification used
-Node 24.15.0. Do not infer support for every Node version from that observation.
+Use the root Node engine range, `^22.19.0 || ^24.11.0 || >=26.0.0`, and
+the pinned `bun@1.4.4` for all current package operations (`engines.bun` is
+`>=1.4.4`). Actual Node 22.19.0, 24.15.0 and 26.13.1 are distinct test-runtime
+profiles, not Bun's reported Node compatibility version. Node 26.13.1 has only
+been binary-verified here; no Node 26 consumer pass is claimed. The earlier
+native qualification used Node 24.15.0; it does not establish every runtime
+profile or renew evidence for the changed candidate. Keep consumer/compiled SSR
+checks on actual Node; do not force their runtime with Bun's `--bun` flag.
 
 | Native lane               | Qualified versions                                             |
 | ------------------------- | -------------------------------------------------------------- |
@@ -25,6 +30,10 @@ Node 24.15.0. Do not infer support for every Node version from that observation.
 | Plain lower consumer only | Vite 7.1.4, plugin 6.2.1                                       |
 | Kit adapter               | `@sveltejs/adapter-node` 6.0.0                                 |
 | Browser runner            | Playwright 1.63.0                                              |
+
+This version table records the earlier native qualification lane. The additive
+common-engine candidate requires renewed packed-consumer, peer-bound, browser
+and final-candidate evidence; earlier receipts do not qualify changed artifacts.
 
 Kit's own Svelte floor is 5.57.1: do not force Svelte 5.40 into Kit 3.1.
 These bounds are scoped native evidence, not permission to upgrade all legacy
@@ -43,27 +52,29 @@ do not retrofit Kit 2 configuration to hide compiler diagnostics.
 From the repository root:
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm --filter @shadergradient/core build
-pnpm --filter @shadergradient/svelte build
+bun install --frozen-lockfile
+bun run --filter @shadergradient/core build
+bun run --filter @shadergradient/three build
+bun run --filter @shadergradient/svelte build
 ```
 
-Build core first: native imports its generated public exports. In separate
-terminals, watch core and native, then start the consumer:
+Build core, then the Three engine, then native: native imports their generated
+public exports. In separate terminals, watch core and native, then start the
+consumer. After editing the engine, rebuild it before restarting the consumer:
 
 ```sh
-pnpm --filter @shadergradient/core dev
-```
-
-```sh
-pnpm --filter @shadergradient/svelte dev
+bun run --filter @shadergradient/core dev
 ```
 
 ```sh
-pnpm --filter example-svelte-dev dev --force
+bun run --filter @shadergradient/svelte dev
 ```
 
-For Kit, use `pnpm --filter example-sveltekit-dev dev --force` instead. Restart
+```sh
+bun run --filter example-svelte-dev dev --force
+```
+
+For Kit, use `bun run --filter example-sveltekit-dev dev --force` instead. Restart
 Vite with `--force` after rebuilding a linked SDK to invalidate optimized linked
 dependencies; do not diagnose stale optimized output as current package behavior.
 Run initial builds before starting watchers. Stop only the processes you own.
@@ -74,7 +85,8 @@ qualification evidence separately rather than committing generated output.
 
 Consumer imports must come from `@shadergradient/svelte`; framework-neutral
 shaders, presets, constants and types come from `@shadergradient/core` where
-exported. Both packages expose the public `.` entry. Do not introduce source
+exported. Renderer/material primitives use public `@shadergradient/three`
+exports. All three packages expose the public `.` entry. Do not introduce source
 aliases, private `dist` subpaths, copied SDK shims, React adapters, or a second
 public implementation to make a consumer pass. Native's `types`, `svelte` and
 `default` export conditions are intentional. Raw Node can import neutral core;
@@ -88,23 +100,24 @@ These are linked development apps, not the independent packed starters in
 Build the public packages first; none of these commands requires publishing:
 
 ```sh
-pnpm --filter @shadergradient/core build
-pnpm --filter @shadergradient/react build
-pnpm --filter @shadergradient/vue build
-pnpm --filter @shadergradient/svelte build
+bun run --filter @shadergradient/core build
+bun run --filter @shadergradient/three build
+bun run --filter @shadergradient/react build
+bun run --filter @shadergradient/vue build
+bun run --filter @shadergradient/svelte build
 ```
 
 Start each desired app in its own terminal. Explicit Vite ports and strict-port
 mode make the URLs reproducible instead of silently choosing another port:
 
-| Studio | Root command | Local URL |
-| --- | --- | --- |
-| React Color Studio | `pnpm --filter example-react-dev dev --host 127.0.0.1 --port 3009 --strictPort` | `http://127.0.0.1:3009/` |
-| Native Composition Studio | `pnpm --filter example-svelte-dev dev --port 3110 --strictPort` | `http://127.0.0.1:3110/` |
-| SvelteKit Page & Light | `pnpm --filter example-sveltekit-dev dev --host 127.0.0.1 --port 3111 --strictPort` | `http://127.0.0.1:3111/` |
-| Vue Palette Studio | `pnpm --filter example-vue-dev dev --host 127.0.0.1 --strictPort` | `http://127.0.0.1:3005/` |
-| Nuxt Scene Journal | `pnpm --filter example-nuxtjs-dev dev --host 127.0.0.1` | `http://127.0.0.1:3006/` |
-| Next Glass Studio | `pnpm --filter example-nextjs-dev dev --hostname 127.0.0.1` | `http://127.0.0.1:3004/` |
+| Studio                    | Root command                                                                                | Local URL                |
+| ------------------------- | ------------------------------------------------------------------------------------------- | ------------------------ |
+| React Color Studio        | `bun run --filter example-react-dev dev --host 127.0.0.1 --port 3009 --strictPort`             | `http://127.0.0.1:3009/` |
+| Native Composition Studio | `bun run --filter example-svelte-dev dev --port 3110 --strictPort`                            | `http://127.0.0.1:3110/` |
+| SvelteKit Page & Light     | `bun run --filter example-sveltekit-dev dev --host 127.0.0.1 --port 3111 --strictPort`         | `http://127.0.0.1:3111/` |
+| Vue Palette Studio        | `bun run --filter example-vue-dev dev --host 127.0.0.1 --strictPort`                           | `http://127.0.0.1:3005/` |
+| Nuxt Scene Journal        | `bun run --filter example-nuxtjs-dev dev --host 127.0.0.1`                                     | `http://127.0.0.1:3006/` |
+| Next Glass Studio         | `bun run --filter example-nextjs-dev dev --hostname 127.0.0.1`                                | `http://127.0.0.1:3004/` |
 
 Next's companion routes use the same server: Canvas Study is
 `http://127.0.0.1:3004/customize-simple`; Time Study is
@@ -112,23 +125,28 @@ Next's companion routes use the same server: Canvas Study is
 these focused studies. If a fixed port is occupied, stop only your own server
 or resolve the conflict rather than treating another process as this app.
 
-The new React workspace app uses public `@shadergradient/react`, React 18.3.1,
-Fiber 8.18.0 and Three 0.169.0; it is not the older standalone React 19/registry
-example. SDK changes require rebuilding the relevant public package (core first
-when changed). Vite consumers can be restarted with `--force` to clear optimized
-linked dependencies. For production compiler checks, run:
+The React workspace app defaults to public `@shadergradient/react/webgpu`,
+React 18.3.1, Fiber 8.18.0 and Three 0.186.1. Its explicit “Classic root”
+selection compares the legacy `@shadergradient/react` renderer using the same
+app-resolved Three/Fiber identity; it is not a separate r169 installation or the
+older standalone React 19/registry example. `auto` prefers WebGPU and permits
+common WebGL2 fallback; neither that selection nor a shared revision establishes
+universal backend or pixel parity. SDK changes require rebuilding the relevant
+public package (core, then engine, then adapters when changed). Restart Vite
+consumers with `--force` to clear optimized linked dependencies. For production
+compiler checks, run:
 
 ```sh
-pnpm --filter example-react-dev typecheck
-pnpm --filter example-react-dev build
-pnpm --filter example-svelte-dev check
-pnpm --filter example-svelte-dev build
-pnpm --filter example-sveltekit-dev check
-pnpm --filter example-sveltekit-dev build
-pnpm --filter example-vue-dev build
-pnpm --filter example-nuxtjs-dev typecheck
-pnpm --filter example-nuxtjs-dev build
-pnpm --filter example-nextjs-dev build
+bun run --filter example-react-dev typecheck
+bun run --filter example-react-dev build
+bun run --filter example-svelte-dev check
+bun run --filter example-svelte-dev build
+bun run --filter example-sveltekit-dev check
+bun run --filter example-sveltekit-dev build
+bun run --filter example-vue-dev build
+bun run --filter example-nuxtjs-dev typecheck
+bun run --filter example-nuxtjs-dev build
+bun run --filter example-nextjs-dev build
 ```
 
 These are reproduction commands, not a claim that every build or browser gate
@@ -148,11 +166,24 @@ passes on the current candidate. Preserve the scoped legacy failures below.
   without a second scene renderer. Independent Canvases own separate contexts,
   while the external-mode host owns camera, lighting, renderer and effects.
   These are different composition contracts, not interchangeable preview tiles.
+  Native Composition Studio reports owned-main underlying renderer calls,
+  settlements and errors as one observation series; classic external-host
+  disposal calls are separate. Unknown coverage stays `null`. Late retirement
+  from an older canvas or app must not replace a live successor's state or
+  remove another app's observation hooks.
 - SvelteKit Page & Light and Nuxt Scene Journal keep meaningful editorial
   content and fallback markup in SSR. Inspect the response before JavaScript,
   then hydrate, change presets and navigate away/back. Keep Kit's existing
   request-specific isolation and native fixture paths intact; a mounted canvas
   alone does not establish hydration, navigation or rendered-pixel correctness.
+  Page & Light uses public native Svelte primitives for its managed scene and
+  Source/View study. `auto` reports the initialized WebGPU or common WebGL2
+  backend; a renderer class or WebGL context lookup is not capability evidence.
+  Its fixture observes actual material uniforms and native renderer retirement.
+  Unobservable counters and WebGPU-only WebGL context fields remain `null`.
+  Source handles belong to each page instance/request. Test a real paused View
+  size change, duplicate-producer rejection, independent A/B demand, visible
+  re-entry, graphics failure/recovery and client HMR—not just a mounted canvas.
 - Next Canvas Study isolates camera, pixel density, surface/light and range
   tradeoffs. Time Study compares SDK looping with bounded shader-time ranges:
   a range wraps endpoints, while only applicable shader sampling is seamless.
@@ -161,7 +192,7 @@ passes on the current candidate. Preserve the scoped legacy failures below.
   HDR/environment lighting to judge refraction and highlights. A CSS backdrop
   is insufficient. Sphere is a closed volume; plane/water plane are sheets.
   Wait for HDR completion and compare with the unobstructed scene; do not infer
-  pixel equivalence between the React r169 and native/Vue r186 lanes.
+  pixel equivalence between legacy and common-engine paths or across backends.
 - Check reduced-motion startup, explicit play/pause and edits while paused.
   One-shot prop/resize/HDR redraws are expected while time animation is stopped.
   Keep initializing, loading, ready and failure states honest; inspect actual
@@ -206,8 +237,8 @@ starter manifests, or refresh unrelated dependency versions.
 The browser matrix names the React workspace projects `react-studio` and
 `react-studio-mobile`. Their managed integration server uses port 3109; the
 explicit external development command above uses 3009. They cover the workspace
-app, not independent packed React installation. The full `pnpm test:e2e` remains the single preparation
-owner described below; do not prepend another preparation or infer complete
+app, not independent packed React installation. The full `bun run test:e2e`
+remains the single preparation owner described below; do not prepend another preparation or infer complete
 cross-engine, performance, zero-error or F31 release qualification from a
 targeted studio check.
 
@@ -228,6 +259,10 @@ Preserve these contracts when changing implementation or examples:
   selected render path. Do not add an independent requestAnimationFrame ticker,
   second renderer or duplicate composer draw. Grain/effect rendering and normal
   rendering must not both draw the same frame.
+- **GPU deformation bounds:** the owned gradient mesh disables CPU frustum
+  rejection because the undeformed geometry bound does not contain shader-driven
+  vertices. Keep this consistent across native adapters; do not recompute approximate
+  bounds per frame or mutate a host's camera/renderer to compensate.
 - **Explicit Source handles:** create `createGradientSource()` per component,
   tree or SSR request, never in a shared module singleton. The caller owns its
   terminal `dispose()` operation. Source and View detach their own resources but
@@ -274,17 +309,32 @@ path, not a guessed private core binary import.
 These are commands for the integration owner, not an instruction for parallel
 editing agents to run overlapping gates. Agents in the documentation workflow
 edit only; the owner integrates and qualifies once after all writers finish.
-After building core/native, the smaller checks are:
+
+Use the installed Biome first, scoped to the files being changed; from the root:
 
 ```sh
-pnpm --filter @shadergradient/core typecheck
-pnpm --filter @shadergradient/svelte typecheck
-pnpm test:svelte:contracts
-pnpm test:svelte:types
-pnpm --filter example-svelte-dev check
-pnpm --filter example-svelte-dev build
-pnpm --filter example-sveltekit-dev check
-pnpm --filter example-sveltekit-dev build
+bun run biome check --html-formatter-enabled=true packages/shadergradient-svelte/src/lib
+```
+
+Biome formatting/linting does not replace native Svelte analysis, typechecking,
+or consumer compilation. A fallback is allowed only for a documented concrete
+Biome-unsupported construct or a specifically required check that Biome cannot
+perform—not merely because Prettier/ESLint configuration already exists. If a
+Svelte formatting fallback is necessary, use the native package's installed
+Prettier 3 with plugin 4, never root Prettier 2 with that plugin: the unsupported
+combination previously emitted empty files despite a successful exit.
+
+After building core, the Three engine and native, the smaller checks are:
+
+```sh
+bun run --filter @shadergradient/core typecheck
+bun run --filter @shadergradient/svelte typecheck
+bun run test:svelte:contracts
+bun run test:svelte:types
+bun run --filter example-svelte-dev check
+bun run --filter example-svelte-dev build
+bun run --filter example-sveltekit-dev check
+bun run --filter example-sveltekit-dev build
 ```
 
 - Core/native typechecks check their implementation declarations and Svelte
@@ -300,13 +350,13 @@ pnpm --filter example-sveltekit-dev build
 For actual artifact qualification:
 
 ```sh
-pnpm test:svelte:packages
+bun run test:svelte:packages
 ```
 
-This builds and packs core/native, installs outside-workspace plain/Kit
+This builds and packs core, the Three engine and native, installs outside-workspace plain/Kit
 lower/current consumers, and runs actual compiler, production, compiled SSR and
 browser runtime qualification. Linux isolation requires Bubblewrap and a real
-pnpm executable installed outside the checkout; the checkout is hidden from the
+Bun 1.4.4 executable installed outside the checkout; the checkout is hidden from the
 consumers. Its public-import graph and installed-byte checks are not mocks or
 source-text assertions. It retains an owned manifest and evidence; see the
 examples guide for the independent manual setup and artifact locations.
@@ -314,8 +364,8 @@ examples guide for the independent manual setup and artifact locations.
 The canonical full browser gate is:
 
 ```sh
-pnpm exec playwright install chromium firefox webkit
-pnpm test:e2e
+bun run playwright install chromium firefox webkit
+bun run test:e2e
 ```
 
 The runner requires the Linux browser/system dependencies and Xvfb described in
@@ -323,9 +373,9 @@ the [browser guide](tests/browser/README.md). `test:e2e` owns **one** preparatio
 one packed runtime qualification and serial browser project waves. Do not run
 `prepare:e2e && test:e2e`; do not launch competing preparations. Native projects
 have a preparation guard: directly invoking Playwright is not an equivalent
-native entry point. Use `pnpm test:e2e:native` for the native subset or
-`pnpm test:e2e:legacy` for legacy-only execution. A preparation-only run is
-`pnpm prepare:e2e`; reuse requires an unchanged validated manifest, not a bypass
+native entry point. Use `bun run test:e2e:native` for the native subset or
+`bun run test:e2e:legacy` for legacy-only execution. A preparation-only run is
+`bun run prepare:e2e`; reuse requires an unchanged validated manifest, not a bypass
 of the guard. These subsets are not substitutes for the full final gate.
 
 ### Independent visual inspection
@@ -359,11 +409,13 @@ paused time stable across comparison and view-only reset controls. The SDK glass
 path uses opacity/transmission `1`, linear normalized tint vectors and
 `roughness = 1 - reflection`; non-glass color conventions remain unchanged.
 
-The Next studio and React SDK development lane share Fiber `8.18.0` with React
-18 / Three r169; the other scene lane remains Three r186. Workspace
-`packageExtensions` bind missing `@types/three` peers to each consumer's own
-revision, preventing legacy declarations from leaking into Threlte/Tres.
-Do not replace this isolation with type casts or a global Three upgrade.
+Next Glass Studio and the React studio's modern default use the public
+`@shadergradient/react/webgpu` entry with Fiber `8.18.0`, React 18 and Three r186.
+The React studio's explicit classic comparison uses that app's same r186 graph;
+the SDK's legacy development dependencies still include Three r169. Preserve
+consumer-local declaration resolution and the workspace's optional
+`@types/three` peer extensions; do not substitute type casts or a global Three
+upgrade for the selected lane's actual graph.
 For Source/View, verify the actual completed-frame crop oracle and wait for
 ResizeObserver/copy settlement after resizing a paused view, not just a Svelte
 tick. Bulk image judgments require a frozen rubric and direct adjudication of
@@ -396,23 +448,24 @@ node tests/svelte/performance.mjs \
 
 Exactly 100 complete measured cycles after warm-up are required. The harness
 records six allocation profiles, two heap snapshots, source/served-byte identity,
-resource disposal and same-backend Vue observations. It checks the recorded
-candidate inputs rather than relabeling stale preparation. Inspect and adjudicate
-allocation/heap flags against their actual source: passing counters alone is not
-zero allocation or GPU/driver leak proof. Do not shorten timings, remove
+resource disposal and same-backend Vue observations. The existing harness records
+candidate inputs but does not yet reject every changed preparation input; final
+qualification requires the shared prepared-consumer freshness gate. Inspect and
+adjudicate allocation/heap flags against their actual source: passing counters
+alone are not zero allocation or GPU/driver leak proof. Do not shorten timings, remove
 assertions, suppress traces or switch backends to erase a failure.
 
 ### Existing framework regressions
 
-Build neutral core first, then preserve the existing framework/UI build lanes:
+Build neutral core and the Three engine first, then preserve the existing framework/UI build lanes:
 
 ```sh
-pnpm --filter @shadergradient/react build
-pnpm --filter @shadergradient/vue build
-pnpm --filter ui build
-pnpm --filter @shadergradient/react exec tsup --config tsup.framer.config.ts --out-dir dist-framer
-pnpm --filter @shadergradient/framer-plugin build
-pnpm --filter @shadergradient/figma-plugin plugin:build
+bun run --filter @shadergradient/react build
+bun run --filter @shadergradient/vue build
+bun run --filter ui build
+(cd packages/shadergradient && bun run tsup --config tsup.framer.config.ts --out-dir dist-framer)
+bun run --filter @shadergradient/framer-plugin build
+bun run --filter @shadergradient/figma-plugin plugin:build
 ```
 
 Keep the Framer bundle in the separate `dist-framer` output: do not replace the
@@ -426,20 +479,25 @@ waiver or authorization for a blanket legacy upgrade.
 
 ## Scoped formatting
 
-For native SDK source only, its package scripts select Prettier 3.9.10 and the
-explicit Svelte plugin 4.1.1:
+For native SDK source only, the package's `format:check` and `format` scripts
+select Biome with its HTML/Svelte formatter enabled:
 
 ```sh
-pnpm --filter @shadergradient/svelte format:check
-pnpm --filter @shadergradient/svelte format
+bun run --filter @shadergradient/svelte format:check
+bun run --filter @shadergradient/svelte format
 ```
 
-Do not run the root Prettier 2 command over Svelte source: it is not the native
-formatter and can empty Svelte files. Do not run repository-wide formatters as
-incidental cleanup. During parallel agent work, leave formatting to the single
-integration owner after the union of edits; agents do not run these commands.
+For narrower edits, pass the changed paths to the installed root CLI instead:
+`bun run biome format --html-formatter-enabled=true --write packages/shadergradient-svelte/src/lib/Mesh.svelte`.
+Use the concrete unsupported/required-check fallback rule above; existing
+Prettier setup alone is not a reason to bypass Biome. Never combine root
+Prettier 2 with the native Svelte plugin. Formatting remains separate from
+`bun run --filter @shadergradient/svelte typecheck` and app `check` scripts.
+Do not run repository-wide formatters as incidental cleanup. During parallel
+agent work, leave formatting to the single integration owner after the union of
+edits; agents do not run these commands.
 
-## Reproducible local package pair
+## Reproducible local package trio
 
 For a manual consumer install, choose a new absolute directory outside the
 checkout (the example below uses `/var/tmp/shadergradient-native-manual-pack`).
@@ -447,43 +505,45 @@ Do not reuse another person's evidence directory.
 
 ```sh
 mkdir /var/tmp/shadergradient-native-manual-pack
-pnpm --filter @shadergradient/core build
-pnpm --filter @shadergradient/svelte build
-pnpm --dir packages/shadergradient-core pack --pack-destination /var/tmp/shadergradient-native-manual-pack
-pnpm --dir packages/shadergradient-svelte pack --pack-destination /var/tmp/shadergradient-native-manual-pack
+bun run --filter @shadergradient/core build
+bun run --filter @shadergradient/three build
+bun run --filter @shadergradient/svelte build
+bun --cwd packages/shadergradient-core pm pack --destination /var/tmp/shadergradient-native-manual-pack
+bun --cwd packages/shadergradient-three pm pack --destination /var/tmp/shadergradient-native-manual-pack
+bun --cwd packages/shadergradient-svelte pm pack --destination /var/tmp/shadergradient-native-manual-pack
 ```
 
-The resulting pair is `shadergradient-core-0.1.0.tgz` and
-`shadergradient-svelte-0.1.0.tgz`. Install **both** into each independently
-scaffolded outside-workspace app. In that app's `package.json`, use these actual
-paths for dependencies and the pnpm override (merge with its existing fields):
+The resulting artifacts are `shadergradient-core-0.1.0.tgz`,
+`shadergradient-three-0.1.0.tgz` and `shadergradient-svelte-0.1.0.tgz`. Install
+**all three** into each independently scaffolded outside-workspace app. In that
+app's `package.json`, merge these actual dependency and override paths:
 
 ```json
 {
   "dependencies": {
     "@shadergradient/core": "file:/var/tmp/shadergradient-native-manual-pack/shadergradient-core-0.1.0.tgz",
+    "@shadergradient/three": "file:/var/tmp/shadergradient-native-manual-pack/shadergradient-three-0.1.0.tgz",
     "@shadergradient/svelte": "file:/var/tmp/shadergradient-native-manual-pack/shadergradient-svelte-0.1.0.tgz"
   },
-  "pnpm": {
-    "overrides": {
-      "@shadergradient/core": "file:/var/tmp/shadergradient-native-manual-pack/shadergradient-core-0.1.0.tgz"
-    }
+  "overrides": {
+    "@shadergradient/core": "file:/var/tmp/shadergradient-native-manual-pack/shadergradient-core-0.1.0.tgz",
+    "@shadergradient/three": "file:/var/tmp/shadergradient-native-manual-pack/shadergradient-three-0.1.0.tgz"
   }
 }
 ```
 
-Packed native depends on core `^0.1.0`; merely adding the direct core tarball does
-not replace that transitive resolution. The file override prevents a registry
-lookup or accidentally qualifying a different core. Follow the
+Packed native depends on core and the Three engine `^0.1.0`; merely adding
+direct tarballs does not replace transitive resolution. Both file overrides
+prevent registry lookups or accidentally qualifying different artifacts. Follow the
 [examples guide](apps/examples/README.md) for complete plain Svelte and Kit
 scaffolding, exact peer/tool installation, self-contained components, builds and
 SSR execution. Keep Kit SSR enabled and use public exports. Registry installation
 instructions become applicable only after a separately authorized publication of
-both packages; they are not a promise that these versions exist remotely.
+all three packages; they are not a promise that these versions exist remotely.
 
 ## Observed support, limitations and evidence ownership
 
-The pre-repair local qualification baseline recorded 34 browser projects, 1,808
+The historical pre-common-engine qualification baseline recorded 34 browser projects, 1,808
 rows: 1,684 passes and 124 adjudicated applicability skips, with zero unexpected,
 flaky, unexecuted or unknown outcomes. All four outside-workspace packed
 lower/current plain/Kit consumers passed runtime and SSR/type gates. This is a
@@ -521,16 +581,16 @@ deadline. Heap capture has separate raw/compressed bounds in its receipt.
 Retain canonical lossless ZIP/HTML/JSON attachments and hashes, including failure
 evidence. The integration retention policy keeps at most three verified inactive
 owned runs up to 14 days old; hosted artifact retention is 14 days. Never prune
-active or unknown owners, shared pnpm/browser caches, or unique proof. Archive
+active or unknown owners, shared Bun/historical pnpm/browser caches, or unique proof. Archive
 verification must cover contents and hashes before retiring expanded evidence;
 no broad filesystem prune is an acceptable cleanup strategy.
 
 ## Release preparation is not publication
 
 This guide does not authorize publishing, committing, pushing or syncing remotes.
-The root `release` script builds core/React/Vue/Svelte and invokes Changesets publish;
-it is not a native local qualification command and must not be used as one.
-Review the paired public artifacts, exports, declarations, licenses, notices and
+The root `release` script invokes Changesets publish; it is not a local
+qualification command and must not be used as one. Review all three public
+artifacts, exports, declarations, licenses, notices and
 consumer evidence in the separately authorized release-preparation work.
 
 F29 documentation does not make the branch finally ready. F30 release preparation

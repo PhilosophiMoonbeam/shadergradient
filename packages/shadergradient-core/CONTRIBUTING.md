@@ -2,28 +2,63 @@
 
 ## Boundary and build
 
-`@shadergradient/core` version `0.1.0` is the framework-neutral public asset
-package specified by [the frozen core contract](../../docs/SVELTE-CORE-CONTRACT.md).
-Its only public entry is `src/index.ts`; `package.json` resolves that entry to
-built `dist/index.js` and `dist/index.d.ts`. No raw-source subpaths, alternate
-shader lookup, material factory, runtime dependency, or peer dependency is
-exported. The private base shader assembly is not a fifth public family.
+`@shadergradient/core` version `0.1.0` is the framework-neutral public domain,
+Source protocol and asset package. Its asset boundary is specified by
+[the frozen core contract](../../docs/SVELTE-CORE-CONTRACT.md); the current
+[rendering contract](../../docs/RENDERING-CONTRACT.md) also defines settings,
+time and Source ownership. The branch changes are local, unpublished artifacts;
+a local pack does not establish registry availability.
 
-From the workspace root, the integrator runs:
+Its single public root is implemented by `src/index.ts`; `package.json` resolves
+it to built `dist/index.js` and `dist/index.d.ts`. The root exports the existing
+shaders, presets, constants, Halftone descriptor and `compatibleShader`, plus
+`resolveGradientSettings`, `resolveExternalSettings`, `advanceElapsed`,
+`resolveTime`, `createGradientSource` and their public structural types.
+No raw-source subpaths, alternate shader lookup, material factory, runtime
+dependency or peer dependency is exported. The private base shader assembly
+is not a fifth public family.
+
+Settings resolve halo defaults, valid explicit inputs and valid first query
+entries in that order; external settings project mesh/time keys only. Time
+helpers operate on caller-owned elapsed values without clocks or scheduling.
+Source uses DOM-free `SourceCanvas` generics, producer generations, demand
+subscriptions and synchronous completed-frame loans; it never owns a renderer.
+Core has no Three/framework dependency or DOM ambient-type requirement.
+Materials, renderer-specific resources and framework scheduling remain outside
+Core. The four GLSL families and twelve public vertex/fragment pairs retain
+their existing lookup; the domain/Source additions do not change that asset ABI
+or transfer material ownership into Core.
+
+Use the root-pinned Bun **1.4.4** and supported Node engine range. From the
+workspace root, install once and use Biome before compiler/build checks:
 
 ```sh
-pnpm --filter @shadergradient/core build
-pnpm --filter @shadergradient/core typecheck
-pnpm --filter @shadergradient/core pack --pack-destination <absolute-temporary-artifact-directory>
+bun install --frozen-lockfile --linker isolated
+bunx @biomejs/biome check packages/shadergradient-core/src packages/shadergradient-core/tsup.config.ts packages/shadergradient-core/tsconfig.json packages/shadergradient-core/package.json
+bun run --filter @shadergradient/core build
+bun run --filter @shadergradient/core typecheck
+bun --cwd packages/shadergradient-core pm pack --destination /absolute/temporary/artifact-directory
 ```
+
+Replace `/absolute/temporary/artifact-directory` with the intended absolute
+artifact directory. Packing creates a local tarball, not a publication. Biome
+does not replace TypeScript checks or genuine Node import/SSR qualification.
 
 Build core before standalone adapter releases: the Framer bundle resolves and
 bundles these public compiled exports, not core source. Turbo orders dependency
 builds only when invoked through Turbo; the Pages deployment workflow explicitly
-builds core before its standalone Framer and UI release steps. A local Framer
-build can use `pnpm --filter @shadergradient/react build:framer --out-dir
-<absolute-temporary-output-directory>` to leave the normal React distribution
-untouched. A successful build is not proof of behavior inside the Framer editor.
+builds core before its standalone Framer and UI release steps. For a local
+Framer build, run from the repository root:
+
+```sh
+bun --cwd packages/shadergradient run build:framer --out-dir dist-framer
+```
+
+The actual script selects `tsup.framer.config.ts`; its config and `src` paths
+resolve from the React package directory. Installed tsup 8.5.1 accepts
+`--out-dir`; this command writes `packages/shadergradient/dist-framer`, separate
+from the normal React `dist`. It does not invoke `release:framer` or publish.
+A successful build is not proof of behavior inside the Framer editor.
 
 The package-scoped build tools follow the existing adapter convention:
 `tsup ^8.2.4` (major 8), `typescript 5.7.3`, `tsup.config.ts`, and an ESM-only
@@ -52,6 +87,14 @@ third-party notices and these build/provenance notes. The root repository
 license was not created or changed. Attribution sources are recorded in
 `THIRD-PARTY-NOTICES`; third-party notices remain applicable to their code.
 
+## Reference evidence and caller map
+
+The extraction/build/reference evidence below is historical provenance, not a
+fresh Bun acceptance run or a statement that Core is still asset-only. Preserve
+the original extraction, caller, byte-comparison and baseline evidence without
+relabeling earlier package-manager receipts. Current settings/time/Source
+ownership is described above and in the rendering contract.
+
 Integration has exercised the build/typecheck and an independently installed
 packed public ESM import in plain Node, with no resolvable Three/framework
 packages and browser/fetch access guarded against use. All twelve shader
@@ -60,7 +103,7 @@ pre-extraction runtime values. These are core-boundary checks, not native
 Svelte acceptance or a claim that existing adapter failures were fixed.
 Beads issue `shadergradient-a0q.4` records the artifact and regression evidence.
 
-## Canonical source-to-destination provenance
+### Canonical source-to-destination provenance
 
 All paths below are repository-relative. The 44 shader files were moved with
 file-move operations, not rewritten or left behind as compatibility shims:
@@ -158,7 +201,7 @@ chunk handling, renderer/composer behavior, clocks and queries remain in
 their existing adapters. The unrelated vendored postprocessing CopyShader
 is not part of this asset move.
 
-## Reference evidence and caller map
+### Reference search and caller map
 
 The parent attempted language-server status and representative preset
 references and reported no configured/found language server. No LSP
@@ -216,7 +259,7 @@ The parent exclusively owns root manifest/lock/shared preparation integration.
 Static search also identified an obsolete removed-tree shader comment in
 React `Lights.tsx`, handed to the sibling for removal of the stale path.
 
-### Consumer preparation
+### Consumer preparation at the extraction baseline
 
 The compatibility fixture builder now imports built public
 `@shadergradient/core`; its old React shader/preset paths and private alias
@@ -231,7 +274,11 @@ Vue's core dependency to that local artifact. Freshness checks compare both
 installed public JS/declarations to the builds; core is a transitive Vue
 dependency, not assumed to be hoisted at the consumer root.
 
-Run `pnpm test:e2e` for this existing-consumer gate: that command already owns
-preparation, so do not prepend a second preparation phase. Historical baseline
-evidence and frozen harness hashes/scenarios are provenance and are not
-rewritten to accommodate extraction failures.
+## Current consumer qualification
+
+Run `bun run test:e2e` once for the canonical integrated gate; it already owns
+one preparation, so do not prepend `prepare:e2e`. See the
+[browser test guide](../../tests/browser/README.md) for host/browser setup and
+the current packed-consumer scope. Keep actual Node consumer/SSR checks on Node.
+Historical baseline evidence and frozen harness hashes/scenarios above remain
+provenance, not renewed passing results for the current toolchain.

@@ -1,43 +1,20 @@
-# ShaderGradient Vue + Vite Starter
+# ShaderGradient Vue + Vite
 
-Standalone consumer example, outside the monorepo workspace. It has no workspace
-dependencies or imports from development examples. Requires Node 22.19+, 24.11+,
-or 26+ within the package's engine ranges.
+A standalone Vue 3.5 / Tres 5.9 modern `@shadergradient/vue/webgpu` consumer, using Three 0.186.1. Requires Node 22.19+.
 
-## Before Publication
+Use Bun 1.4.4. After public-package preparation, run `bun run dev` and open http://localhost:3007. `bun run build` runs strict `vue-tsc` checking and creates the Vite production build. Before the new Core/Engine/framework releases are published, supply their current public package tarballs through root manifest overrides. Imports and dependencies must not point at checkout source or checked-in tarball filenames. Generate a real consumer `bun.lock`, then reproduce with `bun install --linker isolated --frozen-lockfile`.
 
-`@shadergradient/vue` is not published yet. This starter uses a local package
-tarball so it exercises the files users will install, not repository source.
-From the repository root:
+Follow the [three-package portable staging procedure](../README.md#prepare-portable-public-package-consumers)
+with `FRAMEWORK=vue`. Keep the original Vue/Tres/Vite/TypeScript versions and
+configuration; a changed peer-matrix fixture is not this starter's acceptance.
+Carry its manager-generated local lock, copied workspace and all three relative
+artifact files when moving the bundle. Registry installation is a separate
+postpublication procedure.
 
-```sh
-pnpm install
-pnpm --filter @shadergradient/vue build
-pnpm --dir packages/shadergradient-vue pack --pack-destination "$PWD/apps/examples/example-vite-vue"
-cd apps/examples/example-vite-vue
-pnpm install
-pnpm dev
-```
+The explicit TypeScript type list includes `web-bluetooth`: Tres imports VueUse declarations that reference those browser types even when this demo does not use Bluetooth. Keep the direct `@types/web-bluetooth` development dependency; `skipLibCheck` remains disabled.
 
-Open http://localhost:3007. The generated tarball is ignored by Git. To use this
-folder outside the repository before publication, include that tarball when copying
-it. Repack and reinstall after changing the library; this is not a live source link.
+Every Core preset and all resolved palette, geometry, shader, camera, HDR, grain and time settings are editable. Select Auto for WebGPU with native common-WebGL2 fallback, or explicitly select Common WebGL2. `lightType=env` enables HDR; `3d` disables HDR. Drag to orbit. Pause and reduced-motion controls gate temporal work but permit explicit edits and resize. Query mode accepts a Gradient URL/query and overrides props until disabled. Original renderer and environment failures remain visible.
 
-After publication, replace the tarball dependency by running
-`pnpm add @shadergradient/vue@<published-version>` and refresh
-the lockfile. Do not point to a registry version until it exists.
+`App.vue` is server-importable and renders useful fallback content without creating a renderer. `main.ts` is the browser bootstrap. Public Vite dedupe selects one Three/Vue/Tres identity, without private SDK aliases or a React dependency graph.
 
-## Checks
-
-Keep this starter's `pnpm-workspace.yaml` when copying it. It contains the
-native build approvals. Do not use `--ignore-workspace`: it bypasses those
-local policies.
-
-```sh
-pnpm lint
-pnpm build
-```
-
-ESLint uses `@nuxt/eslint-config` directly. There is no Nuxt runtime or Nuxt module
-in this Vite app. The canvas is decorative, respects reduced motion, and has an
-explicit pause control. Browser/WebGL validation is separate from these checks.
+The component-owned `window.packedGradientStarter` exposes metadata-only `observe()` and idempotent async `unmount()`. Final readiness requires selected completed output and ready/disabled HDR. Actual native renderer methods are forwarded unchanged and their instance descriptors restored at aggregate Canvas retirement. Borrowed frame canvases are never retained; Canvas alone disposes its renderer. `finalFrame.resolvedTime` reads the actual material `uTime` after Core projection, before shader `uSpeed` multiplication. Raw elapsed time, pipeline counts and post-scene late-frame metrics remain unknown (`null`). Async teardown waits for the aggregate Canvas callback and rejects the original cleanup error rather than claiming disposal.

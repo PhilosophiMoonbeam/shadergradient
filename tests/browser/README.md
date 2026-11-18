@@ -2,7 +2,7 @@
 
 ## Canonical owned run
 
-From the repository root on Linux, use pnpm **10.12.4** and Node
+From the repository root on Linux, use Bun **1.4.4** and Node
 **^22.19.0 || ^24.11.0 || >=26.0.0** (observed qualification: Node **24.15.0**,
 Playwright **1.63.0**). Install system prerequisites for bubblewrap, Xvfb,
 xauth, x11-xserver-utils and Mesa software GL; the host must permit the actual
@@ -11,14 +11,14 @@ for its Ubuntu provisioning steps. Do not replace failed isolation with a
 checkout-visible consumer or disable the native manifest guard.
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm exec playwright install --with-deps chromium firefox webkit
-xvfb-run -a -s '-screen 0 2560x2160x24 -nolisten tcp' pnpm test:e2e
+bun install --frozen-lockfile --linker isolated
+bun run playwright install --with-deps chromium firefox webkit
+xvfb-run -a -s '-screen 0 2560x2160x24 -nolisten tcp' bun run test:e2e
 ```
 
-`test:e2e` owns **one** preparation, contracts/types gates, actual core/native
-packing, independent installation and F26 runtime/SSR verification, followed by
-serial browser waves and cleanup. Do not run `prepare:e2e && test:e2e`: that
+`test:e2e` owns **one** preparation, contracts/types gates, packing of all five
+public SDK providers, independent installation and F26 runtime/SSR verification,
+followed by serial browser waves and cleanup. Do not run `prepare:e2e && test:e2e`: that
 prepares twice. `prepare:e2e` alone is a preparation operation, not a browser
 matrix pass. The controller owns servers, one worker, zero retries and the
 five-hour matrix deadline. Do not run concurrent controllers against the same
@@ -41,14 +41,14 @@ See [native contributor guidance](../../CONTRIBUTING-SVELTE.md) and the
 
 ## Scope and supported selection
 
-The unfiltered `pnpm test:e2e` is the required final matrix; a focused pass never
+The unfiltered `bun run test:e2e` is the required final matrix; a focused pass never
 substitutes for it. Scope commands use the same owned preparation/controller:
 
 ```sh
-xvfb-run -a -s '-screen 0 2560x2160x24 -nolisten tcp' pnpm test:e2e:native
-xvfb-run -a -s '-screen 0 2560x2160x24 -nolisten tcp' pnpm test:e2e:legacy
-xvfb-run -a -s '-screen 0 2560x2160x24 -nolisten tcp' pnpm test:e2e:native -- --project=native-packed-kit-firefox
-xvfb-run -a -s '-screen 0 2560x2160x24 -nolisten tcp' pnpm test:e2e:legacy -- --project=nuxt-dev-mobile
+xvfb-run -a -s '-screen 0 2560x2160x24 -nolisten tcp' bun run test:e2e:native
+xvfb-run -a -s '-screen 0 2560x2160x24 -nolisten tcp' bun run test:e2e:legacy
+xvfb-run -a -s '-screen 0 2560x2160x24 -nolisten tcp' bun run test:e2e:native -- --project=native-packed-kit-firefox
+xvfb-run -a -s '-screen 0 2560x2160x24 -nolisten tcp' bun run test:e2e:legacy -- --project=nuxt-dev-mobile
 ```
 
 Playwright arguments follow `--`. Project/file selection, `--grep`/`-g`,
@@ -69,28 +69,54 @@ Default runs create `/var/tmp/shadergradient-e2e-<id>/prepared-native-consumers.
 Keep artifacts only when deliberately retaining a prepared consumer for diagnosis;
 normal integrated cleanup releases owned consumers and processes.
 
-The default configuration has **34 projects**, not five total targets:
+The default configuration defines **51 projects**; this is membership, not an
+execution claim:
 
-- Ten legacy Chromium projects: `vue-library`, `vue-dev`, `nuxt-dev`,
-  `vue-standalone`, `nuxt-standalone`, each with a `-mobile` counterpart.
-  `vue-library` is integration through the Vue app and intentionally shares its
-  host with `vue-dev`, not an isolated component test.
-- Twenty-four native projects: `native-{plain,kit,packed-plain,packed-kit}-{chromium,firefox,webkit}`
-  desktop projects plus their touch counterparts. Chromium/WebKit append
+- Twelve legacy Chromium projects: `vue-library`, `vue-dev`, `nuxt-dev`,
+  `vue-standalone`, `nuxt-standalone`, `react-studio`, each with a `-mobile`
+  counterpart. `vue-library` intentionally shares the Vue app's host.
+- Thirty-six native projects: six endpoints (`plain`, `kit`, `packed-plain`,
+  `packed-kit`, `packed-plain-lower`, `packed-kit-lower`) on Chromium, Firefox
+  and WebKit, each with desktop and touch membership. Chromium/WebKit append
   `-touch`; Firefox appends `-touch-viewport`. Desktop runs features, lifecycle
-  and mirrors; touch projects run the feature spec.
-- `plain` is the workspace development consumer, `kit` the workspace production
-  consumer; `packed-plain` and `packed-kit` are the independently installed
-  current production consumers. Lower-bound consumers also run in F26 before
-  these project waves, not as extra project names.
+  and mirrors; touch runs features. Packed plain desktop also runs original
+  native retirement coverage.
+- Three `framework-ownership-{chromium,firefox,webkit}` projects exercise the
+  packed React, Vue and Svelte managed, external, Source/View and classic hosts.
 
-Managed ports are **3105–3108** for legacy consumers, **3110** native plain,
-**3111** native Kit, **3112–3113** packed current plain/Kit and **3114** private
-lifecycle/HMR support. They must be free. Servers are not normal dev sessions and
+Managed ports are **3105–3109** for legacy consumers, **3110** native plain,
+**3111** native Kit, **3112–3113** packed current plain/Kit, **3115–3116** packed
+lower plain/Kit, **3114** private lifecycle/HMR support and **5290–5295** packed
+framework ownership fixtures. They must be free. Servers are not normal dev sessions and
 are started/stopped by wave ownership. The only external-server escape is legacy:
 start its four apps separately on 3005–3008, then explicitly run
-`E2E_USE_DEV_SERVERS=1 E2E_SCOPE=legacy pnpm exec playwright test`.
+`E2E_USE_DEV_SERVERS=1 E2E_SCOPE=legacy bun run playwright test`.
 It does not cover native preparation or the canonical integrated matrix.
+
+### Packed framework ownership
+
+The root lazily generates six app-only fixtures from the same validated packed
+manifest. No fixture factory installs, builds or repacks SDKs. The existing
+supervisor owns their servers and checkout-hidden sandbox. Modern nested Vite
+configuration uses narrowly owned `.vite-temp` overlays; borrowed dependency
+trees stay read-only. The 128 MiB fixture/cache budget is enforced, and caches
+are retained as unverified if any owned shutdown rejects.
+
+Ownership defaults to explicit common WebGL2. To require actual WebGPU as well,
+select its supported Chromium cell and set
+`E2E_FRAMEWORK_OWNERSHIP_BACKENDS=webgl2,webgpu`; public `auto` must independently
+be observed as GPU. An unavailable or mismatched backend fails, never skips.
+This is distinct from automatic fallback qualification.
+
+Modern proof observes original native renderer call-through before SDK capture,
+then validates final restoration counters and joins—not just an earlier facade
+sample. Classic schema-2 proof likewise requires its post-restoration terminal
+snapshot. These scoped counters do not prove universal GPU leak freedom.
+
+The native GL draw observer consumes `getError()`. Its first real error remains
+pinned in the bounded 64-record per-canvas/context history, so later successful
+frames cannot erase failure evidence. The regression raises a real invalid enum,
+performs 130 valid clears and checks an isolated sibling context.
 
 ## Performance fixture session
 
@@ -108,11 +134,11 @@ For the source-attributed workspace setup actually characterized, start these
 two owned servers in separate terminals after core/native builds:
 
 ```sh
-pnpm --filter example-svelte-dev exec vite --force --host 127.0.0.1 --port 3110 --strictPort
+(cd apps/example-svelte-dev && bun run vite --force --host 127.0.0.1 --port 3110 --strictPort)
 ```
 
 ```sh
-pnpm --filter example-vue-dev exec vite --force --host 127.0.0.1 --port 3117 --strictPort
+(cd apps/example-vue-dev && bun run vite --force --host 127.0.0.1 --port 3117 --strictPort)
 ```
 
 Set `NATIVE_URL=http://127.0.0.1:3110`,
@@ -174,7 +200,7 @@ reason, engine probes, runtime report and planned/executed/unexecuted counts
 together: an applicable case that never ran is not a pass. No required native
 path is waived by a suite-level WebGL capability skip.
 
-The current pre-final local image-equivalent qualification recorded 34 projects,
+The historical pre-sprint local image-equivalent qualification recorded 34 projects,
 1,808 rows: **1,684 passes**, **124 adjudicated applicability skips**, zero
 unexpected/flaky/unexecuted rows. The skip review distinguished 41 inherited
 legacy cases, 75 consumer-inapplicable cases and eight protocol-limited cases;
@@ -205,9 +231,38 @@ retained before disposable consumer roots are removed. Runtime evidence keeps it
 relative layout under `e2e-results/<id>/native-runtime/`; raw reports retain their
 original observation paths. If evidence preservation fails, the command fails
 and keeps the original owned artifact namespace. `report.retainedArtifacts`
-records its location and suggested expiry; successful process cleanup still
-releases the integration lease. Investigate retained originals before retiring
-them rather than treating an incomplete copy as permission to delete evidence.
+records its location and suggested expiry. A failed copy is not cleanup proof:
+an unverified cleanup retains its integration lease until an operator verifies
+the exact owned processes and records reconciliation. Investigate retained
+originals before retiring them; an incomplete copy never authorizes deletion.
+
+Packed runtime verification reserves **30 minutes** for the four native
+current/lower cells and their two originals, and **90 minutes** for the separate
+eleven-cell framework matrix and its two originals. The inherited native cap
+interrupted the expanded framework matrix after seven completed cells, while
+the eighth was still progressing. These are bounded phase reservations, not
+longer behavioral waits: the **30-second** per-operation default, exact matrix
+membership, one browser worker and root **five-hour** guard stay unchanged.
+Every runtime report records its admitted phase and boundary deadlines.
+Deadlines still fail and retain evidence; they never skip remaining consumers,
+retry failed cases or relax behavioral assertions.
+
+Runtime structured evidence stays bounded to **128 MiB**. Original starter PNGs
+use a separate **576 MiB** content-addressed archive (12 reports × 64 captures,
+with at most 64 MiB of logical JSON per report before base64 removal). Metadata
+retains every check, failure, frame and crop; it records the exact original JSON
+SHA-256 and byte count. Replacing each PNG reference with its canonical base64
+and removing `evidenceRetention` reconstructs that compact JSON byte-for-byte.
+No image is decoded, resampled, masked or re-encoded. The root copier keeps its
+ordinary **256 MiB** limit and a separate **576 MiB** original-image pool,
+verifying original and retained PNG hashes plus declared counts and sizes.
+
+Failed writes never replace original capture payloads. Exact declared regular
+leftovers are retained as `.partial` diagnostics in the ordinary pool, not as
+verified PNGs. Report rewrites use the same byte accounting and atomic publisher.
+If a failed rewrite cannot publish failure, the old receipt loses its final
+designation and is preserved as `report.json.UNFINALIZED-<uuid>.json`; an
+invalidation failure remains explicitly unverified.
 
 Local report retention is bounded to three verified owned runs and 14 days.
 Startup refuses excess or expired inactive evidence instead of deleting it:

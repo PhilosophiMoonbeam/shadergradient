@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import {
+  lstat,
+  mkdir,
+  open,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
@@ -10,10 +19,21 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   loadPreparedNativeConsumers,
   prepareNativeConsumers,
+  fingerprintPackedConsumerVerification,
 } from '../svelte/package-consumers.mjs'
+import { captureBackendCapabilities } from './backend-capabilities.mjs'
+import {
+  frameworkConsumerCells,
+  qualifyPackedFrameworkPage,
+} from '../parity/package-consumers.mjs'
+import { qualifyNativeRetirement } from '../parity/native-retirement-qualify.mjs'
+import { qualifyStarterControls } from '../parity/starter-qualify.mjs'
+import { originalStarterCells } from '../parity/original-starters.mjs'
 
 // F28 prepares once, then passes this exact manifest to its webServer/projects.
 // Importing this facade does not pack, install, launch a server, or launch a browser.
+// Verification launches the original prepared starter snapshots as well as the
+// full-feature consumers; neither path performs another install or build.
 export async function prepareSvelteBrowserConsumers(options = {}) {
   return await prepareNativeConsumers(options)
 }
@@ -27,7 +47,24 @@ const cells = [
 const mainViews = ['square', 'wide', 'tall']
 const allViews = [...mainViews, 'independent']
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
-const errorText = (error) => error?.stack ?? String(error)
+const errorText = (error) => {
+  // Diagnostic formatting must not replace a frozen/primitive original reason,
+  // even when stack/message or the value's coercion hooks themselves throw.
+  try {
+    const stack = error?.stack
+    if (typeof stack === 'string') return stack
+  } catch {}
+  try {
+    const message = error?.message
+    if (typeof message === 'string') return message
+  } catch {}
+  try {
+    return String(error)
+  } catch {
+    return '[Thrown value cannot be safely formatted]'
+  }
+}
+const noFailure = Symbol('no original runtime failure')
 const inside = (root, path) => {
   const child = relative(root, path)
   return (
@@ -173,13 +210,10 @@ async function releaseOwned(releases, primary, description) {
     }
   }
   if (errors.length) {
-    throw new AggregateError(
-      [...(primary ? [primary] : []), ...errors],
-      `${description}${
-        primary ? `; original failure: ${errorText(primary)}` : ''
-      }`,
-      primary ? { cause: primary } : undefined
-    )
+    // The registered release journal retains every cleanup failure. Never
+    // replace an original rejection, including undefined/null/frozen reasons.
+    if (primary !== noFailure) throw primary
+    throw new AggregateError(errors, description)
   }
 }
 
@@ -210,12 +244,12 @@ async function poll(
   )
 }
 
-function startProcess(run, name, launch, env = {}) {
+export function startProcess(run, name, launch, env = {}) {
   run.signal.throwIfAborted()
   let child
   let exited = false
   let closed = false
-  let failure
+  let failure = noFailure
   let exit
   let output = ''
   let omittedBytes = 0
@@ -239,9 +273,61 @@ function startProcess(run, name, launch, env = {}) {
       removedNewSession = true
     }
   }
-  const termination = { signals: [], pipesDetached: false }
+  const termination = {
+    signals: [],
+    pipesDetached: false,
+    group: { status: 'not-acquired', pid: null },
+  }
+  const observeGroup = () => {
+    if (!child?.pid) return 'not-acquired'
+    const group = termination.group
+    if (group.status === 'gone') return 'gone'
+    group.pid = process.platform === 'win32' ? null : child.pid
+    group.checkedAt = new Date().toISOString()
+    if (process.platform === 'win32') {
+      group.status = 'unverified'
+      group.observationError =
+        'This platform cannot verify a detached POSIX process group.'
+      return group.status
+    }
+    try {
+      process.kill(-child.pid, 0)
+      group.status = 'present'
+    } catch (error) {
+      group.status = error.code === 'ESRCH' ? 'gone' : 'unverified'
+      if (error.code !== 'ESRCH') group.observationError = errorText(error)
+    }
+    return group.status
+  }
+  const settleGroup = async () => {
+    const deadline = Date.now() + 4000
+    while (observeGroup() === 'present' && Date.now() < deadline)
+      // Cleanup must finish its own bounded drain even after caller abort.
+      await delay(100)
+    const group = termination.group
+    if (group.status === 'present') {
+      group.observedPresentAfterDeadline = true
+      group.status = 'unverified'
+    }
+    if (!['gone', 'not-acquired'].includes(group.status))
+      throw new Error(
+        `${name}: owned process group ${
+          child?.pid ?? 'unavailable'
+        } disappearance is ${group.status}`
+      )
+  }
+  const sendChild = (signal) => {
+    if (!exited && child.exitCode === null && child.signalCode === null) {
+      const delivered = child.kill(signal)
+      termination.signals.push({ signal, target: child.pid, delivered })
+    }
+  }
   const send = (signal) => {
     if (!child?.pid) return
+    if (process.platform !== 'win32' && termination.group.status === 'gone') {
+      sendChild(signal)
+      return
+    }
     try {
       if (process.platform !== 'win32') process.kill(-child.pid, signal)
       else child.kill(signal)
@@ -251,19 +337,20 @@ function startProcess(run, name, launch, env = {}) {
       })
     } catch (error) {
       if (error.code !== 'ESRCH') throw error
+      termination.group.status =
+        process.platform === 'win32' ? 'unverified' : 'gone'
+      termination.group.pid = process.platform === 'win32' ? null : child.pid
+      termination.group.checkedAt = new Date().toISOString()
       // The direct child is still owned even if setup failed before its group
       // existed. Never search for or signal an unrelated PID/name/port.
-      if (!exited && child.exitCode === null && child.signalCode === null) {
-        child.kill(signal)
-        termination.signals.push({ signal, target: child.pid })
-      }
+      sendChild(signal)
     }
   }
   const stop = run.resources.register(`process:${name}`, async () => {
     try {
       if (child?.pid) {
-        // Signal the owned group even after its leader's exit: descendants may
-        // still hold pipes. 'exit' and 'close' are intentionally separate.
+        // A reaped leader and closed pipes do not prove that its descendants
+        // exited. The registered release resolves only after PGID disappearance.
         send('SIGTERM')
         let graceful = closed
         if (!graceful) {
@@ -278,18 +365,27 @@ function startProcess(run, name, launch, env = {}) {
             termination.gracefulError = errorText(error)
           }
         }
-        if (!graceful) {
+        if (!graceful || observeGroup() !== 'gone') {
           send('SIGKILL')
-          await within(
-            () => completion,
-            4000,
-            `${name}: forced exit and stdio drain`
-          )
+          if (!closed)
+            await within(
+              () => completion,
+              4000,
+              `${name}: forced exit and stdio drain`
+            )
         }
-        if (!exited && !failure)
+        await settleGroup()
+        if (!exited && failure === noFailure)
           throw new Error(
             `${name}: stdio closed without an observed process exit`
           )
+      } else if (child && !closed) {
+        // Failed spawn still owns its ChildProcess streams until real close.
+        await within(
+          () => completion,
+          4000,
+          `${name}: failed-spawn stdio drain`
+        )
       }
     } finally {
       // A cleanup defect must never retain the controller event loop or erase
@@ -312,19 +408,20 @@ function startProcess(run, name, launch, env = {}) {
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     })
+    if (child.pid) {
+      termination.group.pid = process.platform === 'win32' ? null : child.pid
+      termination.group.status = 'unverified'
+    }
     const append = (chunk) => {
       const available = Math.max(0, 1024 * 1024 - Buffer.byteLength(output))
       const bytes = Buffer.from(chunk)
       output += bytes.subarray(0, available).toString()
       omittedBytes += Math.max(0, bytes.length - available)
     }
-    child.stdout.on('data', append)
-    child.stderr.on('data', append)
     child.once('error', (error) => {
       failure = error
-      exited = true
-      closed = true
-      finish()
+      // Node emits close after a failed spawn as well. An error alone is not
+      // evidence of leader exit or stdio closure.
     })
     child.once('exit', (code, signal) => {
       exit = { code, signal }
@@ -335,11 +432,11 @@ function startProcess(run, name, launch, env = {}) {
       closed = true
       finish()
     })
+    child.stdout?.on('data', append)
+    child.stderr?.on('data', append)
   } catch (error) {
     failure = error
-    exited = true
-    closed = true
-    finish()
+    if (!child) finish()
   }
   return {
     stop,
@@ -348,7 +445,7 @@ function startProcess(run, name, launch, env = {}) {
       return output
     },
     assertRunning() {
-      if (failure) throw failure
+      if (failure !== noFailure) throw failure
       if (exited || closed)
         throw new Error(
           `${name}: production process exited ${JSON.stringify(
@@ -357,7 +454,7 @@ function startProcess(run, name, launch, env = {}) {
         )
     },
     assertSuccess() {
-      if (failure) throw failure
+      if (failure !== noFailure) throw failure
       assert.equal(
         exit?.code,
         0,
@@ -377,7 +474,8 @@ function startProcess(run, name, launch, env = {}) {
         removedNewSession,
         cwd: launch.cwd,
         pid: child?.pid ?? null,
-        processGroup: process.platform !== 'win32' ? child?.pid ?? null : null,
+        processGroup:
+          process.platform !== 'win32' ? (child?.pid ?? null) : null,
         exited,
         closed,
         exit: exit ?? null,
@@ -418,11 +516,17 @@ async function requestDocument(run, url) {
   return html
 }
 
-async function inspectNativeSSRCanvases(run, browser, consumer, html) {
+async function inspectNativeSSRCanvases(
+  run,
+  browser,
+  consumer,
+  html,
+  { starter = false } = {}
+) {
   run.signal.throwIfAborted()
   let creating
   let creatingPage
-  let primary
+  let primary = noFailure
   const close = run.resources.register(
     `context:${consumer.id}:ssr-dom`,
     async () => {
@@ -478,6 +582,24 @@ async function inspectNativeSSRCanvases(run, browser, consumer, html) {
             externalHostHTML:
               document.querySelector('[data-testid="external-host"]')
                 ?.outerHTML ?? null,
+            starter: {
+              heading: document.querySelector('main h1')?.textContent ?? null,
+              text: document.querySelector('main')?.textContent?.trim() ?? '',
+              controls: document.querySelectorAll(
+                'main input, main select, main button'
+              ).length,
+              deferredFallbacks: document.querySelectorAll(
+                '[data-fallback-status="deferred"]'
+              ).length,
+              request:
+                document
+                  .querySelector('[data-request-label]')
+                  ?.getAttribute('data-request-label') ?? null,
+              preset:
+                document
+                  .querySelector('[data-request-preset]')
+                  ?.getAttribute('data-request-preset') ?? null,
+            },
             oracle:
               'actual compiled SSR HTML parsed with JavaScript disabled; only the explicit consumer-owned external Threlte host is a non-native canvas surface',
           }
@@ -493,9 +615,27 @@ async function inspectNativeSSRCanvases(run, browser, consumer, html) {
     )
     assert.equal(
       observation.consumerOwnedThrelteHostCanvasCount,
-      consumer.kind === 'plain' ? 1 : 0,
+      starter ? 0 : consumer.kind === 'plain' ? 1 : 0,
       'Preserve the actual consumer-owned Threlte SSR host markup, not a fabricated native canvas'
     )
+    if (starter) {
+      assert.ok(
+        observation.starter.heading?.trim(),
+        'Original SSR must preserve a useful page heading'
+      )
+      assert.ok(
+        observation.starter.text.length > 150,
+        'Original SSR must preserve useful page content'
+      )
+      assert.ok(
+        observation.starter.controls >= 20,
+        'Original controls must arrive in actual compiled SSR HTML'
+      )
+      assert.ok(
+        observation.starter.deferredFallbacks > 0,
+        'Original native SSR must preserve its real deferred palette'
+      )
+    } else delete observation.starter
     return observation
   } catch (error) {
     primary = error
@@ -506,8 +646,22 @@ async function inspectNativeSSRCanvases(run, browser, consumer, html) {
   }
 }
 
-async function verifySSR(run, consumer, serverGuardPath, browser) {
+async function verifySSR(
+  run,
+  consumer,
+  serverGuardPath,
+  browser,
+  { starter = false, evidence } = {}
+) {
   run.signal.throwIfAborted()
+  if (starter && consumer.kind === 'kit')
+    return await verifyStarterKitSSR(
+      run,
+      browser,
+      consumer,
+      serverGuardPath,
+      evidence
+    )
   if (consumer.kind === 'plain') {
     const entry = consumer.artifacts.ssr?.entry
     assert.ok(
@@ -573,7 +727,7 @@ writeFileSync(${JSON.stringify(
       },
       run.guardEnvironment(guardPath)
     )
-    let primary
+    let primary = noFailure
     try {
       await poll(
         run,
@@ -592,18 +746,37 @@ writeFileSync(${JSON.stringify(
           'utf8'
         )
       )
-      assert.match(rendered.html, /data-gradient-fallback="deferred"/)
-      assert.match(rendered.html, /data-testid="mirror-view-square"/)
+      assert.ok(
+        Buffer.byteLength(rendered.html) <= 2 * 1024 * 1024,
+        'Compiled SSR HTML exceeds the owned document budget'
+      )
+      if (evidence)
+        Object.assign(evidence, {
+          entry,
+          htmlSha256: digest(rendered.html),
+          htmlBytes: Buffer.byteLength(rendered.html),
+          renders: rendered.renders,
+          browserGlobalsAbsent: rendered.browserGlobalsAbsent,
+        })
+      if (!starter) {
+        assert.match(rendered.html, /data-gradient-fallback="deferred"/)
+        assert.match(rendered.html, /data-testid="mirror-view-square"/)
+      }
       const canvasDOM = await inspectNativeSSRCanvases(
         run,
         browser,
         consumer,
-        rendered.html
+        rendered.html,
+        { starter }
       )
-      return {
+      const htmlPath = starter
+        ? await run.save(`${consumer.id}-compiled-ssr.html`, rendered.html)
+        : undefined
+      const result = {
         kind: 'installed-native-vite-compiled-svelte-server-render',
         entry,
         htmlSha256: digest(rendered.html),
+        ...(htmlPath ? { htmlPath } : {}),
         htmlBytes: Buffer.byteLength(rendered.html),
         ...canvasDOM,
         renders: rendered.renders,
@@ -611,16 +784,22 @@ writeFileSync(${JSON.stringify(
         fetch: await readGuard(guardPath),
         process: child.evidence(),
       }
+      if (evidence) Object.assign(evidence, result)
+      return result
     } catch (error) {
       primary = error
       run.fail(error)
       throw error
     } finally {
-      await releaseOwned(
-        [child.stop, stopRunner],
-        primary,
-        'Compiled SSR process/runner cleanup failed'
-      )
+      try {
+        await releaseOwned(
+          [child.stop, stopRunner],
+          primary,
+          'Compiled SSR process/runner cleanup failed'
+        )
+      } finally {
+        if (evidence) evidence.process = child.evidence()
+      }
     }
   }
   const cases = [
@@ -661,10 +840,10 @@ writeFileSync(${JSON.stringify(
     !documents[1].html.includes(cases[0].request),
     'Concurrent SSR requests must not share labels'
   )
-  const evidence = []
+  const requestEvidence = []
   for (const [index, item] of documents.entries()) {
     const path = await run.save(`${consumer.id}-ssr-${index}.html`, item.html)
-    evidence.push({
+    requestEvidence.push({
       url: item.url,
       request: item.request,
       color: item.color,
@@ -678,10 +857,771 @@ writeFileSync(${JSON.stringify(
   assert.doesNotMatch(away, /<canvas(?:\s|>)/i)
   return {
     kind: 'compiled-kit-adapter-production-http',
-    concurrentRequests: evidence,
+    concurrentRequests: requestEvidence,
     fallback: 'useful server-rendered content and deferred native fallback',
     fetch: await readGuard(serverGuardPath),
     away: { sha256: digest(away), canvasCount: 0 },
+  }
+}
+
+async function verifyStarterKitSSR(run, browser, consumer, guard, evidence) {
+  const result = evidence ?? {}
+  Object.assign(result, {
+    kind: 'original-kit-adapter-node-snapshot-http',
+    status: 'running',
+    requests: [],
+  })
+  const cases = [
+    { request: `starter-alpha-${run.id}`, preset: 'halo' },
+    { request: `starter-beta-${run.id}`, preset: 'mint' },
+  ]
+  const documents = await Promise.all(
+    [...cases, cases[0]].map(async (item, index) => {
+      const url = new URL('/', consumer.baseURL)
+      for (const [key, value] of Object.entries(item))
+        url.searchParams.set(key, value)
+      const html = await requestDocument(run, url)
+      result.requests[index] = {
+        ...item,
+        url: url.href,
+        path: await run.save(`${consumer.id}-ssr-${index}.html`, html),
+        sha256: digest(html),
+        bytes: Buffer.byteLength(html),
+      }
+      return html
+    })
+  )
+  for (const [index, html] of documents.entries()) {
+    const item = result.requests[index]
+    item.dom = await inspectNativeSSRCanvases(run, browser, consumer, html, {
+      starter: true,
+    })
+    assert.equal(item.dom.starter.request, item.request)
+    assert.equal(item.dom.starter.preset, item.preset)
+    for (const other of cases)
+      if (other.request !== item.request)
+        assert.ok(
+          !html.includes(other.request),
+          'Original Kit SSR request state leaked'
+        )
+  }
+  assert.equal(
+    documents[0],
+    documents[2],
+    'Original repeated Kit SSR must remain stable across another request'
+  )
+  const away = await requestDocument(run, new URL('/away', consumer.baseURL))
+  result.away = {
+    path: await run.save(`${consumer.id}-away-ssr.html`, away),
+    sha256: digest(away),
+    bytes: Buffer.byteLength(away),
+  }
+  assert.match(away, /A quiet page without a canvas/)
+  assert.doesNotMatch(away, /<canvas(?:\s|>)/i)
+  result.fetch = await readGuard(guard)
+  result.status = 'passed'
+  return result
+}
+
+async function acquireStarterPage(run, browser, name) {
+  let acquiring
+  let creatingPage
+  const close = run.resources.register(`context:${name}`, async () => {
+    await within(
+      async () => {
+        const context = await acquiring?.catch(() => null)
+        await context?.close()
+        const page = await creatingPage?.catch(() => null)
+        await page?.close()
+      },
+      5000,
+      `${name}: close owned starter context`
+    )
+  })
+  run.signal.throwIfAborted()
+  acquiring = browser.newContext({
+    viewport: { width: 1000, height: 800 },
+    deviceScaleFactor: 1,
+    reducedMotion: 'no-preference',
+    serviceWorkers: 'block',
+  })
+  const context = await within(
+    () => acquiring,
+    run.timeout,
+    `${name}: create starter context`,
+    run.signal
+  )
+  run.signal.throwIfAborted()
+  creatingPage = context.newPage()
+  const page = await within(
+    () => creatingPage,
+    run.timeout,
+    `${name}: create starter page`,
+    run.signal
+  )
+  page.setDefaultTimeout(run.timeout)
+  page.setDefaultNavigationTimeout(run.timeout)
+  return { page, close }
+}
+
+async function starterReady(run, page, evidence) {
+  return await poll(
+    run,
+    'original starter current-generation final output',
+    async () => {
+      const state = await page.evaluate(() =>
+        window.packedGradientStarter?.observe()
+      )
+      evidence.currentObservation = state ?? null
+      if (state?.rendererState.status === 'unsupported')
+        evidence.unsupported = { observed: true, observation: state }
+      if (
+        state?.errors.length ||
+        state?.readiness.status === 'failed' ||
+        ['unsupported', 'error', 'lost'].includes(state?.rendererState.status)
+      )
+        throw new Error(
+          `Original starter rendering failed: ${JSON.stringify(state)}`
+        )
+      return state
+    },
+    (state) =>
+      state?.rendererState.status === 'ready' &&
+      state.readiness.status === 'final-ready' &&
+      state.finalFrame?.completed === true &&
+      state.finalFrame.generation === state.rendererState.generation &&
+      state.finalFrame.generation === state.readiness.generation &&
+      state.finalFrame.sequence === state.readiness.sequence
+  )
+}
+
+function assertStarterRetired(observation) {
+  assert.equal(observation.rendererState.status, 'disposed')
+  assert.equal(observation.disposal.authority, 'canvas')
+  assert.equal(observation.disposal.requested, true)
+  assert.equal(observation.disposal.settled, true)
+  assert.equal(observation.disposal.ownedRendererDisposed, true)
+  assert.equal(observation.disposal.lateFrames, 0)
+  assert.equal(observation.disposal.lateReadyTransitions, 0)
+  assert.deepEqual(observation.errors, [])
+}
+
+async function retireStarter(run, page, evidence, navigation = false) {
+  const observe = () =>
+    page.evaluate(
+      (navigation) =>
+        (navigation
+          ? window.__packedStarterNavigation.hook
+          : window.packedGradientStarter
+        ).observe(),
+      navigation
+    )
+  try {
+    await within(
+      () =>
+        page.evaluate(async (navigation) => {
+          const hook = navigation
+            ? window.__packedStarterNavigation.hook
+            : window.packedGradientStarter
+          await hook.unmount()
+        }, navigation),
+      run.timeout,
+      'await original starter aggregate owned retirement',
+      run.signal
+    )
+  } catch (error) {
+    try {
+      evidence.retirementFailure = await within(
+        observe,
+        2000,
+        'capture original starter retirement failure'
+      )
+    } catch (captureError) {
+      evidence.retirementCaptureError = errorText(captureError)
+    }
+    throw error
+  }
+  evidence.retired = await observe()
+  assertStarterRetired(evidence.retired)
+  await page.waitForTimeout(250)
+  evidence.terminal = await observe()
+  assertStarterRetired(evidence.terminal)
+  assert.equal(
+    evidence.terminal.counters.completedFinalFrames,
+    evidence.retired.counters.completedFinalFrames
+  )
+}
+
+async function verifyStarterKitHydration(run, browser, page, target, evidence) {
+  const hydration = { status: 'running' }
+  evidence.hydration = hydration
+  hydration.before = await starterReady(run, page, hydration)
+  hydration.request = await page
+    .locator('[data-request-label]')
+    .getAttribute('data-request-label')
+  hydration.preset = await page
+    .locator('[data-request-preset]')
+    .getAttribute('data-request-preset')
+  assert.ok(
+    hydration.request,
+    'Original SSR request label must survive real Kit hydration'
+  )
+  const isolation = { status: 'running', errors: [] }
+  hydration.isolation = isolation
+  const secondary = await acquireStarterPage(
+    run,
+    browser,
+    `${target.id}:starter:${evidence.preference}:isolation`
+  )
+  let primary = noFailure
+  try {
+    const other = secondary.page
+    const observeError = (message) => {
+      if (isolation.errors.length < 128) isolation.errors.push(message)
+      else isolation.overflow = true
+    }
+    other.on('pageerror', (error) => observeError(errorText(error)))
+    other.on('console', (message) => {
+      if (
+        message.type() === 'error' ||
+        /hydrat|mismatch|derived_inert|shader error/i.test(message.text())
+      )
+        observeError(message.text().slice(0, 8192))
+    })
+    other.on('requestfailed', (request) =>
+      observeError(`${request.url()}: ${request.failure()?.errorText}`)
+    )
+    const url = new URL('/', target.baseURL)
+    url.searchParams.set('request', `starter-isolated-${run.id}`)
+    url.searchParams.set('preset', 'mint')
+    url.searchParams.set('backend', evidence.preference)
+    url.searchParams.set('animate', 'off')
+    isolation.url = url.href
+    assert.equal(
+      (await other.goto(url.href, { waitUntil: 'networkidle' }))?.status(),
+      200
+    )
+    isolation.before = await starterReady(run, other, isolation)
+    assert.equal(
+      await other
+        .locator('[data-request-label]')
+        .getAttribute('data-request-label'),
+      `starter-isolated-${run.id}`
+    )
+    assert.equal(
+      await other
+        .locator('[data-request-preset]')
+        .getAttribute('data-request-preset'),
+      'mint'
+    )
+    const pause = other.getByRole('button', {
+      name: 'Pause animation',
+      exact: true,
+    })
+    if (await pause.count()) await pause.click()
+    await other
+      .getByRole('button', { name: 'Resume animation', exact: true })
+      .waitFor()
+    const before = await pixels(
+      run,
+      other,
+      other.locator('canvas').first(),
+      `${target.id}-${evidence.preference}-isolation-before`
+    )
+    const firstBefore = await pixels(
+      run,
+      page,
+      page.locator('canvas').first(),
+      `${target.id}-${evidence.preference}-primary-before`
+    )
+    const firstColor = await page
+      .getByLabel('Color 1', { exact: true })
+      .inputValue()
+    const otherColor = await other
+      .getByLabel('Color 1', { exact: true })
+      .inputValue()
+    const color = otherColor === '#ff44aa' ? '#22cc88' : '#ff44aa'
+    isolation.editBefore = await starterReady(run, other, isolation)
+    await other.getByLabel('Color 1', { exact: true }).fill(color)
+    await other.getByLabel('Color 1', { exact: true }).press('Tab')
+    isolation.after = await poll(
+      run,
+      'isolated original request renders its own color edit',
+      () => starterReady(run, other, isolation),
+      (state) =>
+        state.counters.completedFinalFrames >
+        isolation.editBefore.counters.completedFinalFrames
+    )
+    const after = await pixels(
+      run,
+      other,
+      other.locator('canvas').first(),
+      `${target.id}-${evidence.preference}-isolation-after`
+    )
+    const firstAfter = await pixels(
+      run,
+      page,
+      page.locator('canvas').first(),
+      `${target.id}-${evidence.preference}-primary-after`
+    )
+    isolation.raster = {
+      before: imageEvidence(before),
+      after: imageEvidence(after),
+      changedFraction: changedPixels(before.image, after.image),
+      primaryBefore: imageEvidence(firstBefore),
+      primaryAfter: imageEvidence(firstAfter),
+      primaryChangedFraction: changedPixels(
+        firstBefore.image,
+        firstAfter.image
+      ),
+    }
+    assert.ok(
+      isolation.raster.changedFraction > 0.001,
+      'Secondary request must really render its own edit'
+    )
+    assert.equal(
+      isolation.raster.primaryChangedFraction,
+      0,
+      'Editing a second request must not alter the paused original output'
+    )
+    assert.equal(
+      await page.getByLabel('Color 1', { exact: true }).inputValue(),
+      firstColor
+    )
+    assert.equal(
+      await page
+        .locator('[data-request-label]')
+        .getAttribute('data-request-label'),
+      hydration.request
+    )
+    await retireStarter(run, other, isolation)
+    assert.deepEqual(isolation.errors, [])
+    assert.ok(!isolation.overflow)
+    isolation.status = 'passed'
+  } catch (error) {
+    primary = error
+    isolation.status = 'failed'
+    isolation.error = errorText(error)
+    throw error
+  } finally {
+    await releaseOwned(
+      [secondary.close],
+      primary,
+      'Original Kit isolation context cleanup failed'
+    )
+  }
+  const navigation = {
+    status: 'running',
+    documentId: randomUUID(),
+  }
+  hydration.navigation = navigation
+  await page.evaluate((documentId) => {
+    window.__packedStarterNavigation = {
+      documentId,
+      hook: window.packedGradientStarter,
+    }
+  }, navigation.documentId)
+  await page
+    .getByRole('link', { name: 'Visit the away route', exact: true })
+    .click()
+  await page.waitForURL((url) => url.pathname === '/away')
+  assert.equal(
+    await page.evaluate(() => window.__packedStarterNavigation?.documentId),
+    navigation.documentId
+  )
+  assert.equal(await page.locator('canvas').count(), 0)
+  await retireStarter(run, page, navigation, true)
+  await page
+    .getByRole('link', { name: 'Return to the gradient', exact: true })
+    .click()
+  await page.waitForURL((url) => url.pathname === '/')
+  await page.waitForFunction(
+    () =>
+      window.packedGradientStarter !== window.__packedStarterNavigation?.hook
+  )
+  assert.equal(
+    await page.evaluate(() => window.__packedStarterNavigation?.documentId),
+    navigation.documentId
+  )
+  // Match the original starter qualifier's select contract: its wrapping label
+  // also contains option text, so use the combobox's exact accessible name.
+  const backend = page.getByRole('combobox', {
+    name: 'Backend preference',
+    exact: true,
+  })
+  await backend.selectOption(evidence.preference)
+  navigation.backendPreference = {
+    requested: evidence.preference,
+    selected: await backend.inputValue(),
+  }
+  assert.equal(navigation.backendPreference.selected, evidence.preference)
+  navigation.fresh = await poll(
+    run,
+    'returned original Kit renders the selected actual backend',
+    () => starterReady(run, page, navigation),
+    (state) => evidence.preference !== 'webgl2' || state.backend === 'webgl2'
+  )
+  assert.equal(navigation.fresh.rendererState.backend, navigation.fresh.backend)
+  assert.equal(
+    await page
+      .locator('[data-request-label]')
+      .getAttribute('data-request-label'),
+    hydration.request
+  )
+  assert.equal(
+    await page
+      .locator('[data-request-preset]')
+      .getAttribute('data-request-preset'),
+    hydration.preset
+  )
+  navigation.sameDocument = true
+  navigation.status = 'passed'
+  hydration.status = 'passed'
+}
+
+async function verifyStarterPage(run, browser, page, cell, target, evidence) {
+  evidence.status = 'running'
+  evidence.errors = []
+  evidence.requests = []
+  const recordError = (message) => {
+    if (evidence.errors.length < 256) evidence.errors.push(message)
+    else evidence.overflow = true
+  }
+  page.on('pageerror', (error) => recordError(errorText(error)))
+  page.on('console', (message) => {
+    if (
+      message.type() === 'error' ||
+      /hydrat|mismatch|derived_inert|shader error/i.test(message.text())
+    )
+      recordError(message.text().slice(0, 8192))
+  })
+  page.on('requestfailed', (request) =>
+    recordError(`${request.url()}: ${request.failure()?.errorText}`)
+  )
+  page.on('request', (request) => {
+    if (evidence.requests.length < 2048) evidence.requests.push(request.url())
+    else evidence.overflow = true
+  })
+  let primary
+  try {
+    const url = new URL(target.baseURL)
+    if (cell.kind === 'kit') {
+      url.searchParams.set('request', `starter-hydrated-${run.id}`)
+      url.searchParams.set('preset', 'halo')
+    }
+    if (['plain', 'kit'].includes(cell.kind))
+      url.searchParams.set('backend', evidence.preference)
+    evidence.url = url.href
+    assert.equal(
+      (await page.goto(url.href, { waitUntil: 'networkidle' }))?.status(),
+      200
+    )
+    evidence.capabilities = await captureBackendCapabilities(page, {
+      timeoutMs: Math.min(run.timeout, 30000),
+    })
+    await page.waitForFunction(
+      () =>
+        typeof window.packedGradientStarter?.observe === 'function' &&
+        typeof window.packedGradientStarter?.unmount === 'function'
+    )
+    evidence.controls = await within(
+      () =>
+        qualifyStarterControls(page, {
+          framework:
+            cell.framework ??
+            (['plain', 'kit'].includes(cell.kind) ? 'svelte' : cell.kind),
+          backend: evidence.preference,
+          timeoutMs: run.timeout,
+        }),
+      run.timeout * 12,
+      `${cell.id}: original ${evidence.preference} UI control qualification`,
+      run.signal
+    )
+    evidence.actualBackend = evidence.controls.observation?.backend ?? null
+    await run.retainStarterControls(evidence.controls, {
+      consumerId: cell.id,
+      targetId: target.id,
+      preference: evidence.preference,
+    })
+    if (evidence.controls.observation?.rendererState.status === 'unsupported')
+      evidence.unsupported = {
+        observed: true,
+        observation: evidence.controls.observation,
+      }
+    assert.equal(
+      evidence.controls.status,
+      'pass',
+      JSON.stringify(evidence.controls.failures)
+    )
+    const observation = await starterReady(run, page, evidence)
+    evidence.observation = observation
+    evidence.actualBackend = observation.backend
+    assert.equal(observation.contractVersion, 1)
+    assert.equal(
+      observation.framework,
+      ['plain', 'kit'].includes(cell.kind) ? 'svelte' : cell.kind
+    )
+    assert.equal(observation.binding, 'common')
+    assert.ok(
+      ['webgpu', 'webgl2'].includes(observation.backend),
+      'Unknown actual initialized starter backend cannot pass'
+    )
+    if (evidence.preference === 'webgl2')
+      assert.equal(observation.backend, 'webgl2')
+    assert.equal(observation.rendererState.backend, observation.backend)
+    assert.equal(
+      observation.readiness.generation,
+      observation.rendererState.generation
+    )
+    assert.equal(
+      observation.finalFrame?.generation,
+      observation.readiness.generation
+    )
+    assert.equal(
+      observation.finalFrame?.sequence,
+      observation.readiness.sequence
+    )
+    assert.equal(observation.finalFrame?.completed, true)
+    assert.ok(observation.finalFrame.sequence > 0)
+    assert.ok(
+      ['disabled', 'ready'].includes(observation.finalFrame.environment)
+    )
+    assert.ok((observation.counters.completedFinalFrames ?? 0) > 0)
+    assert.ok(
+      (observation.counters.actualRendererCalls ?? 0) +
+        (observation.counters.actualPipelineCalls ?? 0) >
+        0,
+      'Starter must observe actual selected public render/pipeline calls, not just routing'
+    )
+    if (['plain', 'kit'].includes(cell.kind)) {
+      assert.equal(observation.finalFrame.rawElapsed, null)
+      evidence.limitations = [
+        'Raw scheduler elapsed time and universal private allocation counts are not publicly observable.',
+      ]
+    }
+    assert.deepEqual(observation.errors, [])
+    const canvas = page.locator('canvas').first()
+    await canvas.waitFor({ state: 'visible' })
+    evidence.raster = await poll(
+      run,
+      `${cell.id} original ${evidence.preference} starter gradient`,
+      async () => {
+        try {
+          return imageEvidence(
+            await pixels(
+              run,
+              page,
+              canvas,
+              `${cell.id}-starter-${evidence.preference}`
+            )
+          )
+        } catch (error) {
+          run.signal.throwIfAborted()
+          evidence.rasterAttemptError = errorText(error)
+          return null
+        }
+      },
+      Boolean
+    )
+    if (cell.kind === 'kit')
+      await verifyStarterKitHydration(run, browser, page, target, evidence)
+    else if (cell.kind === 'plain')
+      evidence.navigation = {
+        available: false,
+        reason:
+          'The original Vite starter has no router; original Kit snapshots exercise actual hydrated navigation and request isolation.',
+      }
+    await retireStarter(run, page, evidence)
+    assert.deepEqual(evidence.errors, [])
+    assert.ok(
+      !evidence.overflow,
+      'Original starter diagnostics exceeded the bounded evidence budget'
+    )
+    assert.deepEqual(
+      evidence.requests.filter(
+        (url) =>
+          /^https?:/.test(url) &&
+          new URL(url).origin !== new URL(target.baseURL).origin &&
+          !evidence.runtimeAssets?.some(
+            (asset) => asset.url === url && asset.fulfilled > 0
+          )
+      ),
+      [],
+      'Original installed starter must not fetch checkout servers or remote runtime assets'
+    )
+    evidence.acceptance =
+      'Original installed UI controls, actual backend/current-generation native final output, original raster, aggregate Canvas retirement and late-frame/error checks'
+    evidence.status = 'passed'
+  } catch (error) {
+    primary = error
+    evidence.status = 'failed'
+    evidence.error = errorText(error)
+    try {
+      evidence.failureObservation = await within(
+        () =>
+          page.evaluate(() => window.packedGradientStarter?.observe() ?? null),
+        2000,
+        'capture original starter partial observation'
+      )
+      if (evidence.failureObservation?.rendererState.status === 'unsupported')
+        evidence.unsupported = {
+          observed: true,
+          observation: evidence.failureObservation,
+        }
+    } catch (captureError) {
+      evidence.captureError = errorText(captureError)
+    }
+    throw primary
+  }
+}
+
+async function verifyNativeStarter(run, browser, consumer, result) {
+  const starter = {
+    status: 'running',
+    baseURL: consumer.starter?.baseURL ?? null,
+    snapshot: consumer.artifacts.starter,
+    descriptor: consumer.starter,
+    backends: [],
+    startedAt: new Date().toISOString(),
+  }
+  result.starter = starter
+  result.status = 'running'
+  let server
+  let primary = noFailure
+  try {
+    const descriptor = consumer.starter
+    assert.ok(
+      descriptor?.launch,
+      `${consumer.id}: missing original prepared native starter preview`
+    )
+    assert.equal(descriptor.port, consumer.port + 80)
+    assert.equal(descriptor.baseURL, `http://127.0.0.1:${descriptor.port}`)
+    assert.equal(descriptor.launch.cwd, consumer.root)
+    assert.equal(descriptor.launch.command.split('/').at(-1), 'bwrap')
+    assert.equal(
+      consumer.artifacts.starter.root,
+      resolve(consumer.root, '.qualification/starter-build')
+    )
+    assert.ok(consumer.artifacts.starter.files.length > 0)
+    assert.ok(
+      inside(consumer.root, await realpath(consumer.artifacts.starter.root))
+    )
+    const target = {
+      ...consumer,
+      ...descriptor,
+      id: `${consumer.id}-original-starter`,
+      artifacts: { ...consumer.artifacts, ssr: descriptor.ssr },
+    }
+    if (consumer.kind === 'plain') {
+      assert.ok(
+        descriptor.ssr?.entry,
+        'Original plain starter requires its own pre-replacement compiled SSR'
+      )
+      assert.notEqual(descriptor.ssr.root, consumer.artifacts.ssr.root)
+      assert.equal(
+        descriptor.ssr.root,
+        resolve(consumer.root, '.qualification/starter-ssr')
+      )
+      assert.ok(
+        inside(descriptor.ssr.root, await realpath(descriptor.ssr.entry))
+      )
+    }
+    await assertFreePort(run, descriptor.port)
+    const guard = resolve(run.root, `${target.id}-server-ssr-guard.json`)
+    server = startProcess(
+      run,
+      target.id,
+      descriptor.launch,
+      run.guardEnvironment(guard)
+    )
+    const html = await poll(
+      run,
+      `${consumer.id}: original snapshot HTTP readiness`,
+      async () => {
+        server.assertRunning()
+        try {
+          return await requestDocument(run, descriptor.baseURL)
+        } catch (error) {
+          run.signal.throwIfAborted()
+          if (
+            error.cause?.code === 'ECONNREFUSED' ||
+            error.name === 'TimeoutError'
+          )
+            return null
+          throw error
+        }
+      },
+      (document) => typeof document === 'string'
+    )
+    starter.http = {
+      url: descriptor.baseURL,
+      status: 200,
+      path: await run.save(`${target.id}-http.html`, html),
+      sha256: digest(html),
+      bytes: Buffer.byteLength(html),
+    }
+    starter.ssr = { status: 'running' }
+    await verifySSR(run, target, guard, browser, {
+      starter: true,
+      evidence: starter.ssr,
+    })
+    starter.ssr.status = 'passed'
+    for (const backend of ['auto', 'webgl2']) {
+      const evidence = { preference: backend, status: 'running' }
+      starter.backends.push(evidence)
+      const { page, close } = await acquireStarterPage(
+        run,
+        browser,
+        `${consumer.id}:original-starter:${backend}`
+      )
+      let contextFailure = noFailure
+      try {
+        await verifyStarterPage(run, browser, page, consumer, target, evidence)
+        server.assertRunning()
+      } catch (error) {
+        contextFailure = error
+        throw error
+      } finally {
+        await releaseOwned(
+          [close],
+          contextFailure,
+          `${consumer.id}: original starter context cleanup failed`
+        )
+      }
+    }
+    starter.ssr.finalServerFetchEvidence = await readGuard(guard)
+    server.assertRunning()
+    starter.status = 'passed'
+    result.status = 'passed'
+  } catch (error) {
+    primary = error
+    starter.status = 'failed'
+    starter.error = errorText(error)
+    for (const item of starter.backends)
+      if (item.status === 'running') {
+        item.status = 'failed'
+        item.error = errorText(error)
+      }
+    if (starter.ssr?.status === 'running') {
+      starter.ssr.status = 'failed'
+      starter.ssr.error = errorText(error)
+    }
+    result.status = 'failed'
+    result.error = errorText(error)
+    throw error
+  } finally {
+    try {
+      if (server)
+        await releaseOwned(
+          [server.stop],
+          primary,
+          `${consumer.id}: original starter preview cleanup failed`
+        )
+    } finally {
+      starter.server = server?.evidence() ?? null
+      starter.finishedAt = new Date().toISOString()
+      result.finishedAt = starter.finishedAt
+    }
   }
 }
 
@@ -691,7 +1631,13 @@ async function installBrowserProbe(page) {
   await page.addInitScript(() => {
     const records = []
     const byContext = new WeakMap()
-    const probe = { documentId: crypto.randomUUID(), records, overflow: false }
+    const gpu = { records: [], pending: new Set() }
+    const probe = {
+      documentId: crypto.randomUUID(),
+      records,
+      gpu,
+      overflow: false,
+    }
     window.__packedNativeProbe = probe
     const original = HTMLCanvasElement.prototype.getContext
     HTMLCanvasElement.prototype.getContext = function (...args) {
@@ -715,6 +1661,113 @@ async function installBrowserProbe(page) {
         }
       }
       return context
+    }
+    // Observe actual compilation and submitted current textures, not API/class
+    // availability. No pixel readback or extra rendering is injected per frame.
+    const byDevice = new WeakMap()
+    const byQueue = new WeakMap()
+    const gpuContexts = new WeakMap()
+    const gpuDevice = (device) => {
+      let record = byDevice.get(device)
+      if (record) return record
+      if (gpu.records.length >= 32) {
+        probe.overflow = true
+        return null
+      }
+      record = {
+        createdModules: 0,
+        compiledModules: 0,
+        compilationErrors: [],
+        validationErrors: [],
+        submissions: 0,
+        presentedSubmissions: 0,
+        submittedBuffers: 0,
+        acquired: new Set(),
+        scopes: new Set(),
+      }
+      byDevice.set(device, record)
+      byQueue.set(device.queue, record)
+      gpu.records.push(record)
+      device.addEventListener('uncapturederror', (event) => {
+        if (record.validationErrors.length >= 16) probe.overflow = true
+        else
+          record.validationErrors.push(
+            String(event.error?.message ?? event.error).slice(0, 2048)
+          )
+      })
+      return record
+    }
+    const devicePrototype = globalThis.GPUDevice?.prototype
+    if (devicePrototype) {
+      const createShaderModule = devicePrototype.createShaderModule
+      devicePrototype.createShaderModule = function (...args) {
+        const module = Reflect.apply(createShaderModule, this, args)
+        const record = gpuDevice(this)
+        if (!record) return module
+        record.createdModules++
+        if (record.createdModules > 1024) {
+          probe.overflow = true
+          return module
+        }
+        const pending = module.getCompilationInfo().then(
+          (info) => {
+            record.compiledModules++
+            for (const message of info.messages)
+              if (message.type === 'error') {
+                if (record.compilationErrors.length >= 16) probe.overflow = true
+                else
+                  record.compilationErrors.push(
+                    String(message.message).slice(0, 2048)
+                  )
+              }
+          },
+          (error) => {
+            if (record.compilationErrors.length >= 16) probe.overflow = true
+            else record.compilationErrors.push(String(error).slice(0, 2048))
+          }
+        )
+        gpu.pending.add(pending)
+        void pending.finally(() => gpu.pending.delete(pending))
+        return module
+      }
+    }
+    const gpuContext = globalThis.GPUCanvasContext?.prototype
+    const gpuQueue = globalThis.GPUQueue?.prototype
+    if (gpuContext && gpuQueue) {
+      const configure = gpuContext.configure
+      gpuContext.configure = function (options) {
+        const result = Reflect.apply(configure, this, arguments)
+        const record = gpuDevice(options.device)
+        if (record) {
+          gpuContexts.set(this, record)
+          record.scopes.add(
+            this.canvas.closest('[data-testid]')?.getAttribute('data-testid') ??
+              null
+          )
+        }
+        return result
+      }
+      const getCurrentTexture = gpuContext.getCurrentTexture
+      gpuContext.getCurrentTexture = function () {
+        const result = Reflect.apply(getCurrentTexture, this, arguments)
+        gpuContexts.get(this)?.acquired.add(this.canvas)
+        return result
+      }
+      const submit = gpuQueue.submit
+      gpuQueue.submit = function (buffers) {
+        const result = Reflect.apply(submit, this, arguments)
+        const record = byQueue.get(this)
+        if (record) {
+          record.submissions++
+          if (Array.isArray(buffers)) {
+            record.submittedBuffers += buffers.length
+            if (buffers.length > 0 && record.acquired.size > 0)
+              record.presentedSubmissions++
+          }
+          record.acquired.clear()
+        }
+        return result
+      }
     }
     for (const prototype of [
       globalThis.WebGLRenderingContext?.prototype,
@@ -763,7 +1816,34 @@ async function fixture(page, method, ...args) {
   )
 }
 const snapshot = (page) => fixture(page, 'snapshot')
-const mirrorSnapshot = (page) => fixture(page, 'mirrors.snapshot')
+const mirrorSnapshot = (page) =>
+  page.evaluate(() => {
+    const api = window.gradientFixture.mirrors
+    const state = api.snapshot()
+    return {
+      ...state,
+      observedRendererStates:
+        window.__packedMirrorObservation?.snapshot() ?? null,
+      nativeRenderers: Object.fromEntries(
+        Object.keys(state.sources).map((id) => {
+          const renderer = api.renderer(id)
+          const refs = api.refs(id)
+          return [
+            id,
+            renderer
+              ? {
+                  publicRefsMatch: renderer === refs?.renderer,
+                  common: renderer.isWebGPURenderer === true,
+                  width: renderer.domElement.width,
+                  height: renderer.domElement.height,
+                  defaultOutput: renderer.getRenderTarget() === null,
+                }
+              : null,
+          ]
+        })
+      ),
+    }
+  })
 const mirrorCall = (page, method, ...args) =>
   fixture(page, `mirrors.${method}`, ...args)
 
@@ -806,15 +1886,238 @@ async function settledMirrors(run, page) {
   )
 }
 
-function checkCopies(state, ids = mainViews, source = 'A') {
+async function observeMirrorRendererStates(run, page, consumer, evidence) {
+  if (consumer.kind === 'plain') return undefined
+  assert.equal(consumer.kind, 'kit')
+  const owner = `${run.id}:${consumer.id}:source-renderer-states`
+  const close = run.resources.register(
+    `observation:${consumer.id}:source-renderer-states`,
+    async () => {
+      evidence.cleanup = await page.evaluate(async (owner) => {
+        const observer = window.__packedMirrorObservation
+        if (!observer || observer.owner !== owner)
+          return { status: 'not-installed' }
+        return await observer.restore()
+      }, owner)
+      if (evidence.cleanup.status !== 'not-installed') {
+        assert.equal(evidence.cleanup.configureSourceDescriptorRestored, true)
+        assert.equal(evidence.cleanup.callbackValuesRestored, true)
+        assert.equal(evidence.cleanup.activeCallbacks, 0)
+        assert.equal(evidence.cleanup.observationRemoved, true)
+      }
+    }
+  )
+  try {
+    await page.evaluate(async (owner) => {
+      if (Object.hasOwn(window, '__packedMirrorObservation'))
+        throw new Error('A Source renderer-state observation already exists')
+      const api = window.gradientFixture.mirrors
+      const descriptor = Object.getOwnPropertyDescriptor(api, 'configureSource')
+      if (!descriptor || typeof descriptor.value !== 'function')
+        throw new Error('Expected the current Kit own configureSource method')
+      const original = descriptor.value
+      const records = new Map()
+      const states = {}
+      let active = true
+      function configureSource(tree, patch, ...rest) {
+        if (!active || !['main', 'independent'].includes(tree))
+          return Reflect.apply(original, this, arguments)
+        const previous = records.get(tree)
+        const forwarded = { ...patch, canvas: { ...patch?.canvas } }
+        const supplied = Object.hasOwn(forwarded.canvas, 'onRendererState')
+        const current = api.snapshot().trees[tree]
+        const successor =
+          (patch?.mounted === true && !current.mounted) ||
+          (Object.hasOwn(patch ?? {}, 'source') &&
+            patch.source !== current.source)
+        // Current Kit mirrorTrees canvas literals have no callback (+page.svelte
+        // main/independent initializers). JSON cannot prove function absence.
+        let record = previous
+        if (!record || supplied || successor) {
+          record = {
+            callbackPresent: supplied
+              ? true
+              : previous?.callbackPresent === true,
+            callback: supplied
+              ? forwarded.canvas.onRendererState
+              : previous?.callback,
+          }
+          records.set(tree, record)
+          delete states[tree]
+          record.wrapped = function (state) {
+            if (active && records.get(tree) === record)
+              states[tree] = {
+                status: state.status,
+                generation: state.generation,
+                ...(state.backend ? { backend: state.backend } : {}),
+              }
+            // A retired callback cannot update a successor, but must still
+            // forward its caller's exact receiver/arguments/result/error.
+            if (record.callback != null)
+              return Reflect.apply(record.callback, this, arguments)
+          }
+        }
+        // Unmount must retain the outgoing callback until real disposal settles.
+        forwarded.canvas.onRendererState = record.wrapped
+        return Reflect.apply(original, this, [tree, forwarded, ...rest])
+      }
+      const installed = { ...descriptor, value: configureSource }
+      const observer = {
+        owner,
+        snapshot: () => ({ ...states }),
+        async restore() {
+          active = false
+          const callbacks = [...records.entries()]
+          records.clear()
+          const failures = []
+          try {
+            const restored = await Promise.allSettled(
+              callbacks.map(async ([tree, record]) =>
+                Reflect.apply(original, api, [
+                  tree,
+                  {
+                    canvas: {
+                      onRendererState: record.callbackPresent
+                        ? record.callback
+                        : undefined,
+                    },
+                  },
+                ])
+              )
+            )
+            for (const result of restored)
+              if (result.status === 'rejected') failures.push(result.reason)
+          } finally {
+            const current = Object.getOwnPropertyDescriptor(
+              api,
+              'configureSource'
+            )
+            const unchanged =
+              current?.value === installed.value &&
+              current.configurable === installed.configurable &&
+              current.enumerable === installed.enumerable &&
+              current.writable === installed.writable
+            if (unchanged)
+              Object.defineProperty(api, 'configureSource', descriptor)
+            else
+              failures.push(
+                new Error('Source configureSource descriptor changed')
+              )
+            delete window.__packedMirrorObservation
+          }
+          if (failures.length)
+            throw new AggregateError(
+              failures,
+              'Source observation restoration failed'
+            )
+          return {
+            status: 'restored',
+            configureSourceDescriptorRestored: (() => {
+              const restored = Object.getOwnPropertyDescriptor(
+                api,
+                'configureSource'
+              )
+              return (
+                !!restored &&
+                Reflect.ownKeys(restored).length ===
+                  Reflect.ownKeys(descriptor).length &&
+                Reflect.ownKeys(descriptor).every(
+                  (key) => restored[key] === descriptor[key]
+                )
+              )
+            })(),
+            callbackValuesRestored: failures.length === 0,
+            callbackRestorations: callbacks.map(([tree, record]) => ({
+              tree,
+              callbackPresent: record.callbackPresent,
+              restoredValue: record.callbackPresent
+                ? 'caller-value'
+                : 'undefined',
+            })),
+            activeCallbacks: records.size,
+            observationRemoved: !Object.hasOwn(
+              window,
+              '__packedMirrorObservation'
+            ),
+            configurationKeyAbsenceRestored: false,
+            limitation:
+              'The public canvas merge restores callback values to undefined but cannot delete initially absent keys; the owned page close retires that configuration.',
+          }
+        },
+      }
+      window.__packedMirrorObservation = observer
+      Object.defineProperty(api, 'configureSource', installed)
+      for (const tree of ['main', 'independent'])
+        await api.configureSource(tree, {})
+    }, owner)
+    return close
+  } catch (error) {
+    await releaseOwned(
+      [close],
+      error,
+      'Source observation setup cleanup failed'
+    )
+    throw error
+  }
+}
+
+function mirrorRendererState(state, kind, tree = 'main') {
+  assert.ok(kind === 'plain' || kind === 'kit', 'Known native fixture contract')
+  return kind === 'kit'
+    ? state.observedRendererStates?.[tree]
+    : state.rendererStates[tree]
+}
+
+function mirrorRenderer(state, kind, source = 'A') {
+  assert.ok(kind === 'plain' || kind === 'kit', 'Known native fixture contract')
+  const producer = state.sources[source]
+  // These are two current public consumer observations, not Core handle fields.
+  return kind === 'kit'
+    ? producer.renderer
+    : { identity: producer.rendererIdentity, backend: producer.backend }
+}
+
+function checkCopies(state, kind, ids = mainViews, source = 'A') {
   try {
     const producer = state.sources[source]
     assert.equal(producer.state.status, 'ready')
-    assert.equal(
-      producer.lastFrame?.preserveDrawingBuffer,
-      false,
-      'Source must copy synchronous final frames without preserveDrawingBuffer opt-in'
+    const renderer = mirrorRenderer(state, kind, source)
+    assert.ok(
+      Number.isSafeInteger(renderer?.identity) && renderer.identity > 0,
+      'Ready Source must expose its actual initialized renderer identity'
     )
+    assert.ok(['webgpu', 'webgl2'].includes(renderer.backend))
+    assert.equal(producer.lastFrame?.backend, renderer.backend)
+    assert.equal(producer.lastFrame.rendererIdentity, renderer.identity)
+    const tree = Object.keys(state.trees).find(
+      (id) => state.trees[id].mounted && state.trees[id].source === source
+    )
+    assert.ok(tree, 'Ready Source has its current mounted producer')
+    const phase = mirrorRendererState(state, kind, tree)
+    assert.equal(phase?.status, 'ready')
+    assert.equal(phase.backend, renderer.backend)
+    // Canvas lifecycle generation and Core producer generation are distinct
+    // epochs; join completed Source frames to the producer, not the Canvas.
+    assert.ok(Number.isSafeInteger(phase.generation) && phase.generation > 0)
+    assert.equal(producer.lastFrame.generation, producer.state.generation)
+    assert.ok(
+      Number.isSafeInteger(producer.lastFrame.sequence) &&
+        producer.lastFrame.sequence > 0
+    )
+    const native = state.nativeRenderers[source]
+    assert.equal(native?.publicRefsMatch, true)
+    assert.equal(native.common, true)
+    assert.equal(native.defaultOutput, true)
+    assert.equal(producer.lastFrame.width, native.width)
+    assert.equal(producer.lastFrame.height, native.height)
+    if (kind === 'kit')
+      assert.equal(producer.lastFrame.canvasIdentity, renderer.canvasIdentity)
+    if (producer.lastFrame.backend === 'webgl2')
+      assert.equal(
+        producer.lastFrame.preserveDrawingBuffer,
+        false,
+        'GL Source must copy synchronous final frames without preservation'
+      )
     for (const id of ids) {
       const view = state.views[id]
       assert.ok(
@@ -841,6 +2144,30 @@ function checkCopies(state, ids = mainViews, source = 'A') {
         view.buffer?.height,
         `${id}: copied buffer height is current`
       )
+      assert.equal(view.lastCopy.sourceWidth, producer.lastFrame.width)
+      assert.equal(view.lastCopy.sourceHeight, producer.lastFrame.height)
+      const scale = Math.max(
+        view.buffer.width / producer.lastFrame.width,
+        view.buffer.height / producer.lastFrame.height
+      )
+      const cropWidth = view.buffer.width / scale
+      const cropHeight = view.buffer.height / scale
+      const crop = [
+        (producer.lastFrame.width - cropWidth) / 2,
+        (producer.lastFrame.height - cropHeight) / 2,
+        cropWidth,
+        cropHeight,
+        0,
+        0,
+        view.buffer.width,
+        view.buffer.height,
+      ]
+      assert.equal(view.lastCopy.crop.length, crop.length)
+      for (const [index, expected] of crop.entries())
+        assert.ok(
+          Math.abs(view.lastCopy.crop[index] - expected) <= 1e-9,
+          `${id}: actual centered cover crop argument ${index}`
+        )
       assert.equal(
         view.oracle?.width,
         view.buffer?.width,
@@ -985,6 +2312,7 @@ async function verifyManaged(run, page, consumer, core) {
   const first = await pixels(run, page, canvas, `${consumer.id}-managed-halo`)
   const presets = []
   for (const name of ['sunset', 'halo']) {
+    const beforeSelection = await snapshot(page)
     await page
       .getByRole('combobox', { name: /^(?:Core )?preset$/i })
       .selectOption(name)
@@ -993,6 +2321,9 @@ async function verifyManaged(run, page, consumer, core) {
       lightType: '3d',
       animate: 'off',
       grain: 'off',
+      loop: 'off',
+      range: 'disabled',
+      zoomOut: false,
       enableTransition: false,
       uTime: 2,
     })
@@ -1001,8 +2332,9 @@ async function verifyManaged(run, page, consumer, core) {
       `real ${name} preset controls update the native mesh`,
       () => snapshot(page),
       (s) =>
-        s.scene?.meshes[0]?.shader === core.presets[name].props.shader &&
-        s.scene.meshes[0].type === core.presets[name].props.type
+        s.counters.completedFrames > beforeSelection.counters.completedFrames &&
+        s.scene?.meshes[0]?.materialFamily === 'node' &&
+        s.scene.meshes[0].time === 2
     )
     const raster = await pixels(
       run,
@@ -1015,6 +2347,11 @@ async function verifyManaged(run, page, consumer, core) {
       assert.ok(
         changedFraction > 0.005,
         'Actual preset selection must change visible native pixels'
+      )
+    else
+      assert.ok(
+        changedFraction <= 0.005,
+        'Selecting Halo again must replay the original fixed-phase native pixels'
       )
     presets.push({
       name,
@@ -1128,18 +2465,23 @@ async function verifyManaged(run, page, consumer, core) {
   }
   const beforeUnmount = await snapshot(page)
   await page.evaluate(
-    (selector) => {
+    ({ selector, backend }) => {
       const canvas = document.querySelector(selector).querySelector('canvas')
-      window.__packedManagedGL = canvas.getContext('webgl2')
+      window.__packedManagedGL =
+        backend === 'webgl2' ? canvas.getContext('webgl2') : null
     },
-    consumer.kind === 'plain'
-      ? '[data-testid="gradient-wrapper"]'
-      : '[data-testid="managed-placement"]'
+    {
+      selector:
+        consumer.kind === 'plain'
+          ? '[data-testid="gradient-wrapper"]'
+          : '[data-testid="managed-placement"]',
+      backend: beforeUnmount.canvas.backend,
+    }
   )
   await fixture(page, 'lifecycle.setMounted', false)
   const unmounted = await poll(
     run,
-    'owned managed renderer is actually disposed and context lost',
+    'owned managed native original disposal actually settles',
     () =>
       page.evaluate(() => ({
         state: window.gradientFixture.snapshot(),
@@ -1147,9 +2489,17 @@ async function verifyManaged(run, page, consumer, core) {
       })),
     (s) =>
       !s.state.canvas &&
-      s.lost === true &&
+      (beforeUnmount.canvas.backend !== 'webgl2' || s.lost === true) &&
+      typeof s.state.counters.rendererDisposals === 'number' &&
+      typeof s.state.counters.rendererDisposalSettlements === 'number' &&
       s.state.counters.rendererDisposals >
-        beforeUnmount.counters.rendererDisposals
+        beforeUnmount.counters.rendererDisposals &&
+      s.state.counters.rendererDisposalSettlements >
+        beforeUnmount.counters.rendererDisposalSettlements &&
+      s.state.counters.rendererDisposals ===
+        s.state.counters.rendererDisposalSettlements &&
+      s.state.counters.rendererDisposalErrors ===
+        beforeUnmount.counters.rendererDisposalErrors
   )
   assert.equal(await canvas.count(), 0)
   await fixture(page, 'lifecycle.setMounted', true)
@@ -1207,7 +2557,7 @@ async function verifyMirrors(run, page, consumer, diagnostics, evidence) {
       ) && s.sources.A.state.status === 'ready'
   )
   evidence.initial = initial
-  checkCopies(initial)
+  checkCopies(initial, consumer.kind)
   const initialPixels = []
   for (const id of mainViews)
     initialPixels.push(
@@ -1237,14 +2587,14 @@ async function verifyMirrors(run, page, consumer, diagnostics, evidence) {
       )
   )
   evidence.changed = changed
-  checkCopies(changed)
+  checkCopies(changed, consumer.kind)
   assert.equal(
     changed.sources.A.state.generation,
     initial.sources.A.state.generation
   )
   assert.equal(
-    changed.sources.A.contextIdentity,
-    initial.sources.A.contextIdentity
+    mirrorRenderer(changed, consumer.kind).identity,
+    mirrorRenderer(initial, consumer.kind).identity
   )
   assert.equal(
     changed.sources.B.state.generation,
@@ -1308,15 +2658,15 @@ async function verifyMirrors(run, page, consumer, diagnostics, evidence) {
   evidence.resize.completed = completedResize
   const resized = await settledMirrors(run, page)
   evidence.resize.settled = resized
-  checkCopies(resized)
+  checkCopies(resized, consumer.kind)
   assert.equal(
     resized.sources.A.state.generation,
     beforeResize.sources.A.state.generation,
     'Paused View resize must not rotate the Source generation'
   )
   assert.equal(
-    resized.sources.A.contextIdentity,
-    initial.sources.A.contextIdentity
+    mirrorRenderer(resized, consumer.kind).identity,
+    mirrorRenderer(initial, consumer.kind).identity
   )
   await mirrorCall(page, 'configureView', 'wide', { source: 'B' })
   await mirrorCall(page, 'requestFrame', 'B')
@@ -1328,7 +2678,7 @@ async function verifyMirrors(run, page, consumer, diagnostics, evidence) {
       s.views.wide.lastCopy?.source === 'B' &&
       s.views.wide.copies > resized.views.wide.copies
   )
-  checkCopies(rebound, ['wide'], 'B')
+  checkCopies(rebound, consumer.kind, ['wide'], 'B')
   await mirrorCall(page, 'configureView', 'wide', { source: 'A' })
   await mirrorCall(page, 'requestFrame', 'A')
   const duplicateBefore = (await mirrorSnapshot(page)).duplicate.errors.length
@@ -1439,7 +2789,7 @@ async function verifyMirrors(run, page, consumer, diagnostics, evidence) {
       s.sources.A.state.status === 'ready' &&
       mainViews.every((id) => s.views[id].pixels?.nonzeroAlpha > 100)
   )
-  checkCopies(recovered)
+  checkCopies(recovered, consumer.kind)
   diagnostics.phase = 'mirrors'
   await mirrorCall(page, 'configureSource', 'main', {
     gradient: { lightType: '3d' },
@@ -1456,14 +2806,20 @@ async function verifyMirrors(run, page, consumer, diagnostics, evidence) {
     'real offscreen demand releases the owned Source renderer',
     () =>
       page.evaluate(() => ({
-        state: window.gradientFixture.mirrors.snapshot(),
+        state: {
+          ...window.gradientFixture.mirrors.snapshot(),
+          observedRendererStates:
+            window.__packedMirrorObservation?.snapshot() ?? null,
+        },
         lost: window.__packedSourceGL?.isContextLost() ?? null,
       })),
     (s) =>
       s.state.sources.A.demand.visibleViews === 0 &&
       s.state.sources.A.demand.pendingFrames === 0 &&
       s.state.sources.A.state.status === 'loading' &&
-      s.lost === true
+      mirrorRendererState(s.state, consumer.kind)?.status === 'disposed' &&
+      (mirrorRenderer(beforeHidden, consumer.kind).backend !== 'webgl2' ||
+        s.lost === true)
   )
   await mirrorCall(page, 'requestFrame', 'A')
   const oneShot = await poll(
@@ -1474,9 +2830,11 @@ async function verifyMirrors(run, page, consumer, diagnostics, evidence) {
       s.sources.A.frames > hidden.state.sources.A.frames &&
       s.sources.A.state.status === 'loading' &&
       s.sources.A.demand.pendingFrames === 0 &&
-      s.instrumentation.pendingRequests === 0
+      s.instrumentation.pendingRequests === 0 &&
+      mirrorRendererState(s, consumer.kind)?.status === 'disposed'
   )
-  assert.equal(oneShot.sources.A.lastFrame.preserveDrawingBuffer, false)
+  if (oneShot.sources.A.lastFrame.backend === 'webgl2')
+    assert.equal(oneShot.sources.A.lastFrame.preserveDrawingBuffer, false)
   for (const id of mainViews)
     assert.equal(
       oneShot.views[id].copies,
@@ -1499,10 +2857,10 @@ async function verifyMirrors(run, page, consumer, diagnostics, evidence) {
           s.views[id].pixels?.nonzeroAlpha > 100
       )
   )
-  checkCopies(reentered)
+  checkCopies(reentered, consumer.kind)
   assert.notEqual(
-    reentered.sources.A.contextIdentity,
-    beforeHidden.sources.A.contextIdentity
+    mirrorRenderer(reentered, consumer.kind).identity,
+    mirrorRenderer(beforeHidden, consumer.kind).identity
   )
   await mirrorCall(page, 'configureSource', 'main', { source: 'C' })
   for (const id of mainViews)
@@ -1521,7 +2879,7 @@ async function verifyMirrors(run, page, consumer, diagnostics, evidence) {
           s.views[id].pixels?.nonzeroAlpha > 100
       )
   )
-  checkCopies(sourceRebound, mainViews, 'C')
+  checkCopies(sourceRebound, consumer.kind, mainViews, 'C')
   await mirrorCall(page, 'configureSource', 'main', { mounted: false })
   const detached = await poll(
     run,
@@ -1547,6 +2905,11 @@ async function verifyMirrors(run, page, consumer, diagnostics, evidence) {
           s.sources[id].demand.visibleViews === 0 &&
           s.sources[id].demand.pendingFrames === 0
       ) &&
+      ['main', 'independent'].every(
+        (tree) =>
+          mirrorRendererState(s, consumer.kind, tree)?.status === 'disposed'
+      ) &&
+      Object.values(s.nativeRenderers).every((renderer) => renderer === null) &&
       s.instrumentation.viewWrappers === 0 &&
       s.instrumentation.pendingRequests === 0
   )
@@ -1713,7 +3076,7 @@ async function verifyKitHydratedIsolation(
   let creating
   let creatingPage
   let second
-  let primary
+  let primary = noFailure
   const close = run.resources.register(
     `context:${consumer.id}:request-isolation`,
     async () => {
@@ -1999,9 +3362,10 @@ async function verifyBrowser(run, browser, consumer, core, result) {
   run.signal.throwIfAborted()
   let context
   let page
-  let primary
+  let primary = noFailure
   let creatingContext
   let creatingPage
+  let stopMirrorObservation
   const close = run.resources.register(`context:${consumer.id}`, async () => {
     await within(
       async () => {
@@ -2153,6 +3517,9 @@ async function verifyBrowser(run, browser, consumer, core, result) {
       waitUntil: 'networkidle',
     })
     assert.equal(response?.status(), 200)
+    result.backendCapabilities = await captureBackendCapabilities(page, {
+      timeoutMs: Math.min(run.timeout, 10_000),
+    })
     await page.waitForFunction(
       () =>
         window.gradientFixture?.version === 1 &&
@@ -2182,6 +3549,13 @@ async function verifyBrowser(run, browser, consumer, core, result) {
     result.managed = await verifyManaged(run, page, consumer, core)
     diagnostics.phase = 'mirrors'
     result.mirrors = { status: 'running' }
+    result.mirrorRendererObservation = {}
+    stopMirrorObservation = await observeMirrorRendererStates(
+      run,
+      page,
+      consumer,
+      result.mirrorRendererObservation
+    )
     const mirrors = await verifyMirrors(
       run,
       page,
@@ -2190,8 +3564,10 @@ async function verifyBrowser(run, browser, consumer, core, result) {
       result.mirrors
     )
     Object.assign(result.mirrors, mirrors, { status: 'passed' })
-    result.backend = await page.evaluate(() => {
+    if (stopMirrorObservation) await stopMirrorObservation()
+    result.backend = await page.evaluate(async () => {
       const probe = window.__packedNativeProbe
+      await Promise.all([...probe.gpu.pending])
       return {
         overflow: probe.overflow,
         contexts: probe.records.map(({ gl, canvas, draws, linked, time }) => {
@@ -2218,15 +3594,47 @@ async function verifyBrowser(run, browser, consumer, core, result) {
               : null,
           }
         }),
+        gpu: probe.gpu.records.map((record) => ({
+          scopes: [...record.scopes],
+          createdModules: record.createdModules,
+          compiledModules: record.compiledModules,
+          compilationErrors: record.compilationErrors,
+          validationErrors: record.validationErrors,
+          submissions: record.submissions,
+          presentedSubmissions: record.presentedSubmissions,
+          submittedBuffers: record.submittedBuffers,
+        })),
       }
     })
     assert.equal(result.backend.overflow, false)
-    assert.ok(
-      result.backend.contexts.some(
-        (context) => context.draws > 0 && context.linked === true
-      ),
-      'At least one actual linked GPU program must draw'
-    )
+    result.backend.actualBackend = result.managed.initial.canvas.backend
+    assert.ok(['webgpu', 'webgl2'].includes(result.backend.actualBackend))
+    if (result.backend.actualBackend === 'webgl2')
+      assert.ok(
+        result.backend.contexts.some(
+          (context) => context.draws > 0 && context.linked === true
+        ),
+        'At least one actual linked GL program must draw'
+      )
+    else {
+      assert.ok(
+        result.backend.gpu.some(
+          (device) =>
+            device.compiledModules > 0 &&
+            device.presentedSubmissions > 0 &&
+            device.submittedBuffers > 0
+        ),
+        'Actual compiled native shaders must submit an acquired current canvas texture'
+      )
+      assert.deepEqual(
+        result.backend.gpu.flatMap((device) => [
+          ...device.compilationErrors,
+          ...device.validationErrors,
+        ]),
+        [],
+        'Native compilation and validation must actually succeed'
+      )
+    }
     assert.ok(
       result.backend.contexts.every(
         (context) =>
@@ -2370,6 +3778,33 @@ async function verifyBrowser(run, browser, consumer, core, result) {
       [],
       'Packed production consumer must not depend on checkout dev servers or remote runtime/HDR assets'
     )
+    if (consumer.kind === 'plain') {
+      assert.equal(
+        consumer.retirement?.framework,
+        'svelte',
+        'Standalone native cells require the prepared original-retirement protocol'
+      )
+      diagnostics.phase = 'native-retirement'
+      result.nativeRetirement = await within(
+        () =>
+          qualifyNativeRetirement(page, {
+            framework: 'svelte',
+            actualBackend: result.managed.initial.canvas.backend,
+            baseURL: consumer.baseURL,
+            preference:
+              new URL(page.url()).searchParams.get('backend') ?? 'auto',
+            timeoutMs: run.timeout,
+          }),
+        run.timeout * 6,
+        `${consumer.id}: actual original-retirement qualification`,
+        run.signal
+      )
+      assert.equal(
+        result.nativeRetirement.status,
+        'passed',
+        JSON.stringify(result.nativeRetirement.failures)
+      )
+    }
     result.hydration = {
       actualProductionDocument: true,
       usefulKitSSRPreserved: consumer.kind === 'kit',
@@ -2468,7 +3903,7 @@ async function verifyBrowser(run, browser, consumer, core, result) {
     throw error
   } finally {
     await releaseOwned(
-      [close],
+      [...(stopMirrorObservation ? [stopMirrorObservation] : []), close],
       primary,
       'Production browser context cleanup failed'
     )
@@ -2477,26 +3912,440 @@ async function verifyBrowser(run, browser, consumer, core, result) {
 
 /**
  * Actual packed desktop-Chromium qualification; never prepares a second time.
- * options: timeoutMs (per operation, default 30s), totalTimeoutMs (default 12min),
- * launchOptions (real Chromium launch options), reportPath (inside artifactRoot),
+ * options: timeoutMs (per operation, default 30s), totalTimeoutMs (default 30min),
+ * launchOptions (real Chromium launch options), reportPath (inside the owned runtime root),
  * signal (optional caller AbortSignal, observed before manifest validation).
- * The four production servers are owned and run serially, with one browser total.
+ * Original snapshots and full-feature production servers are owned and serial.
+ * Original starter policies exercise both auto and forced common WebGL2.
  * F28's broader multi-engine specs remain separate and consume the same manifest.
  * Reports retain real failures and honest unobservable resource counts.
  */
+async function verifyOriginalStarters(
+  run,
+  browser,
+  prepared,
+  report,
+  frameworks
+) {
+  assert.equal(prepared.originalStarters?.length, originalStarterCells.length)
+  report.originalStarters = []
+  for (const spec of originalStarterCells.filter(
+    (cell) => (cell.framework !== 'svelte') === frameworks
+  )) {
+    const cell = prepared.originalStarters.find((cell) => cell.id === spec.id)
+    assert.ok(cell, `Missing unchanged original application ${spec.id}`)
+    const result = {
+      id: cell.id,
+      framework: cell.framework,
+      kind: cell.kind,
+      status: 'running',
+      root: cell.root,
+      baseURL: cell.baseURL,
+      sourceManifestSHA256: cell.sourceManifestSHA256,
+      sourceInventory: cell.sourceInventory,
+      packedArtifacts: cell.packedArtifacts,
+      lock: cell.lock,
+      artifacts: cell.artifacts,
+      isolation: cell.evidence.isolation,
+      backends: [],
+    }
+    report.originalStarters.push(result)
+    await assertFreePort(run, cell.port)
+    const guard = resolve(run.root, `${cell.id}-server-ssr-guard.json`)
+    const server = startProcess(
+      run,
+      cell.id,
+      cell.launch,
+      run.guardEnvironment(guard)
+    )
+    let primary = noFailure
+    try {
+      const html = await poll(
+        run,
+        `${cell.id}: unchanged production HTTP readiness`,
+        async () => {
+          server.assertRunning()
+          try {
+            return await requestDocument(run, cell.baseURL)
+          } catch (error) {
+            run.signal.throwIfAborted()
+            if (
+              error.cause?.code === 'ECONNREFUSED' ||
+              error.name === 'TimeoutError'
+            )
+              return null
+            throw error
+          }
+        },
+        (html) => typeof html === 'string'
+      )
+      result.http = {
+        path: await run.save(`${cell.id}-http.html`, html),
+        sha256: digest(html),
+        bytes: Buffer.byteLength(html),
+      }
+      if (cell.framework === 'svelte') {
+        result.ssr = { status: 'running' }
+        await verifySSR(run, cell, guard, browser, {
+          starter: true,
+          evidence: result.ssr,
+        })
+        result.ssr.status = 'passed'
+      } else {
+        // Already executed DOM-free by the command owner; loader validates the
+        // exact App graph, proof, installed bytes and complete emitted inventory.
+        result.ssr = {
+          kind: 'original-compiled-dom-free-node',
+          ...cell.artifacts.ssr.proof,
+        }
+      }
+      for (const backend of cell.runtimeContract.options.backends) {
+        const evidence = {
+          preference: backend,
+          status: 'running',
+          runtimeAssets: cell.runtimeAssets.map((asset) => ({
+            ...asset,
+            fulfilled: 0,
+          })),
+        }
+        result.backends.push(evidence)
+        const { page, close } = await acquireStarterPage(
+          run,
+          browser,
+          `${cell.id}:${backend}`
+        )
+        let contextFailure = noFailure
+        // Registration precedes route acquisition. The page's context is the
+        // sole owner of requests; close aborts all pending requests on failure.
+        const routes = []
+        const pendingRoutes = new Set()
+        const unroute = run.resources.register(
+          `routes:${cell.id}:${backend}`,
+          async () => {
+            for (const [url, handler] of routes)
+              await page.unroute(url, handler)
+            await within(
+              () => Promise.all([...pendingRoutes]),
+              run.timeout,
+              `${cell.id}: settle owned HDR requests`
+            )
+            routes.length = 0
+          }
+        )
+        try {
+          for (const asset of evidence.runtimeAssets) {
+            const bytes = await readFile(asset.path)
+            assert.equal(
+              digest(bytes),
+              asset.sha256,
+              'Real original HDR payload changed'
+            )
+            const handler = (route) => {
+              const pending = route
+                .fulfill({
+                  status: 200,
+                  contentType: 'application/octet-stream',
+                  headers: {
+                    'access-control-allow-origin': new URL(cell.baseURL).origin,
+                  },
+                  body: bytes,
+                })
+                .then(() => {
+                  asset.fulfilled++
+                })
+                .catch(async (error) => {
+                  evidence.assetErrors ??= []
+                  evidence.assetErrors.push(errorText(error))
+                  run.fail(error)
+                  await route.abort().catch((error) => {
+                    evidence.assetErrors.push(errorText(error))
+                    run.fail(error)
+                  })
+                })
+                .finally(() => pendingRoutes.delete(pending))
+              pendingRoutes.add(pending)
+              return pending
+            }
+            routes.push([asset.url, handler])
+            await page.route(asset.url, handler)
+          }
+          await verifyStarterPage(run, browser, page, cell, cell, evidence)
+          assert.deepEqual(
+            evidence.assetErrors ?? [],
+            [],
+            'Original HDR delivery failed'
+          )
+          server.assertRunning()
+        } catch (error) {
+          contextFailure = error
+          throw error
+        } finally {
+          await releaseOwned(
+            [
+              async () => {
+                // Even an assertion/control failure must retire the real public
+                // owner before its page/context and native resources disappear.
+                if (evidence.retired) return
+                await within(
+                  () =>
+                    page.evaluate(async () => {
+                      const hook = window.packedGradientStarter
+                      if (!hook) return
+                      await hook.unmount()
+                    }),
+                  run.timeout,
+                  `${cell.id}: final public starter retirement`
+                )
+              },
+              unroute,
+              close,
+            ],
+            contextFailure,
+            `${cell.id}: unchanged original page cleanup failed`
+          )
+        }
+      }
+      result.serverFetch = await readGuard(guard)
+      server.assertRunning()
+      result.status = 'passed'
+    } catch (error) {
+      primary = error
+      result.status = 'failed'
+      result.error = errorText(error)
+      throw error
+    } finally {
+      try {
+        await releaseOwned(
+          [server.stop],
+          primary,
+          `${cell.id}: original production server cleanup failed`
+        )
+      } finally {
+        result.server = server.evidence()
+        result.finishedAt = new Date().toISOString()
+      }
+    }
+  }
+}
+
+async function verifyFrameworkCells(run, browser, prepared, report) {
+  assert.equal(
+    prepared.frameworkConsumers?.length,
+    frameworkConsumerCells.length,
+    'Missing packed framework matrix; prepare M8.3 once with the canonical command'
+  )
+  for (const spec of frameworkConsumerCells) {
+    const cell = prepared.frameworkConsumers.find((item) => item.id === spec.id)
+    assert.ok(cell, `Missing selected packed consumer ${spec.id}`)
+    for (const [key, value] of Object.entries(spec))
+      assert.equal(cell[key], value)
+    const result = {
+      id: cell.id,
+      status: 'running',
+      isolation: cell.evidence.isolation,
+    }
+    report.consumers.push(result)
+    assert.equal(
+      cell.runtimeContract?.fixture,
+      spec.entry === 'webgpu'
+        ? 'window.packedGradientFixture'
+        : spec.kind === 'vue'
+          ? 'window.__legacySource'
+          : 'window.__legacy',
+      `${cell.id}: missing selected runtime contract; regenerate the actual packed consumer`
+    )
+    assert.equal(cell.evidence.isolation.kind, 'bubblewrap-checkout-hidden')
+    assert.ok(
+      spec.entry === 'root' || (cell.starter?.launch && cell.starter?.port),
+      `${cell.id}: missing actual M6.6 starter preview; preparation must build the real application`
+    )
+    assert.ok(
+      spec.entry === 'root' ||
+        cell.evidence.starter?.graph?.graph?.some((part) =>
+          part.publicEntries.some(
+            (entry) => entry.specifier === `@shadergradient/${cell.kind}/webgpu`
+          )
+        ),
+      `${cell.id}: real starter must consume the public modern entry`
+    )
+    const targets = [{ ...cell, role: 'consumer' }]
+    if (spec.entry === 'webgpu')
+      targets.push({ ...cell.starter, id: cell.id, role: 'starter' })
+    for (const target of targets) {
+      await assertFreePort(run, target.port)
+      assert.equal(target.launch.cwd, cell.root)
+      assert.equal(
+        target.launch.command.split('/').at(-1),
+        'bwrap',
+        `${cell.id}: ${target.role} must retain checkout-hidden launch`
+      )
+      const server = startProcess(
+        run,
+        `${cell.id}-${target.role}`,
+        target.launch
+      )
+      let primary = noFailure
+      try {
+        const document = await poll(
+          run,
+          `${cell.id} ${target.role} HTTP`,
+          async () => {
+            try {
+              return await requestDocument(run, target.baseURL)
+            } catch (error) {
+              server.assertRunning()
+              run.signal.throwIfAborted()
+              return null
+            }
+          },
+          (html) => typeof html === 'string'
+        )
+        if (target.role === 'starter') {
+          result.starter = {
+            status: 'running',
+            baseURL: target.baseURL,
+            backends: [],
+            http: {
+              url: target.baseURL,
+              status: 200,
+              path: await run.save(
+                `${cell.id}-original-starter-http.html`,
+                document
+              ),
+              sha256: digest(document),
+              bytes: Buffer.byteLength(document),
+            },
+          }
+        }
+        if (target.role === 'consumer' && spec.entry === 'webgpu') {
+          result.requests = []
+          for (const label of ['request-A', 'request-B', 'request-C']) {
+            const url = new URL(target.baseURL)
+            url.searchParams.set('request', label)
+            const html = await requestDocument(run, url)
+            assert.ok(html.includes(`data-packed-request="${label}"`))
+            assert.ok(
+              !/<canvas[\s>]/i.test(html),
+              'SSR must remain canvas-free'
+            )
+            assert.match(html, /data-canvas-fallback="deferred"/)
+            assert.match(html, /data-source-fallback="absent"/)
+            for (const other of ['request-A', 'request-B', 'request-C'])
+              if (other !== label)
+                assert.ok(!html.includes(other), 'SSR request state leaked')
+            result.requests.push({ label, sha256: digest(html) })
+          }
+        }
+        for (const backend of spec.entry === 'root'
+          ? ['webgl2']
+          : ['auto', 'webgl2']) {
+          run.signal.throwIfAborted()
+          const { page, close } = await acquireStarterPage(
+            run,
+            browser,
+            `${cell.id}:${target.role}:${backend}`
+          )
+          let contextFailure = noFailure
+          try {
+            if (target.role === 'consumer') {
+              const capabilities = await captureBackendCapabilities(page, {
+                timeoutMs: Math.min(run.timeout, 30000),
+              })
+              const qualification = await qualifyPackedFrameworkPage(
+                page,
+                cell,
+                {
+                  backend,
+                  timeout: run.timeout,
+                  signal: run.signal,
+                }
+              )
+              result.backends ??= []
+              result.backends.push({
+                preference: backend,
+                capabilities,
+                qualification,
+              })
+            } else {
+              const evidence = { preference: backend, status: 'running' }
+              result.starter.backends.push(evidence)
+              await verifyStarterPage(
+                run,
+                browser,
+                page,
+                cell,
+                target,
+                evidence
+              )
+            }
+            server.assertRunning()
+          } catch (error) {
+            contextFailure = error
+            throw error
+          } finally {
+            await releaseOwned(
+              [close],
+              contextFailure,
+              `${cell.id}: ${target.role} context cleanup failed`
+            )
+          }
+        }
+        if (target.role === 'starter') result.starter.status = 'passed'
+      } catch (error) {
+        primary = error
+        if (target.role === 'starter' && result.starter) {
+          result.starter.status = 'failed'
+          result.starter.error = errorText(error)
+        }
+        result.status = 'failed'
+        result.error = errorText(error)
+        if (error.evidence !== undefined)
+          result.failureEvidence = error.evidence
+        throw error
+      } finally {
+        try {
+          await releaseOwned(
+            [server.stop],
+            primary,
+            `${cell.id}: ${target.role} cleanup failed`
+          )
+        } finally {
+          result.servers ??= []
+          result.servers.push({
+            role: target.role,
+            ...server.evidence(),
+          })
+        }
+      }
+    }
+    result.status = 'passed'
+  }
+}
+
+// Both entrypoints optionally await onCleanup(ledger) once after real finalizers
+// and evidence writes. Cleanup status is independent of qualification success;
+// retainedArtifacts carries owned evidence paths without altering thrown reasons.
 export async function verifyPreparedNativeConsumers(prepared, options = {}) {
-  options.signal?.throwIfAborted()
+  return verifyPreparedConsumers(prepared, options, false)
+}
+
+export async function verifyPreparedFrameworkConsumers(prepared, options = {}) {
+  return verifyPreparedConsumers(prepared, options, true)
+}
+
+async function verifyPreparedConsumers(prepared, options, frameworks) {
   const resources = new OwnedResources()
   const abort = new AbortController()
   let failed = false
   let failure
+  let report
   const fail = (error) => {
     if (failed) return
     failed = true
     failure = error
   }
-  // Re-drain on final cleanup: an earlier abort may have started cleanup before
-  // an already-pending acquisition registered or resolved its owned resource.
+  // Re-drain the same journal, not a second cleanup implementation: abort may
+  // have started release before a pending acquisition registered its result.
   const cleanup = () => resources.close()
   const cancel = (reason) => {
     fail(reason)
@@ -2519,6 +4368,63 @@ export async function verifyPreparedNativeConsumers(prepared, options = {}) {
     cleanup,
     interrupt,
     fail,
+    retainedArtifacts: [],
+    report: null,
+    reportPath: null,
+    reportWritten: false,
+    publishReport: null,
+    async invalidateReport(reason, ledger) {
+      if (!lifecycle.reportWritten) return
+      lifecycle.reportWritten = false
+      const originalPath = lifecycle.reportPath
+      const diagnosticPath = `${originalPath}.UNFINALIZED-${randomUUID()}.json`
+      const artifacts = lifecycle.retainedArtifacts.filter(
+        (artifact) =>
+          artifact.kind === 'runtime-report' && artifact.path === originalPath
+      )
+      for (const artifact of artifacts) {
+        artifact.kind = 'runtime-report-unfinalized'
+        artifact.status = 'invalidating'
+      }
+      const finalization = {
+        status: 'invalidating',
+        originalPath,
+        error: errorText(reason),
+      }
+      lifecycle.report.reportFinalization = finalization
+      if (ledger) ledger.reportFinalization = finalization
+      try {
+        // This exact published file belongs to this operation. Preserve its
+        // previous bytes as a diagnostic, never as a stale passed final receipt.
+        await rename(originalPath, diagnosticPath)
+        lifecycle.reportPath = diagnosticPath
+        finalization.status = 'unfinalized'
+        finalization.path = diagnosticPath
+        for (const artifact of artifacts) {
+          artifact.path = diagnosticPath
+          artifact.status = 'unfinalized'
+        }
+      } catch (error) {
+        fail(error)
+        finalization.status = 'unverified'
+        finalization.invalidationError = errorText(error)
+        for (const artifact of artifacts) {
+          artifact.kind = 'runtime-report-invalidation-failed'
+          artifact.status = 'unverified'
+        }
+        resources.register(
+          `runtime-report-invalidation:${originalPath}`,
+          async () => {
+            throw error
+          }
+        )
+        if (ledger) {
+          ledger.status = 'unverified'
+          ledger.cleanupErrors.push(errorText(error))
+          ledger.resources = resources.snapshot()
+        }
+      }
+    },
     get failed() {
       return failed
     },
@@ -2526,37 +4432,101 @@ export async function verifyPreparedNativeConsumers(prepared, options = {}) {
       return failure
     },
   }
+  // A callback rejection happens after the first evidence write. Persist that
+  // additional cleanup failure only into this operation's already-owned report.
+  const persistCleanupFailure = async (ledger) => {
+    if (!lifecycle.report) return
+    lifecycle.report.status = 'failed'
+    lifecycle.report.error = errorText(failure)
+    lifecycle.report.cleanupErrors = [
+      ...new Set([
+        ...(lifecycle.report.cleanupErrors ?? []),
+        ...ledger.cleanupErrors,
+      ]),
+    ]
+    if (!lifecycle.reportWritten) return
+    try {
+      await lifecycle.publishReport()
+    } catch (error) {
+      fail(error)
+      ledger.status = 'failed'
+      ledger.cleanupErrors.push(errorText(error))
+      lifecycle.report.reportWriteError = errorText(error)
+      await lifecycle.invalidateReport(error, ledger)
+    }
+  }
   try {
     process.once('SIGINT', onINT)
     process.once('SIGTERM', onTERM)
     options.signal?.addEventListener('abort', onAbort, { once: true })
     if (options.signal?.aborted) onAbort()
     abort.signal.throwIfAborted()
-    const report = await verifyPreparedNativeConsumersOwned(
+    report = await verifyPreparedNativeConsumersOwned(
       prepared,
       options,
-      lifecycle
+      lifecycle,
+      frameworks
     )
-    if (failed) throw failure
-    return report
   } catch (error) {
     fail(error)
-    throw failure
   } finally {
+    const errors = await cleanup()
     options.signal?.removeEventListener('abort', onAbort)
     process.removeListener('SIGINT', onINT)
     process.removeListener('SIGTERM', onTERM)
+    for (const error of errors) fail(error)
+    const released = resources.snapshot()
+    const cleanupErrors = errors.map(errorText)
+    if (Object.hasOwn(lifecycle.report ?? {}, 'reportWriteError'))
+      cleanupErrors.push(lifecycle.report.reportWriteError)
+    const ledger = {
+      schemaVersion: 1,
+      status:
+        cleanupErrors.length ||
+        released.some((entry) => entry.status === 'failed')
+          ? 'failed'
+          : released.every((entry) => entry.status === 'released')
+            ? 'released'
+            : 'unverified',
+      resources: released,
+      cleanupErrors,
+      retainedArtifacts: lifecycle.retainedArtifacts,
+    }
+    if (ledger.status !== 'released') {
+      fail(new Error(`Packed runtime cleanup is ${ledger.status}`))
+      await persistCleanupFailure(ledger)
+    }
+    if (failed && lifecycle.report?.status !== 'failed')
+      await persistCleanupFailure(ledger)
+    try {
+      await options.onCleanup?.(ledger)
+    } catch (error) {
+      fail(error)
+      ledger.status = 'failed'
+      ledger.cleanupErrors.push(errorText(error))
+      await persistCleanupFailure(ledger)
+    }
+    // A caller can cancel while its completion callback is writing evidence.
+    // No owned resource is reacquired, and the first rejection remains intact.
+    if (options.signal?.aborted) {
+      fail(options.signal.reason)
+      if (lifecycle.report?.status !== 'failed')
+        await persistCleanupFailure(ledger)
+    }
   }
+  if (failed) throw failure
+  return report
 }
 
 async function verifyPreparedNativeConsumersOwned(
   prepared,
   options,
-  lifecycle
+  lifecycle,
+  frameworks
 ) {
   const { resources, abort, cleanup, interrupt } = lifecycle
   abort.signal.throwIfAborted()
-  assert.equal(prepared?.schemaVersion, 1)
+  assert.equal(prepared?.schemaVersion, 2)
   assert.ok(
     isAbsolute(prepared.manifestPath ?? ''),
     'Pass the actual disk-backed prepared manifest, not an invented consumer object'
@@ -2570,13 +4540,28 @@ async function verifyPreparedNativeConsumersOwned(
     verified.candidate.fingerprint,
     'Prepared candidate identity changed'
   )
-  for (const key of ['artifactRoot', 'packages', 'consumers'])
+  for (const key of [
+    'artifactRoot',
+    'packages',
+    'consumers',
+    'frameworkConsumers',
+    'originalStarters',
+  ])
     assert.deepEqual(
       prepared[key],
       verified[key],
       `Prepared ${key} must match the validated actual manifest`
     )
   prepared = verified
+  const verificationInputs = await fingerprintPackedConsumerVerification(
+    prepared,
+    { signal: abort.signal }
+  )
+  assert.equal(
+    prepared.packages.three?.name,
+    '@shadergradient/three',
+    'Modern native qualification requires the freshly packed public Three kernel'
+  )
   assert.equal(prepared.consumers.length, cells.length)
   for (const [id, kind, version, port] of cells) {
     const consumer = prepared.consumers.find((item) => item.id === id)
@@ -2606,22 +4591,35 @@ async function verifyPreparedNativeConsumersOwned(
     inside(prepared.artifactRoot, reportPath),
     'Runtime evidence must remain inside the owned artifact namespace'
   )
+  assert.equal(
+    dirname(reportPath),
+    root,
+    'Runtime report and relative original PNG references must share their owned root'
+  )
   const timeout = options.timeoutMs ?? 30_000
-  const totalTimeout = options.totalTimeoutMs ?? 12 * 60_000
+  // Four native current/lower cells and their originals fit the 30-minute phase.
+  // The separate 11-cell framework matrix plus two originals needs its own
+  // bounded reservation; sharing the native cap interrupted a progressing matrix.
+  // Per-boundary limits, membership and the root five-hour guard stay unchanged.
+  const totalTimeoutLimit = (frameworks ? 90 : 30) * 60_000
+  const totalTimeout = options.totalTimeoutMs ?? totalTimeoutLimit
   assert.ok(Number.isFinite(timeout) && timeout >= 1000 && timeout <= 120_000)
   assert.ok(
     Number.isFinite(totalTimeout) &&
       totalTimeout >= timeout &&
-      totalTimeout <= 30 * 60_000
+      totalTimeout <= totalTimeoutLimit
   )
   const report = {
     schemaVersion: 1,
-    kind: 'actual-packed-native-production-runtime',
+    kind: frameworks
+      ? 'actual-packed-framework-production-runtime'
+      : 'actual-packed-native-production-runtime',
     id,
     status: 'running',
     startedAt: new Date().toISOString(),
     manifestPath: prepared.manifestPath,
     candidateFingerprint: prepared.candidate.fingerprint,
+    verificationInputs,
     packages: Object.fromEntries(
       Object.entries(prepared.packages).map(([key, pkg]) => [
         key,
@@ -2641,9 +4639,35 @@ async function verifyPreparedNativeConsumersOwned(
     workerLimit: 1,
     consumers: [],
     resources: {
-      owner: 'verifyPreparedNativeConsumers',
+      owner: frameworks
+        ? 'verifyPreparedFrameworkConsumers'
+        : 'verifyPreparedNativeConsumers',
       root,
       budgetBytes: 128 * 1024 * 1024,
+      deadline: {
+        perBoundaryTimeoutMs: timeout,
+        totalTimeoutMs: totalTimeout,
+        maximumTotalTimeoutMs: totalTimeoutLimit,
+      },
+      originalStarterArchive: {
+        schemaVersion: 1,
+        directory: 'starter-controls-originals',
+        budgetBytes: (12 * 64 * 1024 ** 2 * 3) / 4,
+        maxReports: 12,
+        maxCapturesPerReport: 64,
+        maxReferences: 12 * 64,
+        maxLogicalJSONBytesPerReport: 64 * 1024 ** 2,
+        reports: 0,
+        retainedReports: 0,
+        references: 0,
+        retainedReferences: 0,
+        uniqueFiles: 0,
+        bytes: 0,
+        logicalJSONBytes: 0,
+        logicalPNGBytes: 0,
+        logicalBase64Bytes: 0,
+        files: [],
+      },
       cleanup: [],
       unavailable: {
         universalSDKPrivateAllocationCounts:
@@ -2651,7 +4675,107 @@ async function verifyPreparedNativeConsumersOwned(
       },
     },
   }
+  lifecycle.report = report
+  lifecycle.reportPath = reportPath
   let savedBytes = 0
+  let retainedStarterBytes = 0
+  let pendingStructuredBytes = 0
+  let pendingOriginalBytes = 0
+  const originalArchive = report.resources.originalStarterArchive
+  const retainedOriginals = new Map()
+  const structuredFiles = new Map()
+  const writeFailures = []
+  report.resources.evidenceWriteFailures = writeFailures
+  async function removeFailedOwnedWrite(path, pool, primary) {
+    lifecycle.fail(primary)
+    let cleanupError = noFailure
+    try {
+      await rm(path)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') cleanupError = error
+    }
+    let persistedBytes = null
+    let regular = null
+    try {
+      const stats = await lstat(path)
+      persistedBytes = stats.size
+      regular = stats.isFile()
+      if (cleanupError === noFailure)
+        cleanupError = new Error(
+          `Failed owned evidence write still exists: ${path}`
+        )
+      // Incomplete bytes are ordinary failure diagnostics, never verified PNG
+      // archive entries. The failure receipt below declares their exact source.
+      savedBytes += persistedBytes
+      report.resources.incompleteEvidenceBytes =
+        (report.resources.incompleteEvidenceBytes ?? 0) + persistedBytes
+    } catch (error) {
+      if (error?.code === 'ENOENT') persistedBytes = 0
+      else {
+        report.resources.evidenceAccountingUnverified = true
+        if (cleanupError === noFailure) cleanupError = error
+      }
+    }
+    const receipt = {
+      path,
+      pool,
+      error: errorText(primary),
+      cleanup: cleanupError === noFailure ? 'removed' : 'failed',
+      persistedBytes,
+      regular,
+    }
+    if (cleanupError !== noFailure) {
+      receipt.cleanupError = errorText(cleanupError)
+      // Keep a failed cleanup in the owned ledger even when the primary write
+      // rejection remains the operation's first failure.
+      resources.register(`failed-evidence-removal:${path}`, async () => {
+        throw cleanupError
+      })
+    }
+    writeFailures.push(receipt)
+  }
+  async function writeExclusiveEvidence(path, bytes, pool) {
+    let handle
+    let primary = noFailure
+    try {
+      // The acquired exclusive handle, not a rejected writeFile call, proves
+      // ownership. EEXIST never authorizes removing someone else's pathname.
+      handle = await open(path, 'wx')
+      await handle.writeFile(bytes)
+    } catch (error) {
+      primary = error
+    } finally {
+      if (handle) {
+        try {
+          await handle.close()
+        } catch (error) {
+          if (primary === noFailure) primary = error
+          else
+            writeFailures.push({
+              path,
+              pool,
+              error: errorText(error),
+              cleanup: 'filehandle-close-failed',
+            })
+          resources.register(`failed-evidence-handle-close:${path}`, () =>
+            handle.close()
+          )
+        }
+      }
+    }
+    if (primary !== noFailure) {
+      lifecycle.fail(primary)
+      if (handle) await removeFailedOwnedWrite(path, pool, primary)
+      else
+        writeFailures.push({
+          path,
+          pool,
+          error: errorText(primary),
+          cleanup: 'not-owned',
+        })
+      throw primary
+    }
+  }
   const run = {
     id,
     root,
@@ -2659,18 +4783,216 @@ async function verifyPreparedNativeConsumersOwned(
     timeout,
     signal: abort.signal,
     fail: lifecycle.fail,
-    async save(name, bytes) {
+    async retainStarterControls(controls, owner) {
+      assert.ok(!Object.hasOwn(controls, 'evidenceRetention'))
+      const originalJSON = JSON.stringify(controls)
+      const originalJSONBytes = Buffer.byteLength(originalJSON)
+      const originalJSONSha256 = digest(originalJSON)
+      const originalControls = controls
+      controls = {
+        ...controls,
+        originals: controls.originals.map((original) => ({ ...original })),
+      }
+      assert.ok(
+        originalJSONBytes <= originalArchive.maxLogicalJSONBytesPerReport,
+        'Original starter control report exceeds its unchanged 64 MiB logical bound'
+      )
+      assert.ok(originalArchive.reports < originalArchive.maxReports)
+      assert.ok(
+        controls.originals.length <= originalArchive.maxCapturesPerReport
+      )
+      assert.ok(
+        originalArchive.references + controls.originals.length <=
+          originalArchive.maxReferences
+      )
+      originalArchive.reports++
+      originalArchive.references += controls.originals.length
+      originalArchive.logicalJSONBytes += originalJSONBytes
+      const payloads = new Map()
+      const encodedByReference = new WeakMap()
+      let logicalPNGBytes = 0
+      let logicalBase64Bytes = 0
+      for (const original of controls.originals) {
+        assert.equal(original.mime, 'image/png')
+        assert.equal(typeof original.base64, 'string')
+        const encoded = original.base64
+        const bytes = Buffer.from(encoded, 'base64')
+        assert.equal(
+          bytes.toString('base64'),
+          encoded,
+          'Original PNG base64 must round-trip byte-for-byte without another encoder'
+        )
+        const sha256 = digest(bytes)
+        const reference = {
+          path: `${originalArchive.directory}/${sha256}.png`,
+          sha256,
+          bytes: bytes.length,
+        }
+        logicalPNGBytes += bytes.length
+        logicalBase64Bytes += Buffer.byteLength(encoded)
+        encodedByReference.set(reference, encoded)
+        if (!payloads.has(sha256)) payloads.set(sha256, { reference, bytes })
+        // Keep every original scalar/crop/frame/identity field and its key order.
+        // Only the large payload changes representation after qualification.
+        original.base64 = reference
+      }
+      assert.ok(
+        logicalPNGBytes <=
+          (originalArchive.maxLogicalJSONBytesPerReport * 3) / 4
+      )
+      originalArchive.logicalPNGBytes += logicalPNGBytes
+      originalArchive.logicalBase64Bytes += logicalBase64Bytes
+      const metadataName = `starter-controls-${String(
+        originalArchive.reports
+      ).padStart(2, '0')}-${originalJSONSha256}.json`
+      const reconstruction =
+        'Paths are relative to the owned runtime artifact root. Clone compact controls, delete evidenceRetention, replace each originals[i].base64 reference in place with Buffer.from(original PNG bytes).toString("base64"), then JSON.stringify with no spacing. Key order and canonical padded base64 reproduce the exact original JSON SHA-256 and UTF-8 byte count; PNGs are never decoded as pixels, resampled, masked or re-encoded.'
+      const metadata = `${JSON.stringify({
+        schemaVersion: 1,
+        kind: 'lossless-original-starter-controls-index',
+        owner,
+        originalJSON: {
+          sha256: originalJSONSha256,
+          bytes: originalJSONBytes,
+        },
+        captureCount: controls.originals.length,
+        logicalPNGBytes,
+        logicalBase64Bytes,
+        originals: controls.originals.map((original) => ({
+          case: original.case,
+          label: original.label,
+          base64: original.base64,
+        })),
+        reconstruction,
+      })}\n`
+      const retention = {
+        schemaVersion: 1,
+        status: 'retaining',
+        representation: 'content-addressed-original-png',
+        originalJSON: { sha256: originalJSONSha256, bytes: originalJSONBytes },
+        captureCount: controls.originals.length,
+        logicalPNGBytes,
+        logicalBase64Bytes,
+        metadata: {
+          path: metadataName,
+          sha256: digest(metadata),
+          bytes: Buffer.byteLength(metadata),
+        },
+        reconstruction,
+      }
+      controls.evidenceRetention = retention
+      const reconstructedJSON = JSON.stringify(controls, (key, value) => {
+        if (value === retention) return undefined
+        if (
+          value !== null &&
+          typeof value === 'object' &&
+          encodedByReference.has(value)
+        )
+          return encodedByReference.get(value)
+        return value
+      })
+      assert.equal(Buffer.byteLength(reconstructedJSON), originalJSONBytes)
+      assert.equal(digest(reconstructedJSON), originalJSONSha256)
+      const compactBytes = Buffer.byteLength(JSON.stringify(controls))
+      retainedStarterBytes += compactBytes
+      try {
+        assert.ok(
+          savedBytes + pendingStructuredBytes + retainedStarterBytes <=
+            report.resources.budgetBytes,
+          'Compact original starter proof exceeds the structured evidence budget'
+        )
+        for (const [sha256, { reference, bytes }] of payloads) {
+          const existing = retainedOriginals.get(sha256)
+          if (existing) assert.deepEqual(reference, existing)
+          else {
+            await run.save(reference.path, bytes, { originalPNG: true })
+            retainedOriginals.set(sha256, reference)
+            originalArchive.files.push(reference)
+          }
+          // Join actual stored original bytes, never image labels or re-renders.
+          const stored = await readFile(resolve(root, reference.path))
+          assert.equal(stored.length, reference.bytes)
+          assert.equal(digest(stored), reference.sha256)
+        }
+        const metadataPath = await run.save(metadataName, metadata)
+        const storedMetadata = await readFile(metadataPath)
+        assert.equal(storedMetadata.length, retention.metadata.bytes)
+        assert.equal(digest(storedMetadata), retention.metadata.sha256)
+        retention.status = 'retained'
+        // Commit only after every PNG and metadata write/readback has verified.
+        // Until then the caller retains every original payload and failed check.
+        for (const [index, original] of originalControls.originals.entries())
+          original.base64 = controls.originals[index].base64
+        originalControls.evidenceRetention = retention
+        retainedStarterBytes +=
+          Buffer.byteLength(JSON.stringify(controls)) - compactBytes
+        originalArchive.retainedReports++
+        originalArchive.retainedReferences += controls.originals.length
+      } catch (error) {
+        retainedStarterBytes += originalJSONBytes - compactBytes
+        originalArchive.failedReports ??= []
+        originalArchive.failedReports.push({
+          owner,
+          error: errorText(error),
+          originalJSON: {
+            sha256: originalJSONSha256,
+            bytes: originalJSONBytes,
+          },
+          captureCount: originalControls.originals.length,
+          inlineOriginalPayloads: originalControls.originals.every(
+            (original) => typeof original.base64 === 'string'
+          ),
+        })
+        throw error
+      }
+    },
+    async save(name, bytes, { originalPNG = false } = {}) {
       const path = resolve(root, name)
       assert.ok(
         inside(root, path),
         'Evidence path escaped owned runtime directory'
       )
-      savedBytes += Buffer.byteLength(bytes)
-      assert.ok(
-        savedBytes <= report.resources.budgetBytes,
-        'Owned runtime evidence budget exceeded'
-      )
-      await writeFile(path, bytes)
+      const size = Buffer.byteLength(bytes)
+      if (originalPNG) {
+        assert.equal(dirname(path), resolve(root, originalArchive.directory))
+        assert.equal(name, `${originalArchive.directory}/${digest(bytes)}.png`)
+        assert.ok(originalArchive.uniqueFiles < originalArchive.maxReferences)
+        assert.ok(
+          originalArchive.bytes + pendingOriginalBytes + size <=
+            originalArchive.budgetBytes,
+          'Lossless original PNG archive exceeds its matrix-derived storage bound'
+        )
+        pendingOriginalBytes += size
+        try {
+          await mkdir(dirname(path), { recursive: true })
+          await writeExclusiveEvidence(path, bytes, 'originalPNG')
+          originalArchive.bytes += size
+          originalArchive.uniqueFiles++
+        } finally {
+          pendingOriginalBytes -= size
+        }
+      } else {
+        assert.ok(
+          savedBytes + pendingStructuredBytes + retainedStarterBytes + size <=
+            report.resources.budgetBytes,
+          'Owned structured runtime evidence budget exceeded'
+        )
+        pendingStructuredBytes += size
+        try {
+          const staging = `${path}.pending-${randomUUID()}`
+          await writeExclusiveEvidence(staging, bytes, 'structured')
+          try {
+            await rename(staging, path)
+          } catch (error) {
+            await removeFailedOwnedWrite(staging, 'structured', error)
+            throw error
+          }
+          savedBytes += size - (structuredFiles.get(path) ?? 0)
+          structuredFiles.set(path, size)
+        } finally {
+          pendingStructuredBytes -= size
+        }
+      }
       return path
     },
     guardEnvironment(path) {
@@ -2687,6 +5009,7 @@ async function verifyPreparedNativeConsumersOwned(
   try {
     run.signal.throwIfAborted()
     await mkdir(root, { recursive: true })
+    lifecycle.retainedArtifacts.push({ kind: 'artifact-root', path: root })
     run.signal.throwIfAborted()
     await mkdir(dirname(reportPath), { recursive: true })
     run.signal.throwIfAborted()
@@ -2817,7 +5140,8 @@ async function verifyPreparedNativeConsumersOwned(
       launchOptions: options.launchOptions ?? {},
       scope: 'desktop packed smoke, not F28 multi-engine acceptance',
     }
-    for (const [consumerId] of cells) {
+    if (frameworks) await verifyFrameworkCells(run, browser, prepared, report)
+    for (const [consumerId] of frameworks ? [] : cells) {
       run.signal.throwIfAborted()
       const consumer = prepared.consumers.find((item) => item.id === consumerId)
       const result = {
@@ -2842,7 +5166,7 @@ async function verifyPreparedNativeConsumersOwned(
         consumer.launch,
         run.guardEnvironment(guard)
       )
-      let primary
+      let primary = noFailure
       try {
         await poll(
           run,
@@ -2911,7 +5235,9 @@ async function verifyPreparedNativeConsumersOwned(
           result.finishedAt = new Date().toISOString()
         }
       }
+      await verifyNativeStarter(run, browser, consumer, result)
     }
+    await verifyOriginalStarters(run, browser, prepared, report, frameworks)
     assert.equal(
       browser.contexts().length,
       0,
@@ -2919,6 +5245,22 @@ async function verifyPreparedNativeConsumersOwned(
     )
     await closeConnection()
     await closeBrowser()
+    assert.deepEqual(
+      await fingerprintPackedConsumerVerification(prepared, {
+        signal: run.signal,
+      }),
+      verificationInputs,
+      'Packed verification inputs changed during browser execution'
+    )
+    assert.equal(originalArchive.retainedReports, originalArchive.reports)
+    assert.equal(originalArchive.retainedReferences, originalArchive.references)
+    assert.equal(originalArchive.uniqueFiles, originalArchive.files.length)
+    assert.equal(
+      originalArchive.bytes,
+      originalArchive.files.reduce((bytes, file) => bytes + file.bytes, 0)
+    )
+    assert.equal(pendingStructuredBytes, 0)
+    assert.equal(pendingOriginalBytes, 0)
     run.signal.throwIfAborted()
     report.status = 'passed'
   } catch (error) {
@@ -2930,6 +5272,7 @@ async function verifyPreparedNativeConsumersOwned(
     const errors = await cleanup()
     report.resources.cleanup = resources.snapshot()
     report.resources.evidenceBytesWritten = savedBytes
+    report.resources.embeddedStarterEvidenceBytes = retainedStarterBytes
     report.finishedAt = new Date().toISOString()
     report.reportPath = reportPath
     if (errors.length) {
@@ -2943,39 +5286,69 @@ async function verifyPreparedNativeConsumersOwned(
       report.status = 'failed'
       report.error = errorText(lifecycle.failure)
     }
+    const serializeReport = () => {
+      for (;;) {
+        const serialized = `${JSON.stringify(report, null, 2)}\n`
+        const bytes = Buffer.byteLength(serialized)
+        const structuredBytes = savedBytes + bytes
+        const totalBytes = structuredBytes + originalArchive.bytes
+        if (
+          report.resources.reportBytes === bytes &&
+          report.resources.structuredEvidenceBytesWritten === structuredBytes &&
+          report.resources.totalEvidenceBytesWritten === totalBytes
+        ) {
+          assert.ok(
+            structuredBytes <= report.resources.budgetBytes,
+            'Final structured report and sidecars exceed the runtime evidence budget'
+          )
+          return serialized
+        }
+        // Include this receipt's own UTF-8 bytes, not only its embedded subset.
+        report.resources.reportBytes = bytes
+        report.resources.structuredEvidenceBytesWritten = structuredBytes
+        report.resources.totalEvidenceBytesWritten = totalBytes
+      }
+    }
+    lifecycle.publishReport = async ({ initial = false } = {}) => {
+      const serialized = serializeReport()
+      if (initial) {
+        await writeExclusiveEvidence(reportPath, serialized, 'structured')
+        return
+      }
+      // A failed rewrite must leave the previous published bytes available for
+      // explicit invalidation, rather than truncating them in place.
+      const staging = `${reportPath}.pending-${randomUUID()}`
+      await writeExclusiveEvidence(staging, serialized, 'structured')
+      try {
+        await rename(staging, reportPath)
+      } catch (error) {
+        await removeFailedOwnedWrite(staging, 'structured', error)
+        throw error
+      }
+    }
     try {
-      await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, {
-        flag: 'wx',
+      await lifecycle.publishReport({ initial: true })
+      lifecycle.reportWritten = true
+      lifecycle.retainedArtifacts.push({
+        kind: 'runtime-report',
+        path: reportPath,
       })
       // Cancellation can arrive during the final filesystem write. Never
       // publish passed evidence for that call, or replace its original reason.
       if (lifecycle.failed && report.status === 'passed') {
         report.status = 'failed'
         report.error = errorText(lifecycle.failure)
-        await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`)
+        await lifecycle.publishReport()
       }
     } catch (error) {
       lifecycle.fail(error)
       report.status = 'failed'
       report.error = errorText(lifecycle.failure)
       report.reportWriteError = errorText(error)
+      await lifecycle.invalidateReport(error)
     }
   }
-  if (lifecycle.failed) {
-    const failure = lifecycle.failure
-    if (
-      (typeof failure === 'object' && failure !== null) ||
-      typeof failure === 'function'
-    ) {
-      try {
-        failure.report = report
-        failure.reportPath = reportPath
-      } catch {
-        // Primitive/frozen caller reasons remain the original rejection.
-      }
-    }
-    throw failure
-  }
+  if (lifecycle.failed) throw lifecycle.failure
   return report
 }
 
@@ -3001,12 +5374,12 @@ async function main(args) {
         argument === '--reuse-manifest'
           ? 'reuseManifest'
           : argument === '--artifact-root'
-          ? 'artifactRoot'
-          : 'manifestPath'
+            ? 'artifactRoot'
+            : 'manifestPath'
       ] = value
     } else if (argument === '--help') {
       console.log(
-        'node tests/browser/prepare-svelte.mjs [--prepare-only|--verify] [--reuse-manifest ABSOLUTE_PATH] [--artifact-root ABSOLUTE_PATH] [--manifest ABSOLUTE_PATH]\nDefault: prepare only. --verify reuses that one actual manifest for serial production HTTP/compiled SSR/Chromium/HDR/Source/View/lifecycle qualification. Existing evidence is retained inside the owned artifact root; no import starts services.'
+        'node tests/browser/prepare-svelte.mjs [--prepare-only|--verify] [--reuse-manifest ABSOLUTE_PATH] [--artifact-root ABSOLUTE_PATH] [--manifest ABSOLUTE_PATH]\nDefault: prepare only. --verify reuses one actual manifest for serial native and modern framework HTTP/SSR/Chromium/Source/View/lifecycle qualification, including original native/React/Vue starter UI controls under auto and forced common WebGL2. Original native compiled SSR snapshots and Kit hydration/navigation/request isolation are exercised without another prepare or build. Legacy packed roots remain resolution-only, not legacy render acceptance. Existing evidence is retained inside the owned artifact root; no import starts services.'
       )
       return
     } else
@@ -3025,12 +5398,38 @@ async function main(args) {
   process.once('SIGINT', onINT)
   process.once('SIGTERM', onTERM)
   options.signal = abort.signal
+  let runtimeReportPath
+  const onRuntimeCleanup = (ledger) => {
+    const retained = ledger.retainedArtifacts.find(
+      (entry) => entry.kind === 'runtime-report'
+    )
+    if (retained) runtimeReportPath = retained.path
+  }
   try {
     const prepared = await prepareSvelteBrowserConsumers(options)
     abort.signal.throwIfAborted()
-    const report = verify
-      ? await verifyPreparedNativeConsumers(prepared, { signal: abort.signal })
-      : null
+    let report = null
+    if (verify) {
+      const inputs = await fingerprintPackedConsumerVerification(prepared, {
+        signal: abort.signal,
+      })
+      const native = await verifyPreparedNativeConsumers(prepared, {
+        signal: abort.signal,
+        onCleanup: onRuntimeCleanup,
+      })
+      const frameworks = await verifyPreparedFrameworkConsumers(prepared, {
+        signal: abort.signal,
+        onCleanup: onRuntimeCleanup,
+      })
+      assert.deepEqual(
+        await fingerprintPackedConsumerVerification(prepared, {
+          signal: abort.signal,
+        }),
+        inputs,
+        'Packed verification inputs changed during standalone browser execution'
+      )
+      report = { status: 'passed', inputs, native, frameworks }
+    }
     abort.signal.throwIfAborted()
     console.log(
       JSON.stringify(
@@ -3040,7 +5439,12 @@ async function main(args) {
           manifestPath: prepared.manifestPath,
           candidateFingerprint: prepared.candidate.fingerprint,
           ...(report
-            ? { reportPath: report.reportPath, status: report.status }
+            ? {
+                reportPath: report.native.reportPath,
+                frameworkReportPath: report.frameworks.reportPath,
+                status: report.status,
+                verification: report,
+              }
             : {}),
           consumers: prepared.consumers.map(({ id, baseURL, launch }) => ({
             id,
@@ -3052,6 +5456,12 @@ async function main(args) {
         2
       )
     )
+  } catch (error) {
+    if (runtimeReportPath)
+      console.error(
+        `Actual packed runtime failure evidence: ${runtimeReportPath}`
+      )
+    throw error
   } finally {
     process.removeListener('SIGINT', onINT)
     process.removeListener('SIGTERM', onTERM)

@@ -33,13 +33,26 @@ import { fileURLToPath } from 'node:url'
 import {
   loadPreparedNativeConsumers,
   prepareNativeConsumers,
+  fingerprintPackedConsumerVerification,
+  preparedBunLaunch,
+  installedArtifactEvidence,
 } from '../svelte/package-consumers.mjs'
-import { verifyPreparedNativeConsumers } from './prepare-svelte.mjs'
+import {
+  verifyPreparedNativeConsumers,
+  verifyPreparedFrameworkConsumers,
+} from './prepare-svelte.mjs'
 import { chromiumLaunchOptions } from './chromium.mjs'
+import { captureBackendCapabilities } from './backend-capabilities.mjs'
+import { auditPreparedPackageBoundaries } from '../parity/boundaries.mjs'
+import { prepareFrameworkOwnershipFixtures } from '../parity/ownership-consumers.mjs'
+import { pinPackedManifest } from '../parity/package-consumers.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
-const pnpm = process.env.npm_execpath
-assert.ok(pnpm, 'Run through pnpm prepare:e2e or pnpm test:e2e')
+const bun = process.env.npm_execpath
+assert.ok(
+  bun && /(?:^|[/\\])bun(?:\.exe)?$/.test(bun),
+  'Run through bun run prepare:e2e or bun run test:e2e'
+)
 assert.equal(
   process.platform,
   'linux',
@@ -66,8 +79,8 @@ for (let index = 0; index < argv.length; index++) {
       flag === '--reuse-manifest'
         ? 'reuseManifest'
         : flag === '--artifact-root'
-        ? 'artifactRoot'
-        : 'manifestPath'
+          ? 'artifactRoot'
+          : 'manifestPath'
     ] = resolve(value)
   } else
     throw new Error(`Unknown option ${flag}; Playwright arguments follow --`)
@@ -76,7 +89,7 @@ if (options.test) waveArguments()
 const id = `${Date.now()}-${randomUUID()}`
 const artifactRoot = options.reuseManifest
   ? undefined
-  : options.artifactRoot ?? join('/var/tmp', `shadergradient-e2e-${id}`)
+  : (options.artifactRoot ?? join('/var/tmp', `shadergradient-e2e-${id}`))
 const manifestPath =
   options.reuseManifest ??
   options.manifestPath ??
@@ -118,8 +131,37 @@ const json = async (path) => JSON.parse(await readFile(path, 'utf8'))
 const putJSON = (path, data) =>
   writeFile(path, JSON.stringify(data, null, 2) + '\n')
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
-const text = (error) => error?.stack ?? String(error)
+function text(error) {
+  try {
+    if (typeof error?.stack === 'string') return error.stack
+  } catch {}
+  try {
+    return String(error)
+  } catch {
+    return '[unprintable thrown value]'
+  }
+}
+
+async function executionIdentity() {
+  const directory = join(root, 'tests/browser')
+  const names = (await readdir(directory))
+    .filter((name) => /\.(?:mjs|ts)$/.test(name))
+    .sort()
+  const files = []
+  for (const path of [
+    'playwright.config.ts',
+    ...names.map((name) => `tests/browser/${name}`),
+    ...(await readdir(join(root, 'tests/parity')))
+      .filter((name) => /\.(?:mjs|ts)$/.test(name))
+      .sort()
+      .map((name) => `tests/parity/${name}`),
+  ]) {
+    files.push({ path, sha256: digest(await readFile(join(root, path))) })
+  }
+  return { fingerprint: digest(JSON.stringify(files)), files }
+}
 let prepared
+let frameworkOwnershipRuntime
 let ownsArtifacts = false
 let ownsLease = false
 const leasePath = join(root, 'e2e-results/.active-owner.json')
@@ -132,12 +174,19 @@ const ownerRecord = {
   createdAt: report.startedAt,
 }
 let failure
+let hasFailure = false
+function rememberFailure(error) {
+  if (hasFailure) return
+  hasFailure = true
+  failure = error
+}
 let signalFailure
 let outputMonitor
 let budgetTask = Promise.resolve()
 let budgetRunning = false
 
 function fail(error) {
+  rememberFailure(error)
   if (!abort.signal.aborted) abort.abort(error)
   for (const resource of resources) resource.interrupt()
 }
@@ -407,7 +456,10 @@ function start(
   try {
     child = spawn(launch.command, args, {
       cwd: launch.cwd,
-      env: { ...process.env, ...launch.env },
+      env:
+        launch.inheritEnv === false
+          ? launch.env
+          : { ...process.env, ...launch.env },
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -479,9 +531,9 @@ function start(
     },
   }
 }
-const pnpmLaunch = (args, env = {}) => ({
-  command: process.execPath,
-  args: [pnpm, ...args],
+const bunLaunch = (args, env = {}) => ({
+  command: bun,
+  args,
   cwd: root,
   env,
 })
@@ -495,7 +547,7 @@ async function command(name, launch, timeout = 20 * 60_000) {
     await child.stop()
   }
 }
-const run = (name, args, env) => command(name, pnpmLaunch(args, env))
+const run = (name, args, env) => command(name, bunLaunch(args, env))
 
 async function assertFreePort(port) {
   const server = createServer()
@@ -685,34 +737,23 @@ async function reconcileSupport() {
   })
 }
 
-async function prepareLegacy(core, namespace) {
-  // Core has already been freshly prepared by the sole root preparation owner.
-  // Build through the public React/Core exports before building their consumer.
-  await run('react-build', ['--filter', '@shadergradient/react', 'build'])
-  await run('react-studio-build', ['--filter', 'example-react-dev', 'build'])
-  await run('vue-build', ['--filter', '@shadergradient/vue', 'build'])
-  const vueManifest = await json(
-    join(root, 'packages/shadergradient-vue/package.json')
-  )
-  const destination = join(evidence, 'legacy-packages')
-  await mkdir(destination)
-  await run('vue-pack', [
-    '--dir',
-    'packages/shadergradient-vue',
-    'pack',
-    '--pack-destination',
-    destination,
+async function prepareLegacy(prepared) {
+  const { core, three, vue } = prepared.packages
+  const namespace = prepared.artifactRoot
+  // Reuse this preparation's exact public providers; never rebuild/repack SDKs.
+  await run('react-studio-build', [
+    'run',
+    '--filter',
+    'example-react-dev',
+    'build',
   ])
-  const vueTarball = join(
-    destination,
-    `shadergradient-vue-${vueManifest.version}.tgz`
-  )
   report.legacyPackages = {
     core: { tarball: core.tarball, sha256: core.sha256 },
-    vue: { tarball: vueTarball, sha256: digest(await readFile(vueTarball)) },
+    controller: prepared.evidence.controller,
+    three: { tarball: three.tarball, sha256: three.sha256 },
+    vue: { tarball: vue.tarball, sha256: vue.sha256 },
     consumers: [],
   }
-  const vueHash = report.legacyPackages.vue.sha256
   for (const name of ['example-vite-vue', 'example-nuxtjs']) {
     const source = join(root, 'apps/examples', name)
     const directory = join(namespace, 'legacy-consumers', name)
@@ -730,6 +771,9 @@ async function prepareLegacy(core, namespace) {
               'dist',
               '.git',
               '.vite',
+              'bun.lock',
+              'pnpm-lock.yaml',
+              'pnpm-workspace.yaml',
             ].includes(part)
           ) ||
           path.endsWith('.tgz')
@@ -742,73 +786,200 @@ async function prepareLegacy(core, namespace) {
         return true
       },
     })
-    // Content-addressed file dependencies cannot silently reuse a stale same-
-    // version local tarball or resolve Core from the registry. Other versions
-    // remain selected by the copied starter lockfile.
-    const coreName = `shadergradient-core-${core.sha256}.tgz`
-    const vueName = `shadergradient-vue-${vueHash}.tgz`
-    await copyFile(core.tarball, join(directory, coreName))
-    await copyFile(vueTarball, join(directory, vueName))
-    const manifest = await json(join(directory, 'package.json'))
-    manifest.dependencies['@shadergradient/vue'] = `file:${vueName}`
-    manifest.pnpm = {
-      ...manifest.pnpm,
-      overrides: {
-        ...manifest.pnpm?.overrides,
-        '@shadergradient/core': `file:${coreName}`,
-      },
+    // Reuse the exact public providers from this preparation, never registry
+    // packages with the same version or workspace/source aliases.
+    const overrides = {}
+    for (const artifact of [core, three, vue]) {
+      const filename = `${artifact.name.replace(
+        '@shadergradient/',
+        'shadergradient-'
+      )}-${artifact.sha256}.tgz`
+      await copyFile(artifact.tarball, join(directory, filename))
+      overrides[artifact.name] = `file:./${filename}`
     }
+    const manifest = await json(join(directory, 'package.json'))
+    for (const [name, value] of Object.entries(overrides)) {
+      if (Object.hasOwn(manifest.dependencies, name))
+        manifest.dependencies[name] = value
+      if (manifest.overrides && Object.hasOwn(manifest.overrides, name))
+        manifest.overrides[name] = value
+    }
+    pinPackedManifest(manifest, overrides)
     await putJSON(join(directory, 'package.json'), manifest)
-    // Keep the copied workspace setting explicit too; its precedence must not
-    // depend on pnpm's root-manifest compatibility behavior.
-    const workspacePath = join(directory, 'pnpm-workspace.yaml')
-    const workspace = await readFile(workspacePath, 'utf8')
-    await writeFile(
-      workspacePath,
-      workspace.replaceAll(
-        'file:./shadergradient-core.tgz',
-        `file:./${coreName}`
+    await command(
+      `${name}-install`,
+      await preparedBunLaunch(
+        prepared,
+        directory,
+        ['install', '--linker', 'isolated'],
+        { signal: abort.signal }
       )
     )
-    await run(`${name}-install`, [
-      '--dir',
-      directory,
-      'install',
-      '--no-frozen-lockfile',
-    ])
+    const lockfile = await readFile(join(directory, 'bun.lock'))
+    assert.ok(lockfile.length, `${name}: Bun did not produce a real lockfile`)
+    const qualification = join(directory, '.qualification')
+    await mkdir(qualification, { recursive: true })
+    const peerGate = join(qualification, 'installed-peers.mjs')
+    await copyFile(join(root, 'tests/svelte/installed-peers.mjs'), peerGate)
+    const peerReport = join(qualification, 'installed-peers.json')
+    await command(
+      `${name}-installed-peers`,
+      await preparedBunLaunch(
+        prepared,
+        directory,
+        [
+          peerGate,
+          directory,
+          peerReport,
+          prepared.evidence.controller.nodeVersion,
+        ],
+        { signal: abort.signal }
+      )
+    )
+    const peerEvidence = await json(peerReport)
+    assert.equal(
+      peerEvidence.passed,
+      true,
+      `${name}: installed peer graph was rejected`
+    )
+    assert.equal(
+      peerEvidence.bunVersion,
+      prepared.evidence.controller.bunVersion
+    )
+    assert.equal(
+      peerEvidence.nodeVersion,
+      prepared.evidence.controller.nodeVersion
+    )
+    assert.equal(peerEvidence.lockfile.sha256, digest(lockfile))
     const vueDirectory = await realpath(
       join(directory, 'node_modules/@shadergradient/vue')
     )
     const installed = {}
-    for (const kind of ['core', 'vue']) {
+    for (const kind of [
+      'core',
+      'vue',
+      ...(manifest.dependencies['@shadergradient/three'] ? ['three'] : []),
+    ]) {
+      const artifact = prepared.packages[kind]
       const packageDirectory =
         kind === 'vue'
           ? vueDirectory
-          : await realpath(join(vueDirectory, '..', 'core'))
-      installed[kind] = { root: packageDirectory, files: {} }
-      for (const file of ['index.js', 'index.d.ts']) {
-        const actual = await readFile(join(packageDirectory, 'dist', file))
-        const expected = await readFile(
-          join(root, `packages/shadergradient-${kind}/dist`, file)
-        )
-        // Large Buffer structural diffs can consume quadratic memory on a real
-        // mismatch. Keep exact byte equality, but bound its failure diagnostic.
-        assert.ok(
-          actual.equals(expected),
-          `${name}: installed ${kind}/${file} differs from the fresh build`
-        )
-        installed[kind].files[file] = digest(actual)
-      }
+          : await realpath(join(vueDirectory, '..', kind))
+      installed[kind] = await installedArtifactEvidence(
+        directory,
+        kind,
+        artifact,
+        packageDirectory
+      )
     }
-    report.legacyPackages.consumers.push({ name, root: directory, installed })
+    report.legacyPackages.consumers.push({
+      name,
+      root: directory,
+      installed,
+      installedPeers: { report: peerReport, evidence: peerEvidence },
+    })
     console.log(
-      `${name}: installed core and Vue JavaScript/declarations match the fresh builds`
+      `${name}: all selected public provider release files match the single preparation`
     )
   }
 }
 
+async function prepareOwnershipRuntime() {
+  if (frameworkOwnershipRuntime) return frameworkOwnershipRuntime
+  const runtimeRoot = join(prepared.artifactRoot, 'ownership-runs', id)
+  const cacheRoot = join(runtimeRoot, 'caches')
+  const manifestPath = join(evidence, 'framework-ownership-manifest.json')
+  // Register before any source/cache acquisition. Existing process resources
+  // own the six servers; caches retire only after those groups have stopped.
+  report.frameworkOwnership = {
+    owner: ownerRecord.owner,
+    runtimeRoot,
+    cacheRoot,
+    manifestPath,
+    budgetBytes: 128 * 1024 * 1024,
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
+    sdkPreparation:
+      'Reuse the single validated prepared candidate; app-only fixtures',
+    cleanup:
+      'Stop tracked server groups, remove only owned caches; fixture evidence follows prepared namespace retention',
+  }
+  await putJSON(
+    join(evidence, 'framework-ownership-resource-registration.json'),
+    report.frameworkOwnership
+  )
+  const manifest = await prepareFrameworkOwnershipFixtures({
+    preparedManifestPath: prepared.manifestPath,
+    outputRoot: join(runtimeRoot, 'fixtures'),
+    repoRoot: root,
+    signal: abort.signal,
+  })
+  const launches = new Map()
+  for (const entry of manifest.entries) {
+    const overlays = []
+    for (const target of entry.launch.requiredWritableCacheTargets ?? []) {
+      assert.equal(
+        target,
+        join(entry.metadata.installedConsumerRoot, 'node_modules/.vite-temp'),
+        'Only the selected consumer Vite config cache may be overlaid'
+      )
+      assert.ok(inside(prepared.artifactRoot, target))
+      assert.equal(await realpath(target), target)
+      const owned = join(cacheRoot, entry.id, 'vite-config')
+      await mkdir(owned, { recursive: true })
+      overlays.push('--bind', owned, target)
+    }
+    launches.set(entry.id, {
+      command: prepared.evidence.controller.bwrap,
+      args: [
+        '--die-with-parent',
+        '--ro-bind',
+        '/',
+        '/',
+        '--dev-bind',
+        '/dev',
+        '/dev',
+        '--proc',
+        '/proc',
+        '--bind',
+        runtimeRoot,
+        runtimeRoot,
+        ...overlays,
+        '--tmpfs',
+        root,
+        '--chdir',
+        entry.launch.cwd,
+        '--',
+        entry.launch.command,
+        ...entry.launch.args,
+      ],
+      cwd: entry.launch.cwd,
+    })
+  }
+  assert.ok(
+    (await directoryBytes(runtimeRoot)) <=
+      report.frameworkOwnership.budgetBytes,
+    'App-only ownership fixtures exceeded their registered disk budget'
+  )
+  await putJSON(manifestPath, manifest)
+  frameworkOwnershipRuntime = { manifest, launches }
+  return frameworkOwnershipRuntime
+}
+
 async function startServers(project) {
   const selected = project.metadata.integrationServer
+  if (project.metadata.frameworkOwnership === true) {
+    assert.equal(selected, 'framework-ownership')
+    const { manifest, launches } = await prepareOwnershipRuntime()
+    for (const entry of manifest.entries)
+      await serve(
+        `ownership-${entry.id}`,
+        Number(new URL(entry.baseURL).port),
+        launches.get(entry.id),
+        entry.entryPath
+      )
+    return
+  }
   const native = project.metadata.nativeSvelte === true
   if (!native) {
     assert.notEqual(
@@ -822,6 +993,7 @@ async function startServers(project) {
         'vue-dev',
         3105,
         [
+          'run',
           '--filter',
           'example-vue-dev',
           'dev',
@@ -836,6 +1008,7 @@ async function startServers(project) {
         'nuxt-dev',
         3106,
         [
+          'run',
           '--filter',
           'example-nuxtjs-dev',
           'dev',
@@ -849,10 +1022,11 @@ async function startServers(project) {
         'vue-standalone',
         3107,
         [
-          '--dir',
+          '--cwd',
           report.legacyPackages.consumers.find(
             (item) => item.name === 'example-vite-vue'
           ).root,
+          'run',
           'dev',
           '--host',
           '127.0.0.1',
@@ -865,10 +1039,11 @@ async function startServers(project) {
         'nuxt-standalone',
         3108,
         [
-          '--dir',
+          '--cwd',
           report.legacyPackages.consumers.find(
             (item) => item.name === 'example-nuxtjs'
           ).root,
+          'run',
           'dev',
           '--host',
           '127.0.0.1',
@@ -880,6 +1055,7 @@ async function startServers(project) {
         'react-studio',
         3109,
         [
+          'run',
           '--filter',
           'example-react-dev',
           'dev',
@@ -891,7 +1067,7 @@ async function startServers(project) {
         ],
       ],
     ].filter(([name]) => name === selected))
-      await serve(name, port, pnpmLaunch(args), '/', {
+      await serve(name, port, bunLaunch(args), '/', {
         nuxtDev: name === 'nuxt-dev' || name === 'nuxt-standalone',
       })
     assert.ok(
@@ -906,8 +1082,9 @@ async function startServers(project) {
     await serve(
       'native-plain',
       3110,
-      pnpmLaunch(
+      bunLaunch(
         [
+          'run',
           '--filter',
           'example-svelte-dev',
           'dev',
@@ -942,10 +1119,15 @@ async function startServers(project) {
     },
     '/ownership'
   )
-  for (const id of ['plain-current', 'kit-current']) {
+  for (const id of [
+    'plain-current',
+    'kit-current',
+    'plain-lower',
+    'kit-lower',
+  ]) {
     if (selected !== `native-packed-${id}`) continue
     const cell = prepared.consumers.find((consumer) => consumer.id === id)
-    assert.ok(cell, `Missing prepared current consumer ${id}`)
+    assert.ok(cell, `Missing prepared packed consumer ${id}`)
     await serve(`native-packed-${id}`, cell.port, cell.launch)
   }
   assert.ok(
@@ -959,56 +1141,70 @@ async function startServers(project) {
 // trusted-touchMove cases have their existing explicit protocol applicability.
 async function probeBackends(project, waveName) {
   const { chromium, firefox, webkit } = await import('@playwright/test')
-  assert.ok(
-    process.env.DISPLAY,
-    'Headed Firefox requires actual DISPLAY; use xvfb-run -a -s "-screen 0 2560x2160x24 -nolisten tcp"'
-  )
-  const geometry = await command(
-    'headed-display-geometry',
-    { command: 'xrandr', args: ['--current'], cwd: root },
-    10_000
-  )
-  const dimensions = geometry.match(/current\s+(\d+)\s+x\s+(\d+)/)
-  assert.ok(
-    dimensions,
-    'Cannot establish actual headed display geometry from xrandr'
-  )
-  report.display = {
-    display: process.env.DISPLAY,
-    width: Number(dimensions[1]),
-    height: Number(dimensions[2]),
+  const hardware = project.metadata.nativeHardware === true
+  if (hardware)
+    assert.ok(
+      process.env.E2E_NATIVE_HARDWARE_WS_ENDPOINT,
+      'Hardware wave requires its explicit current owned endpoint'
+    )
+  if (!hardware) {
+    assert.ok(
+      process.env.DISPLAY,
+      'Headed Firefox requires actual DISPLAY; use xvfb-run -a -s "-screen 0 2560x2160x24 -nolisten tcp"'
+    )
+    const geometry = await command(
+      'headed-display-geometry',
+      { command: 'xrandr', args: ['--current'], cwd: root },
+      10_000
+    )
+    const dimensions = geometry.match(/current\s+(\d+)\s+x\s+(\d+)/)
+    assert.ok(
+      dimensions,
+      'Cannot establish actual headed display geometry from xrandr'
+    )
+    report.display = {
+      display: process.env.DISPLAY,
+      width: Number(dimensions[1]),
+      height: Number(dimensions[2]),
+    }
+    assert.ok(
+      report.display.width >= 2560 && report.display.height >= 2160,
+      'Full Firefox touch qualification requires an adequate display: xvfb-run -a -s "-screen 0 2560x2160x24 -nolisten tcp"'
+    )
   }
-  assert.ok(
-    report.display.width >= 2560 && report.display.height >= 2160,
-    'Full Firefox touch qualification requires an adequate display: xvfb-run -a -s "-screen 0 2560x2160x24 -nolisten tcp"'
-  )
   report.capabilities ??= []
-  for (const [engine, headed] of [
-    ['chromium', false],
-    ['firefox', true],
-    ['webkit', false],
-    ['firefox', false],
-  ]) {
+  for (const [engine, headed] of hardware
+    ? [['chromium', true]]
+    : [
+        ['chromium', false],
+        ['firefox', true],
+        ['webkit', false],
+        ['firefox', false],
+      ]) {
     abort.signal.throwIfAborted()
-    const launching = { chromium, firefox, webkit }[engine].launch({
-      headless: !headed,
-      timeout: 30_000,
-      ...(engine === 'chromium' ? chromiumLaunchOptions : {}),
-      ...(engine === 'firefox'
-        ? {
-            env: {
-              ...process.env,
-              DISPLAY: process.env.DISPLAY,
-              LIBGL_ALWAYS_SOFTWARE: '1',
-            },
-            firefoxUserPrefs: {
-              'webgl.force-enabled': true,
-              'webgl.disabled': false,
-              'webgl.enable-webgl2': true,
-            },
-          }
-        : {}),
-    })
+    const launching = hardware
+      ? chromium.connect(process.env.E2E_NATIVE_HARDWARE_WS_ENDPOINT, {
+          timeout: 30_000,
+        })
+      : { chromium, firefox, webkit }[engine].launch({
+          headless: !headed,
+          timeout: 30_000,
+          ...(engine === 'chromium' ? chromiumLaunchOptions : {}),
+          ...(engine === 'firefox'
+            ? {
+                env: {
+                  ...process.env,
+                  DISPLAY: process.env.DISPLAY,
+                  LIBGL_ALWAYS_SOFTWARE: '1',
+                },
+                firefoxUserPrefs: {
+                  'webgl.force-enabled': true,
+                  'webgl.disabled': false,
+                  'webgl.enable-webgl2': true,
+                },
+              }
+            : {}),
+        })
     let closing
     const resource = {
       interrupt() {
@@ -1039,8 +1235,12 @@ async function probeBackends(project, waveName) {
       const ports = {
         'native-plain': 3110,
         'native-kit': 3111,
-        'native-packed-plain-current': 3112,
-        'native-packed-kit-current': 3113,
+        ...Object.fromEntries(
+          prepared.consumers.map((cell) => [
+            `native-packed-${cell.id}`,
+            cell.port,
+          ])
+        ),
       }
       for (const [name, port] of [
         [
@@ -1130,22 +1330,7 @@ async function probeBackends(project, waveName) {
             .first()
             .scrollIntoViewIfNeeded()
           probe.phase = 'webgl-observation'
-          const gl = await page.evaluate(() => {
-            const canvas = document.createElement('canvas')
-            const gl = canvas.getContext('webgl2')
-            if (!gl) return { webgl2: false }
-            const ext = gl.getExtension('WEBGL_debug_renderer_info')
-            const result = {
-              webgl2: true,
-              version: gl.getParameter(gl.VERSION),
-              vendor: ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : null,
-              renderer: ext
-                ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)
-                : null,
-            }
-            gl.getExtension('WEBGL_lose_context')?.loseContext()
-            return result
-          })
+          const gl = await captureBackendCapabilities(page)
           probe.phase = 'frame-ready'
           await page.waitForFunction(
             () => {
@@ -1164,14 +1349,53 @@ async function probeBackends(project, waveName) {
           const state = await page.evaluate(() =>
             window.gradientFixture.snapshot()
           )
+          const hardwareRendering = hardware
+            ? await page.evaluate(() => {
+                const renderer =
+                  window.gradientLifecycle?.refs().native?.renderer
+                return {
+                  initialized: renderer?.initialized === true,
+                  webgpu: renderer?.backend?.isWebGPUBackend === true,
+                  webgl2: renderer?.backend?.isWebGLBackend === true,
+                }
+              })
+            : undefined
           const capability = {
             wave: waveName,
             name,
             engine,
             headless: !headed,
             browserVersion: browser.version(),
-            display: headed ? process.env.DISPLAY : null,
+            display: hardware
+              ? 'remote-owned-Xvfb-see-endpoint-record'
+              : headed
+                ? process.env.DISPLAY
+                : null,
             ...gl,
+            nativeHardware: hardware || undefined,
+            hardwareRendering,
+            hardwareRendererState: hardware ? state.rendererState : undefined,
+            hardwareCanvasBackend: hardware ? state.canvas?.backend : undefined,
+            expectedGPUVendor: hardware
+              ? (process.env.EXPECTED_GPU_VENDOR ?? null)
+              : undefined,
+            launchPolicy: hardware
+              ? 'explicit-owned-playwright-1.63-hardware-vulkan'
+              : engine === 'chromium' && process.env.E2E_CHROMIUM_VULKAN === '1'
+                ? 'explicit-opt-in-angle-vulkan'
+                : engine === 'firefox'
+                  ? 'existing-firefox-software-webgl-compatibility'
+                  : 'standard',
+            candidateFingerprint: prepared.candidate.fingerprint,
+            packages: Object.fromEntries(
+              Object.entries(prepared.packages).map(([key, pkg]) => [
+                key,
+                pkg.sha256,
+              ])
+            ),
+            selectedBackendEvidence: hardware
+              ? 'Fixture-owned initialized Three WebGPU renderer, ready matching canvas backend and positive completedFrames; existing native specs separately require actual submissions/readback and changed/nonblank pixels.'
+              : 'Capability only; actual common renderer selection requires fixture-owned renderer observation.',
             fallback: state.fallback,
             completedFrames: state.counters.completedFrames,
             errors: state.errors,
@@ -1188,6 +1412,62 @@ async function probeBackends(project, waveName) {
             [],
             `${engine}/${name}: page errors during actual capability observation`
           )
+          if (hardware) {
+            const recognizedHardware =
+              /\b(?:amd|ati|nvidia|intel|apple|qualcomm|adreno|mali|powervr)\b|advanced micro devices|(?:0x)?(?:1002|10de|8086)\b/i
+            const adapterIdentity = Object.values(gl.adapter.info ?? {}).join(
+              ' '
+            )
+            assert.equal(
+              gl.adapter.status,
+              'available',
+              'Hardware lane requires an actual WebGPU adapter'
+            )
+            assert.notEqual(
+              gl.adapter.classification,
+              'software',
+              'Software WebGPU cannot qualify hardware'
+            )
+            assert.notEqual(
+              gl.adapter.isFallbackAdapter,
+              true,
+              'A fallback adapter cannot qualify hardware'
+            )
+            assert.match(
+              adapterIdentity,
+              recognizedHardware,
+              'Unknown adapter identity is not verified hardware'
+            )
+            assert.match(
+              gl.renderer ?? '',
+              recognizedHardware,
+              'Unknown common WebGL2 identity is not verified hardware'
+            )
+            assert.doesNotMatch(
+              gl.renderer ?? '',
+              /swiftshader|llvmpipe|lavapipe|software/i
+            )
+            const expectedVendor =
+              process.env.EXPECTED_GPU_VENDOR?.trim().toLowerCase()
+            if (expectedVendor) {
+              assert.ok(
+                adapterIdentity.toLowerCase().includes(expectedVendor),
+                `Actual adapter must match optional EXPECTED_GPU_VENDOR=${expectedVendor}`
+              )
+              assert.ok(
+                (gl.renderer ?? '').toLowerCase().includes(expectedVendor),
+                `Actual common WebGL2 must match optional EXPECTED_GPU_VENDOR=${expectedVendor}`
+              )
+            }
+            assert.deepEqual(hardwareRendering, {
+              initialized: true,
+              webgpu: true,
+              webgl2: false,
+            })
+            assert.equal(state.rendererState?.status, 'ready')
+            assert.equal(state.rendererState?.backend, 'webgpu')
+            assert.equal(state.canvas?.backend, 'webgpu')
+          }
           if (engine !== 'firefox' || headed || gl.webgl2) {
             assert.equal(
               gl.webgl2,
@@ -1307,7 +1587,10 @@ async function probeBackends(project, waveName) {
             try {
               await context.close()
             } catch (cause) {
-              if (!probeFailure) throw cause
+              if (!probeFailure) {
+                // biome-ignore lint/correctness/noUnsafeFinally: Surface cleanup failure only when no primary probe failure is pending; otherwise retain both below.
+                throw cause
+              }
               report.cleanup.push({
                 name: `capability-context-${engine}-${name}`,
                 status: 'failed',
@@ -1329,7 +1612,10 @@ async function probeBackends(project, waveName) {
       try {
         await resource.stop()
       } catch (cause) {
-        if (!backendFailure) throw cause
+        if (!backendFailure) {
+          // biome-ignore lint/correctness/noUnsafeFinally: Surface cleanup failure only when no primary backend failure is pending; otherwise retain both below.
+          throw cause
+        }
         report.cleanup.push({
           name: `capability-browser-${engine}-${
             headed ? 'headed' : 'headless'
@@ -1673,8 +1959,8 @@ async function retainPassedWave(wave, cases, blobs, deadline) {
     )
     const validator = start(
       `${wave.name}-retention`,
-      pnpmLaunch(
-        ['exec', 'playwright', 'merge-reports', '--reporter=json', producer],
+      bunLaunch(
+        ['run', 'playwright', 'merge-reports', '--reporter=json', producer],
         { PLAYWRIGHT_JSON_OUTPUT_FILE: proof }
       )
     )
@@ -1770,15 +2056,20 @@ async function runProjectWaves(runtime) {
     E2E_NATIVE_MANIFEST: prepared.manifestPath,
     E2E_NATIVE_RUNTIME_REPORT: runtime.reportPath,
     E2E_INTEGRATION_REPORT: join(evidence, 'report.json'),
+    E2E_EXECUTION_FINGERPRINT: report.executionCandidate.fingerprint,
+    E2E_FRAMEWORK_OWNERSHIP_MANIFEST: join(
+      evidence,
+      'framework-ownership-manifest.json'
+    ),
   }
   const planPath = join(evidence, 'playwright-plan.json')
   // JSON is written directly by the official reporter, never read from the
   // process's bounded diagnostic tail.
   await command(
     'playwright-plan',
-    pnpmLaunch(
+    bunLaunch(
       [
-        'exec',
+        'run',
         'playwright',
         'test',
         ...waveArguments(true),
@@ -1870,9 +2161,9 @@ async function runProjectWaves(runtime) {
             wave.browserStartedAt = new Date().toISOString()
             const browser = start(
               waveName,
-              pnpmLaunch(
+              bunLaunch(
                 [
-                  'exec',
+                  'run',
                   'playwright',
                   'test',
                   ...forwarded,
@@ -1992,14 +2283,8 @@ async function runProjectWaves(runtime) {
       const mergeSignal = abort.signal.aborted ? undefined : abort.signal
       const merge = start(
         'playwright-merge',
-        pnpmLaunch(
-          [
-            'exec',
-            'playwright',
-            'merge-reports',
-            '--reporter=json,html',
-            blobs,
-          ],
+        bunLaunch(
+          ['run', 'playwright', 'merge-reports', '--reporter=json,html', blobs],
           {
             PLAYWRIGHT_JSON_OUTPUT_FILE: join(
               root,
@@ -2164,7 +2449,19 @@ async function saveNativeEvidence() {
   // Runtime report references retain their exact original paths. Copy compact
   // observed evidence/logs before removing the disposable install/build roots.
   let copied = 0
-  async function copyReports(directory, prefix) {
+  // Original screenshots have a separate matrix-derived pool. They are not
+  // repeated as base64 inside every structured report.
+  const archiveBudget = (12 * 64 * 1024 ** 2 * 3) / 4
+  let archived = 0
+  let archivedFiles = 0
+  const archives = []
+  const incompleteEvidence = []
+  async function fileSHA256(path) {
+    const digest = createHash('sha256')
+    for await (const chunk of createReadStream(path)) digest.update(chunk)
+    return digest.digest('hex')
+  }
+  async function copyReports(directory, prefix, archive, ignoredPaths) {
     for (const item of await readdir(directory, { withFileTypes: true }).catch(
       (cause) => {
         if (cause.code === 'ENOENT') return []
@@ -2173,38 +2470,432 @@ async function saveNativeEvidence() {
     )) {
       const path = join(directory, item.name)
       const target = join(prefix, item.name)
-      if (item.isDirectory()) await copyReports(path, target)
-      else if (item.isFile() && /\.(?:json|log|png|html)$/.test(item.name)) {
-        copied += (await lstat(path)).size
+      if (ignoredPaths?.has(path)) continue
+      if (directory === archive?.root) {
         assert.ok(
-          copied <= 256 * 1024 ** 2,
-          'Native retained report/log/capture budget exceeds 256 MiB'
+          item.isFile(),
+          'Original screenshot archive must contain only flat regular files'
         )
+        assert.match(item.name, /^[a-f0-9]{64}\.png$/)
+      }
+      if (item.isDirectory()) {
+        if (item.name === 'starter-controls-originals')
+          assert.equal(
+            path,
+            archive?.root,
+            'Undeclared original screenshot archive'
+          )
+        await copyReports(path, target, archive, ignoredPaths)
+      } else if (item.isFile() && /\.(?:json|log|png|html)$/.test(item.name)) {
+        const bytes = (await lstat(path)).size
+        const original = archive && dirname(path) === archive.root
+        if (original) {
+          const reference = archive.expected.get(item.name)
+          assert.ok(reference, 'Undeclared original screenshot')
+          assert.equal(
+            bytes,
+            reference.bytes,
+            'Original screenshot declared size differs'
+          )
+          assert.ok(bytes <= (64 * 1024 ** 2 * 3) / 4)
+          archive.bytes += bytes
+          archive.files += 1
+          archived += bytes
+          archivedFiles++
+          assert.ok(
+            archived <= archiveBudget,
+            'Original screenshot archive exceeds its 576 MiB matrix budget'
+          )
+          assert.ok(
+            archivedFiles <= 12 * 64,
+            'Original screenshot archive exceeds its 768-image bound'
+          )
+          assert.equal(
+            await fileSHA256(path),
+            item.name.slice(0, -4),
+            'Original screenshot content address mismatch'
+          )
+        } else {
+          copied += bytes
+          assert.ok(
+            copied <= 256 * 1024 ** 2,
+            'Native retained report/log/capture budget exceeds 256 MiB'
+          )
+        }
         await mkdir(resolve(target, '..'), { recursive: true })
         await copyFile(path, target)
+        if (original)
+          assert.equal(
+            await fileSHA256(target),
+            item.name.slice(0, -4),
+            'Retained original screenshot changed'
+          )
       }
     }
+  }
+  async function verifyRetainedControls(value, archive, retainedRoot) {
+    if (!value || typeof value !== 'object') return
+    if (Object.hasOwn(value, 'evidenceRetention')) {
+      const retention = value.evidenceRetention
+      assert.equal(retention.schemaVersion, 1)
+      assert.equal(retention.status, 'retained')
+      assert.ok(Array.isArray(value.originals))
+      assert.equal(value.originals.length, retention.captureCount)
+      assert.ok(value.originals.length <= 64)
+      assert.match(retention.originalJSON.sha256, /^[a-f0-9]{64}$/)
+      assert.ok(Number.isSafeInteger(retention.originalJSON.bytes))
+      assert.ok(retention.originalJSON.bytes <= 64 * 1024 ** 2)
+      assert.match(
+        retention.metadata.path,
+        /^starter-controls-\d{2}-[a-f0-9]{64}\.json$/
+      )
+      const metadataBytes = await readFile(
+        join(retainedRoot, retention.metadata.path)
+      )
+      assert.equal(metadataBytes.length, retention.metadata.bytes)
+      assert.equal(
+        createHash('sha256').update(metadataBytes).digest('hex'),
+        retention.metadata.sha256
+      )
+      const metadata = JSON.parse(metadataBytes)
+      assert.equal(metadata.schemaVersion, 1)
+      assert.deepEqual(metadata.originalJSON, retention.originalJSON)
+      assert.equal(metadata.captureCount, value.originals.length)
+      assert.deepEqual(
+        metadata.originals,
+        JSON.parse(
+          JSON.stringify(
+            value.originals.map(({ case: id, label, base64 }) => ({
+              case: id,
+              label,
+              base64,
+            }))
+          )
+        )
+      )
+      const restored = structuredClone(value)
+      delete restored.evidenceRetention
+      let logicalPNGBytes = 0
+      let logicalBase64Bytes = 0
+      for (const original of restored.originals) {
+        const reference = original.base64
+        assert.deepEqual(
+          reference,
+          archive.expected.get(basename(reference.path)),
+          'Original controls reference an undeclared PNG'
+        )
+        const bytes = await readFile(join(retainedRoot, reference.path))
+        assert.equal(bytes.length, reference.bytes)
+        assert.equal(
+          createHash('sha256').update(bytes).digest('hex'),
+          reference.sha256
+        )
+        logicalPNGBytes += bytes.length
+        original.base64 = bytes.toString('base64')
+        logicalBase64Bytes += Buffer.byteLength(original.base64)
+      }
+      const reconstructed = JSON.stringify(restored)
+      assert.equal(
+        Buffer.byteLength(reconstructed),
+        retention.originalJSON.bytes
+      )
+      assert.equal(
+        createHash('sha256').update(reconstructed).digest('hex'),
+        retention.originalJSON.sha256,
+        'Retained controls cannot reconstruct their original JSON'
+      )
+      assert.equal(logicalPNGBytes, retention.logicalPNGBytes)
+      assert.equal(logicalPNGBytes, metadata.logicalPNGBytes)
+      assert.equal(logicalBase64Bytes, retention.logicalBase64Bytes)
+      assert.equal(logicalBase64Bytes, metadata.logicalBase64Bytes)
+      archive.retainedReports++
+      archive.retainedReferences += value.originals.length
+      archive.logicalJSONBytes += retention.originalJSON.bytes
+      archive.logicalPNGBytes += logicalPNGBytes
+      return
+    }
+    for (const child of Object.values(value))
+      await verifyRetainedControls(child, archive, retainedRoot)
   }
   await copyReports(
     join(namespace, 'logs'),
     join(evidence, 'native-preparation-logs')
   )
-  if (report.native?.runtimeReport) {
+  for (const [sourceKey, retainedKey, directory] of [
+    ['runtimeReport', 'retainedRuntimeReport', 'native-runtime'],
+    [
+      'frameworkRuntimeReport',
+      'retainedFrameworkRuntimeReport',
+      'framework-runtime',
+    ],
+  ]) {
+    const runtimeReport = report.native?.[sourceKey]
+    if (!runtimeReport) continue
+    const sourceDirectory = dirname(runtimeReport)
+    const observed = await json(runtimeReport)
+    // An undeletable failed write is diagnostic evidence, not a verified PNG.
+    // Preserve only exact declared regular leftovers in the ordinary pool.
+    const ignoredPaths = new Set()
+    const leftovers = new Map()
+    for (const failure of observed.resources?.evidenceWriteFailures ?? []) {
+      if (failure.cleanup !== 'failed' || failure.regular !== true) continue
+      assert.ok(['originalPNG', 'structured'].includes(failure.pool))
+      assert.ok(
+        Number.isSafeInteger(failure.persistedBytes) &&
+          failure.persistedBytes >= 0
+      )
+      assert.equal(failure.path, resolve(failure.path))
+      const child = relative(sourceDirectory, failure.path)
+      assert.ok(
+        child &&
+          !isAbsolute(child) &&
+          child !== '..' &&
+          !child.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`),
+        'Incomplete evidence escaped its owned runtime root'
+      )
+      leftovers.set(failure.path, failure)
+    }
+    for (const [path, failure] of leftovers) {
+      const stats = await lstat(path)
+      assert.ok(
+        stats.isFile(),
+        'Incomplete evidence is no longer a regular file'
+      )
+      assert.equal(stats.size, failure.persistedBytes)
+      copied += stats.size
+      assert.ok(
+        copied <= 256 * 1024 ** 2,
+        'Incomplete evidence exceeds the ordinary retained budget'
+      )
+      const target = join(
+        evidence,
+        directory,
+        'incomplete-evidence',
+        `${incompleteEvidence.length + 1}-${basename(path)}.partial`
+      )
+      await mkdir(dirname(target), { recursive: true })
+      const sha256 = await fileSHA256(path)
+      await copyFile(path, target)
+      assert.equal(await fileSHA256(target), sha256)
+      assert.equal((await lstat(target)).size, stats.size)
+      incompleteEvidence.push({
+        source: path,
+        retained: target,
+        pool: failure.pool,
+        status: 'incomplete-diagnostic-only',
+        bytes: stats.size,
+        sha256,
+      })
+      ignoredPaths.add(path)
+    }
+    const declaration = observed.resources?.originalStarterArchive
+    let archive
+    if (declaration) {
+      assert.equal(declaration.schemaVersion, 1)
+      assert.equal(declaration.directory, 'starter-controls-originals')
+      for (const [key, value] of Object.entries({
+        maxReports: 12,
+        maxCapturesPerReport: 64,
+        maxLogicalJSONBytesPerReport: 64 * 1024 ** 2,
+        maxReferences: 12 * 64,
+        budgetBytes: archiveBudget,
+      }))
+        assert.equal(declaration[key], value, `Wrong original archive ${key}`)
+      for (const key of [
+        'reports',
+        'retainedReports',
+        'retainedReferences',
+        'references',
+        'uniqueFiles',
+        'bytes',
+        'logicalJSONBytes',
+        'logicalPNGBytes',
+      ])
+        assert.ok(
+          Number.isSafeInteger(declaration[key]) && declaration[key] >= 0,
+          `Invalid original archive ${key}`
+        )
+      assert.ok(declaration.reports <= 12)
+      assert.ok(declaration.references <= declaration.reports * 64)
+      assert.ok(declaration.uniqueFiles <= declaration.references)
+      assert.ok(declaration.retainedReports <= declaration.reports)
+      assert.ok(declaration.retainedReferences <= declaration.references)
+      assert.ok(declaration.bytes <= declaration.logicalPNGBytes)
+      assert.ok(
+        declaration.logicalJSONBytes <= declaration.reports * 64 * 1024 ** 2
+      )
+      assert.ok(
+        declaration.logicalPNGBytes <= (declaration.logicalJSONBytes * 3) / 4
+      )
+      assert.ok(declaration.bytes <= archiveBudget)
+      assert.equal(
+        resolve(observed.resources.root),
+        resolve(sourceDirectory),
+        'Original archive is outside its runtime report'
+      )
+      assert.ok(Array.isArray(declaration.files))
+      assert.equal(declaration.files.length, declaration.uniqueFiles)
+      const expected = new Map()
+      let declaredBytes = 0
+      for (const reference of declaration.files) {
+        assert.match(reference.sha256, /^[a-f0-9]{64}$/)
+        assert.equal(
+          reference.path,
+          `starter-controls-originals/${reference.sha256}.png`
+        )
+        assert.ok(Number.isSafeInteger(reference.bytes) && reference.bytes > 0)
+        assert.ok(reference.bytes <= (64 * 1024 ** 2 * 3) / 4)
+        const filename = basename(reference.path)
+        assert.ok(
+          !expected.has(filename),
+          'Duplicate original screenshot declaration'
+        )
+        expected.set(filename, reference)
+        declaredBytes += reference.bytes
+      }
+      assert.equal(declaredBytes, declaration.bytes)
+      archive = {
+        root: join(sourceDirectory, 'starter-controls-originals'),
+        bytes: 0,
+        files: 0,
+        expected,
+        retainedReports: 0,
+        retainedReferences: 0,
+        logicalJSONBytes: 0,
+        logicalPNGBytes: 0,
+      }
+    }
     await copyReports(
-      dirname(report.native.runtimeReport),
-      join(evidence, 'native-runtime')
+      sourceDirectory,
+      join(evidence, directory),
+      archive,
+      ignoredPaths
     )
-    report.native.retainedRuntimeReport = join(
+    if (archive) {
+      await verifyRetainedControls(observed, archive, join(evidence, directory))
+      assert.equal(archive.retainedReports, declaration.retainedReports)
+      assert.equal(archive.retainedReferences, declaration.retainedReferences)
+      assert.ok(archive.logicalJSONBytes <= declaration.logicalJSONBytes)
+      assert.ok(archive.logicalPNGBytes <= declaration.logicalPNGBytes)
+      if (observed.status === 'passed')
+        assert.equal(
+          declaration.retainedReports,
+          declaration.reports,
+          'Successful runtime omitted original controls'
+        )
+      if (declaration.retainedReports === declaration.reports) {
+        assert.equal(declaration.retainedReferences, declaration.references)
+        assert.equal(archive.logicalJSONBytes, declaration.logicalJSONBytes)
+        assert.equal(archive.logicalPNGBytes, declaration.logicalPNGBytes)
+      }
+      assert.equal(
+        archive.bytes,
+        declaration.bytes,
+        'Retained archive byte count differs'
+      )
+      assert.equal(
+        archive.files,
+        declaration.uniqueFiles,
+        'Retained archive image count differs'
+      )
+      archives.push({
+        sourceReport: runtimeReport,
+        retainedDirectory: join(
+          evidence,
+          directory,
+          'starter-controls-originals'
+        ),
+        bytes: archive.bytes,
+        files: archive.files,
+        budgetBytes: archiveBudget,
+        retainedReports: archive.retainedReports,
+        retainedReferences: archive.retainedReferences,
+        logicalJSONBytes: declaration.logicalJSONBytes,
+        logicalPNGBytes: declaration.logicalPNGBytes,
+      })
+    }
+    report.native[retainedKey] = join(
       evidence,
-      'native-runtime',
-      basename(report.native.runtimeReport)
+      directory,
+      basename(runtimeReport)
     )
   }
-  report.retainedNativeBytes = copied
+  report.retainedNativeStructuredBytes = copied
+  report.retainedNativeOriginalArchiveBytes = archived
+  report.retainedNativeOriginalArchives = archives
+  report.retainedNativeIncompleteEvidence = incompleteEvidence
+  report.retainedNativeBytes = copied + archived
+}
+
+function nativeOperationCleanup(operation) {
+  return (ledger) => {
+    assert.equal(ledger?.schemaVersion, 1, 'Missing actual cleanup ledger')
+    assert.ok(Array.isArray(ledger.resources))
+    assert.ok(Array.isArray(ledger.cleanupErrors))
+    const released =
+      ledger.status === 'released' &&
+      ledger.cleanupErrors.length === 0 &&
+      ledger.resources.every((resource) => resource.status === 'released')
+    report.cleanup.push({
+      ...ledger,
+      name: 'native-operation-cleanup',
+      operation,
+      status: released
+        ? 'released'
+        : ledger.status === 'failed'
+          ? 'failed'
+          : 'unverified',
+    })
+    if (released && nativeOperation === operation) nativeOperation = undefined
+    const runtimeReport = ledger.retainedArtifacts?.find(
+      (artifact) => artifact.kind === 'runtime-report'
+    )?.path
+    if (runtimeReport && report.native) {
+      if (operation === 'native-verification')
+        report.native.runtimeReport = runtimeReport
+      else if (operation === 'framework-verification')
+        report.native.frameworkRuntimeReport = runtimeReport
+    }
+  }
+}
+
+async function assertOriginalRuntimeRetired(runtime, expectedIds) {
+  const observed = await json(runtime.reportPath)
+  assert.equal(
+    observed.status,
+    'passed',
+    'Original starter runtime did not pass'
+  )
+  assert.ok(Array.isArray(observed.originalStarters))
+  assert.equal(observed.originalStarters.length, expectedIds.length)
+  const retired = (process, label, cleanExit = false) => {
+    assert.ok(process?.pid > 0, `${label}: missing acquired child`)
+    assert.equal(process.exited, true, `${label}: child still running`)
+    assert.equal(process.closed, true, `${label}: child pipes not closed`)
+    assert.equal(
+      process.termination?.pipesDetached,
+      true,
+      `${label}: attached pipes`
+    )
+    assert.equal(
+      process.termination?.group?.status,
+      'gone',
+      `${label}: live group`
+    )
+    if (cleanExit)
+      assert.equal(process.exit?.code, 0, `${label}: compiled SSR failed`)
+  }
+  for (const id of expectedIds) {
+    const rows = observed.originalStarters.filter((row) => row.id === id)
+    assert.equal(rows.length, 1, `Missing/duplicate original runtime ${id}`)
+    retired(rows[0].server, `${id}: server`)
+    if (rows[0].ssr?.process) retired(rows[0].ssr.process, `${id}: SSR`, true)
+  }
 }
 
 try {
   await claimIntegration()
+  report.executionCandidate = await executionIdentity()
   abort.signal.throwIfAborted()
   if (artifactRoot) {
     // Exclusive creation means a failed fresh preparation can never reclaim an
@@ -2215,18 +2906,44 @@ try {
   nativeOperation = 'preparation'
   prepared = await prepareNativeConsumers({
     signal: abort.signal,
+    onCleanup: nativeOperationCleanup('preparation'),
     ...(options.reuseManifest ? { reuseManifest: options.reuseManifest } : {}),
-    ...(options.artifactRoot ?? artifactRoot
+    ...((options.artifactRoot ?? artifactRoot)
       ? { artifactRoot: options.artifactRoot ?? artifactRoot }
       : {}),
     ...(options.manifestPath ? { manifestPath: options.manifestPath } : {}),
   })
-  nativeOperation = undefined
+  assert.equal(
+    nativeOperation,
+    undefined,
+    'Preparation returned without verified owned-resource cleanup'
+  )
   abort.signal.throwIfAborted()
+  assert.equal(
+    prepared.packages.three?.name,
+    '@shadergradient/three',
+    'Native preparation must include the fresh public Three kernel artifact'
+  )
+  for (const consumer of [
+    ...prepared.consumers,
+    ...prepared.originalStarters,
+  ]) {
+    assert.ok(
+      consumer.artifacts?.installed?.three?.root,
+      `${consumer.id}: missing independently installed Three kernel evidence`
+    )
+  }
+  const packageBoundaries = await auditPreparedPackageBoundaries(prepared, {
+    signal: abort.signal,
+    buildGraphs: prepared.packageBuildGraphs.path,
+    requireBuildGraphs: true,
+  })
   report.native = {
     manifestPath: prepared.manifestPath,
     candidate: prepared.candidate,
     packages: prepared.packages,
+    packageBuildGraphs: prepared.packageBuildGraphs,
+    packageBoundaries,
   }
   await command('native-contracts', {
     command: process.execPath,
@@ -2235,6 +2952,8 @@ try {
       ...['settings', 'time'].map(
         (name) => `tests/svelte/contracts/${name}.test.mjs`
       ),
+      'tests/browser/owned-process.test.mjs',
+      'tests/svelte/preparation-budget.test.mjs',
     ],
     cwd: root,
   })
@@ -2247,23 +2966,52 @@ try {
     ],
     cwd: root,
   })
-  await prepareLegacy(prepared.packages.core, prepared.artifactRoot)
+  if (options.scope !== 'native') await prepareLegacy(prepared)
   await run(
     'workspace-kit-build',
-    ['--filter', 'example-sveltekit-dev', 'build'],
+    ['run', '--filter', 'example-sveltekit-dev', 'build'],
     { VITE_GRADIENT_FIXTURE: '1' }
   )
   abort.signal.throwIfAborted()
   if (options.test) {
     // Importing or calling the default package CLI again would duplicate packs,
     // installs and compiler work. This verifier consumes these exact four roots.
-    nativeOperation = 'verification'
+    report.packedVerificationInputs =
+      await fingerprintPackedConsumerVerification(prepared, {
+        signal: abort.signal,
+      })
+    nativeOperation = 'native-verification'
     const runtime = await verifyPreparedNativeConsumers(prepared, {
       signal: abort.signal,
       launchOptions: chromiumLaunchOptions,
+      onCleanup: nativeOperationCleanup('native-verification'),
     })
-    nativeOperation = undefined
+    assert.equal(
+      nativeOperation,
+      undefined,
+      'Native verification returned without verified owned-resource cleanup'
+    )
     report.native.runtimeReport = runtime.reportPath
+    await assertOriginalRuntimeRetired(runtime, [
+      'original-svelte',
+      'original-kit',
+    ])
+    nativeOperation = 'framework-verification'
+    const frameworks = await verifyPreparedFrameworkConsumers(prepared, {
+      signal: abort.signal,
+      launchOptions: chromiumLaunchOptions,
+      onCleanup: nativeOperationCleanup('framework-verification'),
+    })
+    report.native.frameworkRuntimeReport = frameworks.reportPath
+    assert.equal(
+      nativeOperation,
+      undefined,
+      'Framework verification returned without verified owned-resource cleanup'
+    )
+    await assertOriginalRuntimeRetired(frameworks, [
+      'original-react',
+      'original-vue',
+    ])
     abort.signal.throwIfAborted()
     // Revalidate immutable package/consumer identity, never retag stale evidence.
     prepared = await loadPreparedNativeConsumers(prepared.manifestPath, {
@@ -2272,44 +3020,52 @@ try {
     outputMonitor = setInterval(() => {
       if (budgetRunning) return
       budgetRunning = true
+      const ownership = report.frameworkOwnership
       budgetTask = Promise.all(
         [
           join(root, 'test-results'),
           join(root, 'playwright-report'),
           evidence,
+          ...(ownership ? [ownership.runtimeRoot] : []),
         ].map(directoryBytes)
       )
-        .then((counts) =>
+        .then((counts) => {
           assert.ok(
             counts.reduce((sum, count) => sum + count, 0) <=
               report.limits.browserOutputBytes,
             'Root browser logs/captures exceed 3 GiB; inspect retained evidence'
           )
-        )
+          if (ownership)
+            assert.ok(
+              counts.at(-1) <= ownership.budgetBytes,
+              'Ownership fixture/cache namespace exceeded its registered 128 MiB budget'
+            )
+        })
         .catch(fail)
         .finally(() => {
           budgetRunning = false
         })
     }, 15_000)
     await runProjectWaves(runtime)
+    assert.deepEqual(
+      await fingerprintPackedConsumerVerification(prepared, {
+        signal: abort.signal,
+      }),
+      report.packedVerificationInputs,
+      'Packed source/verifier inputs changed during canonical browser execution'
+    )
   }
+  assert.deepEqual(
+    await executionIdentity(),
+    report.executionCandidate,
+    'Browser controllers/specifications changed during qualification; retained evidence is not an unchanged candidate pass'
+  )
   report.status = 'passed'
 } catch (cause) {
-  failure = cause
+  rememberFailure(cause)
   fail(cause)
   report.status = 'failed'
-  report.error = text(cause)
-  if (cause.reportPath && report.native)
-    report.native.runtimeReport = cause.reportPath
-  if (
-    cause.report?.resources?.cleanup?.some((item) => item.status === 'failed')
-  ) {
-    report.cleanup.push({
-      name: 'F26-owned-runtime-resources',
-      status: 'failed',
-      resources: cause.report.resources.cleanup,
-    })
-  }
+  report.error = text(failure)
 } finally {
   clearInterval(outputMonitor)
   await budgetTask
@@ -2321,15 +3077,51 @@ try {
   for (const result of cleanup)
     if (result.status === 'rejected') {
       report.cleanup.push({ status: 'failed', error: text(result.reason) })
-      failure ??= result.reason
+      rememberFailure(result.reason)
     }
+  if (
+    report.frameworkOwnership &&
+    cleanup.some((result) => result.status === 'rejected')
+  )
+    report.cleanup.push({
+      name: 'framework-ownership-private-caches',
+      status: 'unverified',
+      retainedRoot: report.frameworkOwnership.cacheRoot,
+      reason:
+        'Owned shutdown rejected; preserve caches that may remain mounted until process retirement is verified',
+    })
+  if (
+    report.frameworkOwnership &&
+    cleanup.every((result) => result.status === 'fulfilled')
+  ) {
+    try {
+      const bytes = await directoryBytes(report.frameworkOwnership.runtimeRoot)
+      assert.ok(bytes <= report.frameworkOwnership.budgetBytes)
+      await rm(report.frameworkOwnership.cacheRoot, {
+        recursive: true,
+        force: true,
+      })
+      report.cleanup.push({
+        name: 'framework-ownership-private-caches',
+        status: 'released',
+        observedBytesBeforeCacheRetirement: bytes,
+      })
+    } catch (cause) {
+      report.cleanup.push({
+        name: 'framework-ownership-private-caches',
+        status: 'failed',
+        error: text(cause),
+      })
+      rememberFailure(cause)
+    }
+  }
   for (const { name, port } of servers) {
     try {
       await assertFreePort(port)
       report.cleanup.push({ name, port, status: 'released' })
     } catch (cause) {
       report.cleanup.push({ name, port, status: 'failed', error: text(cause) })
-      failure ??= cause
+      rememberFailure(cause)
     }
   }
   if (servers.some(({ name }) => name === 'native-support')) {
@@ -2338,7 +3130,7 @@ try {
       // ownership is reconciled if a forced shutdown was needed.
       await assertSupportReleased()
     } catch (cause) {
-      failure ??= cause
+      rememberFailure(cause)
       report.cleanup.push({
         name: 'native-support-private-namespace',
         status: 'failed',
@@ -2351,7 +3143,7 @@ try {
     await saveNativeEvidence()
     nativeEvidenceSaved = true
   } catch (cause) {
-    failure ??= cause
+    rememberFailure(cause)
     report.evidenceError = text(cause)
   }
   if (options.test && ownsLease) {
@@ -2369,14 +3161,17 @@ try {
         'Final root browser evidence exceeds its 1 GiB budget'
       )
     } catch (cause) {
-      failure ??= cause
+      rememberFailure(cause)
       report.evidenceError = text(cause)
     }
   }
   if (
     ownsArtifacts &&
     artifactRoot &&
-    (options.test || failure) &&
+    options.test &&
+    !hasFailure &&
+    !nativeOperation &&
+    report.cleanup.every((item) => item.status === 'released') &&
     !options.keep &&
     nativeEvidenceSaved &&
     !report.evidenceError
@@ -2391,7 +3186,7 @@ try {
       if (registration) {
         assert.equal(
           registration.owner,
-          'shadergradient-a0q.26/package-consumers/schema-1'
+          'shadergradient-a0q.26/package-consumers/schema-2-bun'
         )
         assert.equal(registration.artifactRoot, artifactRoot)
         assert.equal(registration.manifestPath, manifestPath)
@@ -2423,7 +3218,7 @@ try {
         await rm(artifactRoot, { recursive: true })
       }
     } catch (cause) {
-      failure ??= cause
+      rememberFailure(cause)
       report.cleanup.push({
         name: 'native-disposable-install-build-roots',
         status: 'failed',
@@ -2436,9 +3231,13 @@ try {
       owner: ownsArtifacts ? 'this preparation' : 'caller of --reuse-manifest',
       reason: report.evidenceError
         ? 'Evidence preservation failed; original artifacts retained'
-        : options.test
-        ? 'Explicit retention/reuse; no shared owner cleanup'
-        : 'prepare:e2e exposes the prepared manifest for an explicit --reuse-manifest run',
+        : hasFailure
+          ? 'Qualification failed; original operation evidence retained'
+          : nativeOperation
+            ? 'Cleanup unverified; original operation namespaces retained'
+            : options.test
+              ? 'Explicit retention/reuse; no shared owner cleanup'
+              : 'prepare:e2e exposes the prepared manifest for an explicit --reuse-manifest run',
       suggestedExpiry: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
     }
   }
@@ -2470,7 +3269,7 @@ try {
         status: 'released',
       })
     } catch (cause) {
-      failure ??= cause
+      rememberFailure(cause)
       report.cleanup.push({
         name: 'root-integration-lease',
         status: 'failed',
@@ -2481,8 +3280,8 @@ try {
   process.removeListener('SIGINT', onINT)
   process.removeListener('SIGTERM', onTERM)
   report.finishedAt = new Date().toISOString()
-  if (abort.signal.aborted) failure ??= abort.signal.reason
-  if (failure) {
+  if (abort.signal.aborted) rememberFailure(abort.signal.reason)
+  if (hasFailure) {
     report.status = 'failed'
     report.error ??= text(failure)
   }
@@ -2497,7 +3296,11 @@ try {
     })
   )
 }
-if (failure) {
-  console.error(failure)
-  process.exitCode = signalFailure?.exitCode ?? failure.exitCode ?? 1
+if (hasFailure) {
+  console.error(text(failure))
+  let failureExitCode
+  try {
+    failureExitCode = failure?.exitCode
+  } catch {}
+  process.exitCode = signalFailure?.exitCode ?? failureExitCode ?? 1
 }

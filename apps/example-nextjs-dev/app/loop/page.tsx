@@ -1,9 +1,17 @@
 'use client'
 
-import { ShaderGradientCanvas } from '@shadergradient/react'
+import type {
+  BackendPreference,
+  ShaderName,
+} from '@shadergradient/react/webgpu'
+import {
+  BackendControl,
+  ModernCanvas,
+  RendererControl,
+  type SceneObservation,
+} from '../ModernScene'
 import { useState } from 'react'
 import {
-  RendererControls,
   StudyGradient,
   StudyPreview,
   StudyRange,
@@ -20,14 +28,19 @@ export default function LoopDemo() {
   const [uDensity, setUDensity] = useState(1.3)
   const [uFrequency, setUFrequency] = useState(5.5)
   const [uAmplitude, setUAmplitude] = useState(0)
-  const [shader, setShader] = useState('defaults')
+  const [shader, setShader] = useState<ShaderName>('defaults')
   const [range, setRange] = useState<'enabled' | 'disabled'>('disabled')
   const [rangeStart, setRangeStart] = useState(0)
   const [rangeEnd, setRangeEnd] = useState(10)
   const [grain, setGrain] = useState(true)
-  const [status, setStatus] = useState('Initializing renderer…')
-  const { playing, reduced, toggle, pausedTime, materialTime } =
-    useStudyMotion()
+  const [backend, setBackend] = useState<BackendPreference>('auto')
+  const [rendererLoaded, setRendererLoaded] = useState(true)
+  const [status, setStatus] = useState<SceneObservation>({
+    status: 'loading',
+    backend: null,
+    message: 'Initializing renderer…',
+  })
+  const { playing, reduced, toggle, seekTime, seek } = useStudyMotion()
   const circularSampling = shader === 'defaults' || shader === 'glass'
   const sphereRipple =
     type === 'sphere' && (shader === 'defaults' || shader === 'positionMix')
@@ -47,72 +60,108 @@ export default function LoopDemo() {
                 ? 'Circular motion'
                 : 'Repeating shader time'
               : range === 'enabled'
-              ? 'A window through time'
-              : 'Free-running motion'
+                ? 'A window through time'
+                : 'Free-running motion'
           }
           status={status}
         >
-          <ShaderGradientCanvas style={{ width: '100%', height: '100%' }}>
-            <StudyGradient
-              type={type}
-              cAzimuthAngle={180}
-              cPolarAngle={90}
-              cDistance={type === 'sphere' ? 4 : 15}
-              cameraZoom={1}
-              positionX={-1.4}
-              positionY={0}
-              positionZ={0}
-              rotationX={0}
-              rotationY={10}
-              rotationZ={50}
-              animate={playing ? 'on' : 'off'}
-              loop={loop}
-              loopDuration={loopDuration}
-              range={range}
-              rangeStart={rangeStart}
-              rangeEnd={rangeEnd}
-              grain={grain ? 'on' : 'off'}
-              shader={shader}
-              color1='#ff5005'
-              color2='#dbba95'
-              color3='#d0bce1'
-              uSpeed={uSpeed}
-              uStrength={uStrength}
-              uDensity={uDensity}
-              uFrequency={uFrequency}
-              uAmplitude={uAmplitude}
-              uTime={pausedTime}
-              reflection={shader === 'glass' ? 0.85 : 0.1}
-              lightType={shader === 'glass' ? 'env' : '3d'}
-              brightness={1.2}
-              envPreset='city'
-            />
-            {shader === 'glass' && (
-              <>
-                <mesh position={[0, 0, 4]}>
-                  <planeGeometry args={[60, 40]} />
-                  <meshBasicMaterial color='#172638' side={2} />
-                </mesh>
-                <mesh position={[-3, 0, 3.8]}>
-                  <planeGeometry args={[2, 30]} />
-                  <meshBasicMaterial color='#eeb18a' side={2} />
-                </mesh>
-                <mesh position={[3, 0, 3.8]}>
-                  <planeGeometry args={[2, 30]} />
-                  <meshBasicMaterial color='#a8cece' side={2} />
-                </mesh>
-              </>
-            )}
-            <RendererControls
-              playing={playing}
-              report={setStatus}
-              materialTime={materialTime}
-            />
-          </ShaderGradientCanvas>
+          {rendererLoaded ? (
+            <ModernCanvas
+              scenePaused={!playing}
+              key={backend}
+              backend={backend}
+              onObservation={setStatus}
+            >
+              <StudyGradient
+                type={type}
+                cAzimuthAngle={180}
+                cPolarAngle={90}
+                cDistance={type === 'sphere' ? 4 : 15}
+                cameraZoom={1}
+                positionX={-1.4}
+                positionY={0}
+                positionZ={0}
+                rotationX={0}
+                rotationY={10}
+                rotationZ={50}
+                animate={playing ? 'on' : 'off'}
+                loop={loop}
+                loopDuration={loopDuration}
+                range={range}
+                rangeStart={rangeStart}
+                rangeEnd={rangeEnd}
+                grain={grain ? 'on' : 'off'}
+                shader={shader}
+                color1='#ff5005'
+                color2='#dbba95'
+                color3='#d0bce1'
+                uSpeed={uSpeed}
+                uStrength={uStrength}
+                uDensity={uDensity}
+                uFrequency={uFrequency}
+                uAmplitude={uAmplitude}
+                uTime={seekTime}
+                reflection={shader === 'glass' ? 0.85 : 0.1}
+                lightType={shader === 'glass' ? 'env' : '3d'}
+                brightness={1.2}
+                envPreset='city'
+              />
+              {shader === 'glass' && (
+                <>
+                  <mesh position={[0, 0, 4]}>
+                    <planeGeometry args={[60, 40]} />
+                    <meshBasicMaterial color='#172638' side={2} />
+                  </mesh>
+                  <mesh position={[-3, 0, 3.8]}>
+                    <planeGeometry args={[2, 30]} />
+                    <meshBasicMaterial color='#eeb18a' side={2} />
+                  </mesh>
+                  <mesh position={[3, 0, 3.8]}>
+                    <planeGeometry args={[2, 30]} />
+                    <meshBasicMaterial color='#a8cece' side={2} />
+                  </mesh>
+                </>
+              )}
+            </ModernCanvas>
+          ) : (
+            <div className='study-unloaded'>
+              <h3>Preview unloaded</h3>
+              <p>
+                Load the renderer to start a fresh preview with the same
+                controls.
+              </p>
+            </div>
+          )}
         </StudyPreview>
         <aside className='studio-controls' aria-label='Time controls'>
           <fieldset>
             <legend>Shape & material</legend>
+            <BackendControl
+              value={backend}
+              onChange={(value) => {
+                setStatus({
+                  status: rendererLoaded ? 'loading' : 'unloaded',
+                  backend: null,
+                  message: rendererLoaded
+                    ? 'Initializing renderer…'
+                    : 'Preview unloaded',
+                })
+                setBackend(value)
+              }}
+            />
+            <RendererControl
+              loaded={rendererLoaded}
+              onChange={(loaded) => {
+                setRendererLoaded(loaded)
+                setStatus({
+                  status: loaded ? 'loading' : 'unloaded',
+                  backend: null,
+                  message: loaded
+                    ? 'Initializing renderer…'
+                    : 'Preview unloaded',
+                })
+              }}
+            />
             <div className='studio-field'>
               <label htmlFor='time-shape'>Geometry</label>
               <select
@@ -130,7 +179,9 @@ export default function LoopDemo() {
               <select
                 id='time-shader'
                 value={shader}
-                onChange={(event) => setShader(event.target.value)}
+                onChange={(event) =>
+                  setShader(event.target.value as ShaderName)
+                }
               >
                 <option value='defaults'>Default gradient</option>
                 <option value='positionMix'>Position mix</option>
@@ -157,12 +208,23 @@ export default function LoopDemo() {
           <fieldset>
             <legend>Playback & repetition</legend>
             <button
+              type='button'
               className='studio-button'
               aria-pressed={playing}
               onClick={toggle}
             >
               {playing ? 'Pause motion' : 'Play motion'}
             </button>
+            <StudyRange
+              id='time-seek'
+              label='Seek elapsed time'
+              value={seekTime}
+              min={0}
+              max={30}
+              step={0.1}
+              unit=' s'
+              onChange={seek}
+            />
             {reduced && (
               <p className='studio-note'>
                 Reduced motion is preferred. Play explicitly to animate.
@@ -305,8 +367,9 @@ export default function LoopDemo() {
             <h3>The renderer owns time</h3>
             <p>
               No independent UI clock estimates progress here. Pause holds the
-              material; Play restarts the SDK animation clock. Changing shader
-              or geometry may also establish a new material.
+              native elapsed time; Play resumes from the same phase. Shader and
+              geometry changes preserve time while replacing only their material
+              variant.
             </p>
           </article>
         </div>

@@ -1,468 +1,481 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte'
-  import { Canvas as ThrelteCanvas } from '@threlte/core'
-  import { defaultEnvBasePath } from '@shadergradient/core'
-  import {
-    LinearSRGBColorSpace,
-    NoToneMapping,
-    Vector4,
-    WebGLRenderer,
-  } from 'three'
-  import CanvasScene from './CanvasScene.svelte'
-  import {
-    createCanvasContext,
-    provideCanvasContext,
-    releaseCanvasRenderer,
-  } from './canvas-context.svelte.js'
-  import type {
-    CanvasFallbackState,
-    CanvasLifecycleContext,
-    CanvasSettings,
-    Dispose,
-    GradientError,
-    ShaderGradientCanvasProps,
-  } from './types.js'
+import { onMount, tick, untrack } from 'svelte'
+import { defaultEnvBasePath } from '@shadergradient/core'
+import { createLifecycle, createRendererOwner } from '@shadergradient/three'
+import type { RendererOwner, RendererState } from '@shadergradient/three'
+import type { WebGPURenderer } from 'three/webgpu'
+import SceneRoot from './SceneRoot.svelte'
+import {
+  createCanvasContext,
+  provideCanvasContext,
+  releaseCanvasRenderer,
+} from './canvas-context.svelte.js'
+import type {
+  BackendPreference,
+  CanvasFallbackState,
+  CanvasSettings,
+  GradientError,
+  ShaderGradientCanvasProps,
+} from './types.js'
 
-  let {
-    children,
-    fallback,
-    pixelDensity = 1,
-    fov = 45,
-    pointerEvents = 'none',
-    envBasePath = defaultEnvBasePath,
-    respectReducedMotion = true,
-    active = true,
-    lazyLoad = true,
-    threshold = 0,
-    rootMargin = '0px',
-    preserveDrawingBuffer = false,
-    powerPreference = 'default',
-    onError,
-    style,
-    'aria-hidden': ariaHidden = true,
-    ...attributes
-  }: ShaderGradientCanvasProps = $props()
+let {
+  children,
+  fallback,
+  backend = 'auto',
+  pixelDensity = 1,
+  fov = 45,
+  pointerEvents = 'none',
+  envBasePath = defaultEnvBasePath,
+  respectReducedMotion = true,
+  active = true,
+  lazyLoad = true,
+  threshold = 0,
+  rootMargin = '0px',
+  preserveDrawingBuffer = false,
+  powerPreference = 'default',
+  onRendererState,
+  onError,
+  style,
+  'aria-hidden': ariaHidden = true,
+  ...attributes
+}: ShaderGradientCanvasProps = $props()
 
-  let wrapper = $state.raw<HTMLDivElement>()
-  let mounted = $state(false)
-  let visible = $state(false)
-  let prefersReducedMotion = $state(false)
-  let restoreGeneration = $state(0)
-  let fallbackState = $state.raw<CanvasFallbackState>({ status: 'deferred' })
-  let ready = $state(false)
-  let generation = $state.raw<RendererGeneration>()
-  const density = $derived(
-    Number.isFinite(pixelDensity) && pixelDensity > 0 ? pixelDensity : 1
-  )
-  const fieldOfView = $derived(
-    Number.isFinite(fov) && fov > 0 && fov < 180 ? fov : 45
-  )
-  const intersectionThreshold = $derived(
-    Number.isFinite(threshold) && threshold >= 0 && threshold <= 1
-      ? threshold
-      : 0
-  )
-  // Spread-backed prop getters can invalidate on unrelated updates. Renderer
-  // ownership changes only when these primitive creation options actually change.
-  const creationPreserve = $derived(preserveDrawingBuffer)
-  const creationPower = $derived(powerPreference)
-  const environmentBasePath = $derived(envBasePath)
-  const eligible = $derived(mounted && visible)
-  const settings: CanvasSettings = {
-    get pixelDensity() {
-      return density
-    },
-    get fov() {
-      return fieldOfView
-    },
-    get envBasePath() {
-      return environmentBasePath
-    },
-    get respectReducedMotion() {
-      return respectReducedMotion
-    },
-  }
+let wrapper = $state.raw<HTMLDivElement>()
+let canvas = $state.raw<HTMLCanvasElement>()
+let mounted = $state(false)
+let visible = $state(false)
+let prefersReducedMotion = $state(false)
+let restoreGeneration = $state(0)
+let fallbackState = $state.raw<CanvasFallbackState>({ status: 'deferred' })
+let ready = $state(false)
+let generation = $state.raw<RendererGeneration>()
+const deferredState = createLifecycle().state
+let rendererState = $state.raw<RendererState>(deferredState)
+let pendingRetirement: Promise<void> = Promise.resolve()
+let currentGeneration: RendererGeneration | undefined
+const retirementErrors = new Set<GradientError>()
+const deliveredRetirementErrors = new Set<GradientError>()
+let lastState: RendererState | undefined
+let lastListener: typeof onRendererState
+type CanvasListeners = Pick<
+  ShaderGradientCanvasProps,
+  'onRendererState' | 'onError'
+>
+// Keep callback access inside the component lifetime. The shared plain cache
+// stays live while mounted and retains its last valid handlers after teardown.
+const listeners: CanvasListeners = untrack(() => ({
+  onRendererState,
+  onError,
+}))
+const density = $derived(
+  Number.isFinite(pixelDensity) && pixelDensity > 0 ? pixelDensity : 1
+)
+const fieldOfView = $derived(
+  Number.isFinite(fov) && fov > 0 && fov < 180 ? fov : 45
+)
+const intersectionThreshold = $derived(
+  Number.isFinite(threshold) && threshold >= 0 && threshold <= 1 ? threshold : 0
+)
+const creationBackend = $derived(backend)
+const creationPreserve = $derived(preserveDrawingBuffer)
+const creationPower = $derived(powerPreference)
+const environmentBasePath = $derived(envBasePath)
+const eligible = $derived(mounted && visible)
+const settings: CanvasSettings = {
+  get pixelDensity() {
+    return density
+  },
+  get fov() {
+    return fieldOfView
+  },
+  get envBasePath() {
+    return environmentBasePath
+  },
+  get respectReducedMotion() {
+    return respectReducedMotion
+  },
+}
 
-  function reportError(error: GradientError) {
-    if (
-      error.code === 'unsupported-webgl' ||
-      error.code === 'renderer' ||
-      error.code === 'context-lost'
-    ) {
-      ready = false
-      fallbackState =
-        error.code === 'unsupported-webgl'
-          ? { status: 'unsupported', error }
-          : { status: 'error', error }
-    }
-    onError?.(error)
-  }
-
-  const lifecycle = provideCanvasContext(
-    createCanvasContext({
-      settings: () => settings,
-      reducedMotion: () => respectReducedMotion && prefersReducedMotion,
-      active: () => active,
-      onError: () => reportError,
+function notifyError(error: GradientError, callbacks = listeners) {
+  try {
+    callbacks.onError?.(error)
+  } catch (cause) {
+    queueMicrotask(() => {
+      throw cause
     })
-  )
-
-  interface RendererGeneration {
-    readonly failed: boolean
-    createRenderer(canvas: HTMLCanvasElement): WebGLRenderer
-    onReady(context: CanvasLifecycleContext): void
-    onBoundaryError(cause: unknown): void
-    dispose(): void
   }
+}
 
-  function createGeneration(
-    preserve: boolean,
-    power: WebGLPowerPreference
-  ): RendererGeneration {
-    let renderer: WebGLRenderer | undefined
-    let canvas: HTMLCanvasElement | undefined
-    let gl: WebGL2RenderingContext | null = null
-    let releaseFrames: Dispose | undefined
-    let releaseShaderDiagnostics: Dispose | undefined
-    let releaseRenderer: Dispose | undefined
-    let disposed = false
-    let lost = $state(false)
-    let context: CanvasLifecycleContext | undefined
-    let initializationError: GradientError | undefined
-    let initializationErrorReported = false
+function notifyState(state: RendererState, callbacks = listeners) {
+  // This placeholder drives fallback/context state, but has no actual owner.
+  if (state === deferredState) return
+  const listener = callbacks.onRendererState
+  if (lastState === state && lastListener === listener) return
+  lastState = state
+  lastListener = listener
+  try {
+    listener?.(state)
+  } catch (cause) {
+    queueMicrotask(() => {
+      throw cause
+    })
+  }
+}
 
-    function failInitialization(error: GradientError): never {
-      // Framework transformError hooks may sanitize the thrown object. Keep the
-      // original typed failure inside this renderer generation, not on the throw.
-      initializationError = error
-      throw Object.assign(new Error(error.message, { cause: error.cause }), {
-        code: error.code,
-      })
-    }
+function reportError(error: GradientError, callbacks = listeners) {
+  if (
+    error.code === 'unsupported-webgl' ||
+    error.code === 'unsupported-renderer' ||
+    error.code === 'renderer' ||
+    error.code === 'context-lost'
+  ) {
+    ready = false
+    fallbackState =
+      error.code === 'unsupported-webgl' ||
+      error.code === 'unsupported-renderer'
+        ? { status: 'unsupported', error }
+        : { status: 'error', error }
+  }
+  notifyError(error, callbacks)
+}
 
-    function releaseRendererAfterTeardown() {
-      const release = releaseRenderer
-      if (!release) return
-      // Let Threlte's normal teardown run first. An initialization exception can
-      // prevent its deferred disposal effect from ever being registered.
-      void tick().then(() => {
-        if (releaseRenderer === release) release()
-      })
-    }
+const lifecycle = provideCanvasContext(
+  createCanvasContext({
+    settings: () => settings,
+    reducedMotion: () => respectReducedMotion && prefersReducedMotion,
+    active: () => active,
+    onError: () => reportError,
+    rendererOwner: () => generation?.owner,
+    rendererState: () => rendererState,
+  })
+)
 
-    function contextLost(event: Event) {
-      event.preventDefault()
-      if (disposed || lost) return
-      lost = true
-      releaseFrames?.()
-      releaseFrames = undefined
-      releaseShaderDiagnostics?.()
-      releaseShaderDiagnostics = undefined
-      // Removing the failed Threlte subtree releases its renderer and scene.
-      // Keep only this generation's context-restoration listener until recovery
-      // or wrapper teardown; a retired scene must not retain renderer references.
-      renderer = undefined
-      context = undefined
-      // The live lifecycle halts all dispatch/render tasks before reporting failure.
-      lifecycle.reportError({
-        code: 'context-lost',
-        message:
-          'The <Canvas> WebGL context was lost. Waiting for its restoration event.',
-      })
-      releaseRendererAfterTeardown()
-    }
+interface RendererGeneration {
+  readonly owner: RendererOwner
+  readonly renderer: WebGPURenderer | undefined
+  readonly state: RendererState
+  initialize(element: HTMLCanvasElement): void
+  onBoundaryError(cause: unknown): void
+  dispose(): Promise<void>
+}
 
-    function contextRestored() {
-      if (disposed || !lost) return
-      // Keep the failed subtree absent until the new generation is installed.
-      // Only a real restoration event recreates this renderer and its scene.
+function createGeneration(
+  preference: BackendPreference,
+  preserve: boolean,
+  power: WebGLPowerPreference,
+  previousRetirement: Promise<void>
+): RendererGeneration {
+  let renderer = $state.raw<WebGPURenderer>()
+  let state: RendererState = deferredState
+  let retiringState: RendererState | undefined
+  let session: RendererGeneration | undefined
+  let revoked = false
+  let started = false
+  let lostWebGL = false
+  let prerequisiteError: GradientError | undefined
+  let element: HTMLCanvasElement | undefined
+  let retirement: Promise<void> | undefined
+  let initialization: Promise<void> | undefined
+  let failureNotification:
+    | { error: GradientError; onError: typeof onError }
+    | undefined
+  const owner = createRendererOwner({
+    backend: preference,
+    preserveDrawingBuffer: preserve,
+    powerPreference: power,
+    onState(next) {
+      if (
+        next.status === 'error' ||
+        next.status === 'unsupported' ||
+        next.status === 'lost'
+      ) {
+        // The paired diagnostic belongs to the handlers before state observers
+        // can synchronously replace this generation or its callback props.
+        failureNotification = { error: next.error, onError: listeners.onError }
+      }
+      state = next
+      if (next.status === 'retiring') retiringState = next
+      if (next.status === 'lost' && next.backend === 'webgl2') lostWebGL = true
+      if (next.status === 'disposed') {
+        if (revoked) return
+        // This is a real owner acknowledgement, but it is not this Canvas's
+        // final acknowledgement until every earlier owned generation settles.
+        void previousRetirement.then(
+          () => {
+            if (
+              revoked ||
+              !session ||
+              currentGeneration !== session ||
+              state !== next
+            )
+              return
+            if (!revoked) {
+              rendererState = next
+              ready = false
+              renderer = undefined
+            }
+            notifyState(next)
+          },
+          () => {}
+        )
+      } else if (session && currentGeneration === session) {
+        if (!revoked) {
+          rendererState = next
+          ready = next.status === 'ready'
+          if (
+            next.status === 'lost' ||
+            next.status === 'error' ||
+            next.status === 'unsupported' ||
+            next.status === 'retiring'
+          )
+            renderer = undefined
+        }
+        notifyState(next)
+      }
+      if (prerequisiteError && next.status === 'initializing')
+        owner.reportError(prerequisiteError)
+    },
+    onError(error) {
+      if (failureNotification?.error === error) {
+        const callbacks = failureNotification
+        failureNotification = undefined
+        if (!revoked && session && currentGeneration === session)
+          reportError(error, callbacks)
+        else notifyError(error, callbacks)
+        return
+      }
+      const snapshot = owner.state
+      if (
+        snapshot.status === 'retiring' ||
+        ((snapshot.status === 'error' ||
+          snapshot.status === 'unsupported' ||
+          snapshot.status === 'lost') &&
+          snapshot.error !== error)
+      ) {
+        // Cleanup can fail after an earlier render/init error. Its original
+        // failure is an aggregate retirement acknowledgement, not live state.
+        retirementErrors.add(error)
+        return
+      }
+      if (!revoked && session && currentGeneration === session)
+        reportError(error)
+    },
+  })
+
+  function restored() {
+    // Only the actual fallback canvas restoration can recover a lost owner.
+    // Keep this listener independent of Threlte's disposal of the lost scene.
+    if (!revoked && lostWebGL && session && generation === session) {
+      lostWebGL = false
       restoreGeneration += 1
     }
-
-    return {
-      get failed() {
-        return lost
-      },
-      createRenderer(element) {
-        canvas = element
-        canvas.addEventListener('webglcontextlost', contextLost)
-        canvas.addEventListener('webglcontextrestored', contextRestored)
-        try {
-          gl = canvas.getContext('webgl2', {
-            alpha: true,
-            antialias: true,
-            preserveDrawingBuffer: preserve,
-            powerPreference: power,
-          })
-        } catch (cause) {
-          failInitialization({
-            code: 'renderer',
-            message: 'The <Canvas> could not create its WebGL context.',
-            cause,
-          })
-        }
-        if (!gl) {
-          failInitialization({
-            code: 'unsupported-webgl',
-            message: 'WebGL 2 is unavailable for <ShaderGradientCanvas>.',
-          })
-        }
-        try {
-          renderer = new WebGLRenderer({
-            canvas,
-            context: gl,
-            alpha: true,
-            antialias: true,
-            preserveDrawingBuffer: preserve,
-            powerPreference: power,
-          })
-        } catch (cause) {
-          failInitialization({
-            code: 'renderer',
-            message: 'The <Canvas> renderer could not be constructed.',
-            cause,
-          })
-        }
-        const ownedRenderer = renderer
-        const disposeRenderer = ownedRenderer.dispose
-        let rendererDisposed = false
-        ownedRenderer.dispose = () => {
-          if (rendererDisposed) return
-          rendererDisposed = true
-          releaseRenderer = undefined
-          try {
-            releaseCanvasRenderer(lifecycle, ownedRenderer)
-          } finally {
-            disposeRenderer.call(ownedRenderer)
-          }
-        }
-        releaseRenderer = () => ownedRenderer.dispose()
-        const setSize = ownedRenderer.setSize
-        const setDrawingBufferSize = ownedRenderer.setDrawingBufferSize
-        const setRenderTarget = ownedRenderer.setRenderTarget
-        const setViewport = ownedRenderer.setViewport.bind(ownedRenderer)
-        const getCurrentViewport = ownedRenderer.getCurrentViewport
-        let minimumBuffer = false
-        let minimumViewport: Vector4 | undefined
-
-        function normalizeDrawingBuffer(width: number, height: number) {
-          const wasMinimum = minimumBuffer
-          minimumBuffer =
-            width > 0 &&
-            height > 0 &&
-            (element.width === 0 || element.height === 0)
-          if (!minimumBuffer) {
-            if (wasMinimum) setViewport(0, 0, width, height)
-            return
-          }
-          element.width = Math.max(1, element.width)
-          element.height = Math.max(1, element.height)
-          minimumViewport ??= new Vector4()
-          minimumViewport.set(0, 0, element.width, element.height)
-          ownedRenderer.state.viewport(minimumViewport)
-        }
-
-        // Preserve logical CSS size/aspect and the requested DPR. Three floors
-        // their product, so a valid capped Source can otherwise have a zero edge.
-        // These adapters belong only to this Canvas's renderer, never a host.
-        ownedRenderer.setSize = (width, height, updateStyle) => {
-          setSize.call(ownedRenderer, width, height, updateStyle)
-          normalizeDrawingBuffer(width, height)
-        }
-        ownedRenderer.setDrawingBufferSize = (width, height, ratio) => {
-          setDrawingBufferSize.call(ownedRenderer, width, height, ratio)
-          normalizeDrawingBuffer(width, height)
-        }
-        ownedRenderer.getDrawingBufferSize = (target) =>
-          target.set(element.width, element.height)
-        ownedRenderer.setViewport = (
-          x: number | Vector4,
-          y?: number,
-          width?: number,
-          height?: number
-        ) => {
-          if (typeof x === 'number') setViewport(x, y!, width!, height!)
-          else setViewport(x)
-          if (minimumBuffer && ownedRenderer.getRenderTarget() === null) {
-            ownedRenderer.state.viewport(minimumViewport!)
-          }
-        }
-        ownedRenderer.setRenderTarget = (target, face, level) => {
-          setRenderTarget.call(ownedRenderer, target, face, level)
-          if (minimumBuffer && target === null) {
-            ownedRenderer.state.viewport(minimumViewport!)
-          }
-        }
-        ownedRenderer.getCurrentViewport = (target) => {
-          if (minimumBuffer && ownedRenderer.getRenderTarget() === null) {
-            return target.copy(minimumViewport!)
-          }
-          return getCurrentViewport.call(ownedRenderer, target)
-        }
-        const previousShaderError = ownedRenderer.debug.onShaderError
-        const shaderError: NonNullable<
-          WebGLRenderer['debug']['onShaderError']
-        > = (shaderGl, program, vertexShader, fragmentShader) => {
-          if (disposed || renderer !== ownedRenderer) return
-          // r186 reports failed linkage through this hook instead of throwing.
-          // Gather diagnostics only on failure, never by polling rendered frames.
-          const diagnostics = {
-            programLog: shaderGl.getProgramInfoLog(program) ?? '',
-            validationStatus: shaderGl.getProgramParameter(
-              program,
-              shaderGl.VALIDATE_STATUS
-            ),
-            vertexShaderLog: shaderGl.getShaderInfoLog(vertexShader) ?? '',
-            vertexShaderSource: shaderGl.getShaderSource(vertexShader) ?? '',
-            fragmentShaderLog: shaderGl.getShaderInfoLog(fragmentShader) ?? '',
-            fragmentShaderSource:
-              shaderGl.getShaderSource(fragmentShader) ?? '',
-          }
-          try {
-            lifecycle.reportError({
-              code: 'renderer',
-              message:
-                'The <Canvas> WebGL shader program failed to compile or link.',
-              cause: diagnostics,
-            })
-          } finally {
-            // A custom r186 hook replaces Three's default console diagnostics.
-            // Preserve an existing reporter, or retain visible failure logging.
-            if (previousShaderError)
-              previousShaderError(
-                shaderGl,
-                program,
-                vertexShader,
-                fragmentShader
-              )
-            else
-              console.error(
-                'ShaderGradient <Canvas>: WebGL shader program failed to compile or link.',
-                diagnostics
-              )
-          }
-        }
-        ownedRenderer.debug.onShaderError = shaderError
-        releaseShaderDiagnostics = () => {
-          if (ownedRenderer.debug.onShaderError === shaderError) {
-            ownedRenderer.debug.onShaderError = previousShaderError
-          }
-        }
-        const render = ownedRenderer.render
-        ownedRenderer.render = (scene, camera) => {
-          if (disposed || lost) return
-          try {
-            if (minimumBuffer && ownedRenderer.getRenderTarget() === null) {
-              ownedRenderer.state.viewport(minimumViewport!)
-            }
-            render.call(ownedRenderer, scene, camera)
-          } catch (cause) {
-            lifecycle.reportError({
-              code: 'renderer',
-              message: 'The <Canvas> renderer failed to complete a frame.',
-              cause,
-            })
-          }
-        }
-        return renderer
-      },
-      onReady(bound) {
-        if (disposed || context === bound) return
-        context = bound
-        releaseFrames?.()
-        releaseFrames = bound.subscribeAfterRender(() => {
-          if (disposed || lost || ready) return
-          ready = true
-        })
-        bound.invalidate()
-      },
-      onBoundaryError(cause) {
-        if (disposed || initializationErrorReported) return
-        initializationErrorReported = true
-        lifecycle.reportError(
-          initializationError ?? {
-            code: 'renderer',
-            message:
-              cause instanceof Error
-                ? cause.message
-                : 'The <Canvas> scene could not be initialized.',
-            cause,
-          }
-        )
-        releaseRendererAfterTeardown()
-      },
-      dispose() {
-        if (disposed) return
-        disposed = true
-        releaseFrames?.()
-        releaseShaderDiagnostics?.()
-        canvas?.removeEventListener('webglcontextlost', contextLost)
-        canvas?.removeEventListener('webglcontextrestored', contextRestored)
-        // Finish any owned release skipped by failed child initialization.
-        releaseRendererAfterTeardown()
-        if (renderer) renderer.forceContextLoss()
-        else if (gl && !gl.isContextLost())
-          gl.getExtension('WEBGL_lose_context')?.loseContext()
-        renderer = undefined
-        canvas = undefined
-        gl = null
-        context = undefined
-      },
-    }
   }
 
-  onMount(() => {
-    mounted = true
-  })
+  session = {
+    owner,
+    get renderer() {
+      return renderer
+    },
+    get state() {
+      return state
+    },
+    initialize(target) {
+      if (started || revoked) return
+      started = true
+      element = target
+      target.addEventListener('webglcontextrestored', restored)
+      // Observe both initialization branches immediately; native children never
+      // execute until the real owner has fulfilled for this exact canvas.
+      initialization = previousRetirement
+        .then(async () => {
+          if (revoked) return
+          const initialized = await owner.initialize(target)
+          if (revoked || !session || generation !== session) return
+          if (
+            initialized &&
+            owner.renderer === initialized &&
+            initialized.initialized &&
+            initialized.domElement === target &&
+            owner.state.status === 'initialized'
+          )
+            renderer = initialized
+        })
+        .catch((cause: unknown) => {
+          if (revoked || !session || generation !== session) return
+          if (
+            owner.state.status === 'error' ||
+            owner.state.status === 'unsupported' ||
+            owner.state.status === 'lost'
+          )
+            return
+          // Revoke initialization from its synchronous state notification before
+          // renderer construction when the preceding retirement itself failed.
+          if (owner.state.status === 'deferred') {
+            prerequisiteError = {
+              code: 'renderer',
+              message: 'The preceding Canvas renderer could not be retired.',
+              cause,
+            }
+            void owner.initialize(target).catch(() => {})
+          } else
+            owner.reportError({
+              code: 'renderer',
+              message: 'Canvas renderer initialization could not complete.',
+              cause,
+            })
+        })
+    },
+    onBoundaryError(cause) {
+      if (revoked || !session || generation !== session) return
+      owner.reportError({
+        code: 'renderer',
+        message:
+          cause instanceof Error
+            ? cause.message
+            : 'The native Canvas scene could not be initialized.',
+        cause,
+      })
+    },
+    dispose() {
+      if (retirement) return retirement
+      let resolve!: () => void
+      let reject!: (cause: unknown) => void
+      retirement = new Promise<void>((accept, decline) => {
+        resolve = accept
+        reject = decline
+      })
+      // Publish the idempotent promise before synchronous owner callbacks.
+      void retirement.catch(() => {})
+      const previous = renderer ?? owner.renderer
+      renderer = undefined
+      revoked = true
+      element?.removeEventListener('webglcontextrestored', restored)
+      if (previous) releaseCanvasRenderer(lifecycle, previous)
+      // Pending initialization has no native subtree to dismantle. Revoke it
+      // synchronously; the public owner awaits every late settlement itself.
+      const nativeRetirement = previous?.initialized
+        ? tick().then(() => owner.dispose())
+        : owner.dispose()
+      void Promise.allSettled([
+        previousRetirement,
+        nativeRetirement,
+        initialization,
+      ])
+        .then((settlements) => {
+          // A canceled generation may never initialize, but still retains its
+          // predecessor. Wait for both branches and preserve the original error.
+          let failure: PromiseRejectedResult | undefined
+          for (const settled of settlements)
+            if (settled.status === 'rejected') {
+              failure ??= settled
+              retirementErrors.add(settled.reason as GradientError)
+            }
+          if (failure) {
+            if (session && currentGeneration === session) {
+              if (retiringState) notifyState(retiringState)
+              for (const error of retirementErrors) {
+                if (currentGeneration !== session) break
+                if (deliveredRetirementErrors.has(error)) continue
+                deliveredRetirementErrors.add(error)
+                notifyError(error)
+              }
+            }
+            throw failure.reason
+          }
+          if (
+            session &&
+            currentGeneration === session &&
+            state.status === 'disposed'
+          )
+            notifyState(state)
+        })
+        .then(resolve, reject)
+      // Keep the original rejection as every successor's real prerequisite.
+      return retirement
+    },
+  }
+  return session
+}
 
-  $effect(() => {
-    if (!respectReducedMotion) {
-      prefersReducedMotion = false
-      return
-    }
-    const media = window.matchMedia('(prefers-reduced-motion: reduce)')
-    const update = () => {
-      prefersReducedMotion = media.matches
-    }
-    update()
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  })
+onMount(() => {
+  mounted = true
+})
 
-  $effect(() => {
-    if (!mounted || !wrapper) return
-    if (!lazyLoad || typeof IntersectionObserver === 'undefined') {
-      visible = true
-      return
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries)
-          if (entry.target === wrapper) visible = entry.isIntersecting
-      },
-      { threshold: intersectionThreshold, rootMargin }
-    )
-    observer.observe(wrapper)
-    return () => observer.disconnect()
-  })
+$effect.pre(() => {
+  listeners.onRendererState = onRendererState
+  listeners.onError = onError
+})
 
-  $effect(() => {
-    // This is the entire recreation boundary; DPR/FOV/size are deliberately absent.
-    const shouldMount = eligible
-    const preserve = creationPreserve
-    const power = creationPower
-    restoreGeneration
-    ready = false
-    if (!shouldMount) {
-      generation = undefined
-      fallbackState = { status: 'deferred' }
-      return
-    }
-    const owned = untrack(() => createGeneration(preserve, power))
-    fallbackState = { status: 'loading' }
-    generation = owned
-    return () => owned.dispose()
-  })
+$effect(() => {
+  onRendererState
+  untrack(() => notifyState(lastState ?? rendererState))
+})
+
+$effect(() => {
+  if (!respectReducedMotion) {
+    prefersReducedMotion = false
+    return
+  }
+  const media = window.matchMedia('(prefers-reduced-motion: reduce)')
+  const update = () => {
+    prefersReducedMotion = media.matches
+  }
+  update()
+  media.addEventListener('change', update)
+  return () => media.removeEventListener('change', update)
+})
+
+$effect(() => {
+  if (!mounted || !wrapper) return
+  if (!lazyLoad || typeof IntersectionObserver === 'undefined') {
+    visible = true
+    return
+  }
+  const target = wrapper
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries)
+        if (entry.target === target) visible = entry.isIntersecting
+    },
+    { threshold: intersectionThreshold, rootMargin }
+  )
+  observer.observe(target)
+  return () => observer.disconnect()
+})
+
+$effect(() => {
+  const shouldMount = eligible
+  const preference = creationBackend
+  const preserve = creationPreserve
+  const power = creationPower
+  restoreGeneration
+  ready = false
+  if (!shouldMount) {
+    generation = undefined
+    rendererState = deferredState
+    fallbackState = { status: 'deferred' }
+    untrack(() => notifyState(deferredState))
+    return
+  }
+  const owned = untrack(() =>
+    createGeneration(preference, preserve, power, pendingRetirement)
+  )
+  fallbackState = { status: 'loading' }
+  rendererState = untrack(() => owned.state)
+  generation = owned
+  currentGeneration = owned
+  untrack(() => notifyState(owned.state))
+  return () => {
+    pendingRetirement = owned.dispose()
+  }
+})
+// A new generation can become observable before its keyed canvas is bound.
+// Reserve the actual node from that binding, never the outgoing canvas ref.
+function bindCanvas(target: HTMLCanvasElement | null) {
+  const owned = untrack(() => generation)
+  canvas = target ?? undefined
+  if (owned && target) untrack(() => owned.initialize(target))
+}
 </script>
 
 <div
@@ -471,23 +484,27 @@
   aria-hidden={ariaHidden}
   style={`position:relative;pointer-events:${pointerEvents};${style ?? ''}`}
 >
-  {#if generation && !generation.failed}
+  {#if generation}
     {#key generation}
-      <svelte:boundary onerror={generation.onBoundaryError}>
-        <ThrelteCanvas
-          createRenderer={generation.createRenderer}
-          dpr={density}
-          renderMode="on-demand"
-          colorSpace={LinearSRGBColorSpace}
-          toneMapping={NoToneMapping}
-          shadows={false}
-        >
-          <CanvasScene onReady={generation.onReady}>
+      <canvas
+        bind:this={() => canvas, bindCanvas}
+        class="shadergradient-canvas"
+      ></canvas>
+      {#if generation.renderer && canvas && wrapper}
+        <svelte:boundary onerror={generation.onBoundaryError}>
+          <SceneRoot
+            {canvas}
+            dom={wrapper}
+            renderer={generation.renderer}
+            {lifecycle}
+          >
             {@render children?.()}
-          </CanvasScene>
-        </ThrelteCanvas>
-        {#snippet failed()}{/snippet}
-      </svelte:boundary>
+          </SceneRoot>
+          {#snippet failed()}
+            <!-- The owned Canvas fallback renders outside the native subtree. -->
+          {/snippet}
+        </svelte:boundary>
+      {/if}
     {/key}
   {/if}
   {#if !ready && fallback}
@@ -496,8 +513,15 @@
 </div>
 
 <style>
-  .shadergradient-fallback {
-    position: absolute;
-    inset: 0;
-  }
+.shadergradient-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.shadergradient-fallback {
+  position: absolute;
+  inset: 0;
+}
 </style>

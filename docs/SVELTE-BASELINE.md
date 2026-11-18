@@ -1,5 +1,11 @@
 # Legacy adapter compatibility baseline (F02)
 
+> Historical F02 evidence: commands and package-manager versions below describe
+> captured executions, not current runnable instructions. Preserve those rows
+> verbatim. The repository now requires Bun/Bunx; use the
+> [current browser guide](../tests/browser/README.md) for its single owned
+> `bun run test:e2e` preparation and matrix. Do not run the old alternatives.
+
 ## Evidence state and scope
 
 The fixture/harness sources in `tests/svelte/baseline` are implemented and exercised. **The corrected full v3 capture recorded 76 passing and 22 failing adapter scenarios, with 24 command/host/consumer rows unexercised within that index.** The first two infrastructure failures remain preserved separately. Source inspection, a build, the preexisting browser suite, and a browser feature capture are different evidence. A failing characterization is not converted into a passing regression reference.
@@ -106,9 +112,18 @@ Deterministic HDR responses exercise the real loaders, material, environment and
 
 React replaces its visual prop bag wholesale in query mode; Vue retains props for missing/invalid recognized values. React wireframe and `grainBlending` are not presumed functional; Vue does use those settings. React and Vue clock restart/modulo policies and camera rounding differ. The harness records each adapter independently rather than normalizing them. `relationships` describes observed image equality/differences for props/full-query, grain off/on, grain-blending endpoints and wireframe endpoints; it never forces a React no-op to look like Vue.
 
-## Existing consumer runtime recipes
+## Historical existing-consumer runtime recipes
 
-The isolated feature matrix is not a claim that every unchanged example app exposes runtime controls for every feature. Capture the real host routes separately. Start only the consumers needed, in separately owned terminals/services; keep their full output and stop those services after capture. These commands do not edit app sources:
+The table and command JSON below preserve the original pnpm-era reproduction
+recipe, not current execution instructions. They are non-runnable under current
+Bun-only policy; preserve exact command receipts, failures and hashes unchanged.
+For current workspace servers use `bun run --filter PACKAGE dev`; for prepared
+independent consumers use `bun --cwd DIR run dev`. The standalone Next app has no
+dev script: from its directory use `bunx --no-install next dev` with the required
+host/port arguments. Preparation/installs remain integration-owner prerequisites.
+The current root `bun run test:e2e` owns one preparation; never prepend another.
+Keep genuine Node compatibility captures on Node. Use Biome first for tooling
+checks; compiler/type checks are separate semantic checks, not formatter substitutes.
 
 | Consumer ID                      | Exact server command from repository root                                                         | URL                      |
 | -------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------ |

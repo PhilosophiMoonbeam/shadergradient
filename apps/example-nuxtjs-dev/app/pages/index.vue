@@ -12,14 +12,26 @@ import {
   presets,
   ShaderGradient,
   ShaderGradientCanvas,
+} from '@shadergradient/vue/webgpu'
+import type { RendererState } from '@shadergradient/vue/webgpu'
+import {
+  ShaderGradient as ClassicGradient,
+  ShaderGradientCanvas as ClassicCanvas,
 } from '@shadergradient/vue'
+import ClassicJournalScene from '../components/ClassicJournalScene'
+import SourceDesk from '../components/SourceDesk.vue'
+import EditorExtras from '../components/EditorExtras.vue'
+import { patchDemoSearchParams } from '../../../demo-query'
+import { resolveGradientSettings } from '@shadergradient/core'
 import JournalScene from '../components/JournalScene'
 import type {
   JournalSceneHandle,
   JournalSceneSnapshot,
   JournalSettings,
+  JournalObservation,
 } from '../components/JournalScene'
 import '../../../demo-studio.css'
+import '../studio.css'
 
 useHead({
   title: 'Scene Journal · Nuxt ShaderGradient',
@@ -33,10 +45,13 @@ useHead({
 })
 
 const presetNames = Object.keys(presets) as (keyof typeof presets)[]
+const route = useRoute()
+const initialPreset =
+  presetNames.find((name) => name === route.query.preset) ?? 'halo'
 
 function presetSettings(name: keyof typeof presets): JournalSettings {
   return {
-    ...presets.halo.props,
+    ...resolveGradientSettings(presets[name].props),
     ...presets[name].props,
     loop: 'off',
     loopDuration: 5,
@@ -49,17 +64,135 @@ function presetSettings(name: keyof typeof presets): JournalSettings {
   }
 }
 
+function neutralMaterialSettings(current: JournalSettings): JournalSettings {
+  return {
+    ...current,
+    control: 'props',
+    urlString: '',
+    cAzimuthAngle: 0,
+    cPolarAngle: 90,
+    cDistance: 8,
+    cameraZoom: current.shader === 'glass' ? 3.4 : 4,
+    positionX: 0,
+    positionY: 0,
+    positionZ: 0,
+    rotationX: 0,
+    rotationY: 0,
+    rotationZ: 0,
+    uStrength: current.shader === 'glass' ? 0.2 : 0.4,
+    uDensity: 1.1,
+    uFrequency: 5.5,
+    uAmplitude: current.shader === 'glass' ? 0.1 : 1.4,
+    // Reflection controls roughness; transmission is already physical and enabled.
+    reflection: current.shader === 'glass' ? 0.94 : 0.1,
+    wireframe: false,
+    zoomOut: false,
+    smoothTime: 0.05,
+    enableTransition: false,
+    lightType: current.shader === 'glass' ? 'env' : '3d',
+    envPreset: current.shader === 'glass' ? 'city' : current.envPreset,
+    // Cosmic adds authored caustics and emission: use a gentler studio light.
+    brightness: current.shader === 'cosmic' ? 0.35 : 1.2,
+    grain: 'off',
+    grainBlending: 1,
+    toggleAxis: false,
+    fov: 45,
+  }
+}
+
 // Nuxt state is request-local during SSR and survives a real away/back visit.
-const preset = useState<keyof typeof presets>('journal-preset', () => 'halo')
-const settings = useState<JournalSettings>('journal-settings', () =>
-  presetSettings('halo')
+const preset = useState<keyof typeof presets>(
+  'journal-preset',
+  () => initialPreset
 )
-const paused = useState('journal-paused', () => false)
-const customized = useState('journal-customized', () => false)
+let initializedNeutral = false
+const settings = useState<JournalSettings>('journal-settings', () => {
+  const original = presetSettings(initialPreset)
+  if (typeof route.query.scene === 'string')
+    return { ...original, control: 'query', urlString: route.query.scene }
+  // Only a fresh default request starts in the authored studio. Explicit
+  // preset URLs, hydrated payloads and retained journals keep their authority.
+  if (presetNames.some((name) => name === route.query.preset)) return original
+  initializedNeutral = true
+  return neutralMaterialSettings(original)
+})
+const paused = useState('journal-paused', () => route.query.paused === '1')
+const lane = useState<'modern' | 'classic'>('journal-lane', () =>
+  route.query.lane === 'classic' ? 'classic' : 'modern'
+)
+const backend = useState<'auto' | 'webgl2'>('journal-backend', () =>
+  route.query.backend === 'webgl2' ? 'webgl2' : 'auto'
+)
+const nativeState = ref<RendererState | null>(null)
+const observation = ref<JournalObservation | null>(null)
+function observeRenderer(value: RendererState) {
+  nativeState.value = value
+  if (
+    value.status === 'error' ||
+    value.status === 'unsupported' ||
+    value.status === 'lost'
+  ) {
+    rendererError.value = value.error.message
+    observation.value = null
+  }
+}
+function shareRoute() {
+  return navigateTo({
+    path: '/',
+    query: {
+      preset: preset.value,
+      paused: paused.value ? '1' : '0',
+      lane: lane.value,
+      backend: backend.value,
+      scene:
+        settings.value.control === 'query'
+          ? settings.value.urlString
+          : patchDemoSearchParams('', settings.value),
+    },
+  })
+}
+watch(
+  () => route.query.scene,
+  (value) => {
+    if (typeof value === 'string') {
+      // Populate the URL before handing it authority: the synchronous query
+      // observer must see the complete shared scene, not an empty query.
+      settings.value.urlString = value
+      settings.value.control = 'query'
+      customized.value = true
+      studyRecipe.value = null
+    }
+  }
+)
+watch([lane, backend], reloadScene)
+const customized = useState(
+  'journal-customized',
+  () => initializedNeutral || typeof route.query.scene === 'string'
+)
+const studyRecipe = useState<'neutral' | 'clear' | null>(
+  'journal-study-recipe',
+  () => (initializedNeutral ? 'neutral' : null)
+)
+const paletteBeforeClear = useState<Pick<
+  JournalSettings,
+  'color1' | 'color2' | 'color3'
+> | null>('journal-palette-before-clear', () => null)
 const reducedMotion = ref(false)
 const journalScene = ref<JournalSceneHandle | null>(null)
-const resumedTime = useState<number | null>('journal-rendered-time', () => null)
+const resumedTime = useState<number | null>(
+  'journal-raw-elapsed-time',
+  () => null
+)
+let sceneIdentity: symbol | undefined
+watch(
+  journalScene,
+  (scene) => {
+    if (scene) sceneIdentity = scene.identity
+  },
+  { flush: 'sync' }
+)
 let applyingPreset = false
+let studyCameraTarget: Partial<JournalSettings> | undefined
 const rendererState = ref<'initializing' | 'loading' | 'ready' | 'suspended'>(
   'initializing'
 )
@@ -68,16 +201,92 @@ const environmentError = ref('')
 const rendererError = ref('')
 const fatalRendererError = ref(false)
 const rendererKey = ref(0)
-const effectivePaused = computed(() => paused.value || reducedMotion.value)
-const animation = computed(() => (effectivePaused.value ? 'off' : 'on'))
+const elapsedTimeListener = computed(() => {
+  const scene = journalScene.value
+  const selectedLane = lane.value
+  const selectedBackend = backend.value
+  const selectedRenderer = rendererKey.value
+  return (elapsedTime: number) => {
+    if (
+      scene &&
+      journalScene.value === scene &&
+      lane.value === selectedLane &&
+      backend.value === selectedBackend &&
+      rendererKey.value === selectedRenderer
+    )
+      scene.recordElapsedTime(elapsedTime)
+  }
+})
+const effectivePaused = computed(
+  () =>
+    paused.value ||
+    reducedMotion.value ||
+    resolveGradientSettings(settings.value).animate === 'off'
+)
+const animation = computed<'off' | 'on'>(() =>
+  effectivePaused.value ? 'off' : 'on'
+)
+function changePause(event: Event) {
+  paused.value = (event.target as HTMLInputElement).checked
+  settings.value.animate = paused.value ? 'off' : 'on'
+  if (settings.value.control === 'query')
+    settings.value.urlString = patchDemoSearchParams(settings.value.urlString, {
+      animate: settings.value.animate,
+    })
+  customized.value = true
+}
+const renderSettings = computed(() => {
+  const resolved = resolveGradientSettings(settings.value)
+  return {
+    ...resolved,
+    animate: animation.value,
+    uTime: resumedTime.value ?? resolved.uTime,
+  }
+})
+watch(
+  () => resolveGradientSettings(settings.value).uTime,
+  () => {
+    resumedTime.value = null
+  }
+)
+watch(
+  () => [settings.value.control, settings.value.urlString] as const,
+  ([control], previous) => {
+    if (control !== 'query' || !previous) return
+    const current = resolveGradientSettings(settings.value)
+    const before = resolveGradientSettings({
+      ...settings.value,
+      control: previous[0],
+      urlString: previous[1],
+    })
+    // Sharing an unchanged clear study preserves its prior palette. A real
+    // query palette edit retires that provenance, even if colors later return.
+    if (
+      current.color1 !== before.color1 ||
+      current.color2 !== before.color2 ||
+      current.color3 !== before.color3
+    )
+      paletteBeforeClear.value = null
+    if (
+      cameraKeys.some((key) => current[key] !== before[key]) ||
+      current.type !== before.type ||
+      current.zoomOut !== before.zoomOut
+    )
+      studyCameraTarget = undefined
+  },
+  { flush: 'sync' }
+)
 const hasError = computed(
   () => !!(environmentError.value || rendererError.value)
 )
-const sceneTitle = computed(() =>
-  customized.value
+const sceneTitle = computed(() => {
+  if (studyRecipe.value === 'neutral')
+    return `Neutral material study · ${presets[preset.value].title} palette`
+  if (studyRecipe.value === 'clear') return 'Clear optics study'
+  return customized.value
     ? `Study after ${presets[preset.value].title}`
-    : presets[preset.value].title
-)
+    : `${presets[preset.value].title} · Core original`
+})
 const palette = computed(() => [
   settings.value.color1,
   settings.value.color2,
@@ -91,7 +300,12 @@ const status = computed(() => {
   if (environmentError.value) return 'HDR unavailable'
   if (rendererState.value === 'initializing')
     return 'Server palette · awaiting hydration'
-  if (rendererState.value === 'loading') return 'Initializing WebGL'
+  if (rendererState.value === 'loading')
+    return lane.value === 'classic'
+      ? 'Initializing classic WebGL'
+      : `Native ${
+          nativeState.value?.status ?? 'deferred'
+        } · awaiting selected output`
   if (rendererState.value === 'suspended')
     return 'Palette preview · scene offscreen'
   if (!environmentReady.value && settings.value.lightType === 'env')
@@ -104,6 +318,7 @@ const status = computed(() => {
 async function applyPreset(name: keyof typeof presets) {
   if (applyingPreset) return
   applyingPreset = true
+  studyCameraTarget = undefined
   const target = presetSettings(name)
   try {
     const actualCamera = journalScene.value?.readCamera()
@@ -118,6 +333,8 @@ async function applyPreset(name: keyof typeof presets) {
     resumedTime.value = null
     paused.value = target.animate === 'off'
     customized.value = false
+    studyRecipe.value = null
+    paletteBeforeClear.value = null
     await nextTick()
   } finally {
     applyingPreset = false
@@ -130,8 +347,14 @@ function selectPreset(event: Event) {
 }
 
 function markEdited(event: Event) {
-  if ((event.target as HTMLElement).id !== 'journal-preset')
-    customized.value = true
+  const id = (event.target as HTMLElement).id
+  // Preset input precedes its change event; do not rerender its controlled
+  // selection as a field edit before selectPreset receives the native value.
+  if (id === 'journal-preset') return
+  studyCameraTarget = undefined
+  studyRecipe.value = null
+  if (id.startsWith('journal-color-')) paletteBeforeClear.value = null
+  customized.value = true
 }
 const cameraKeys = [
   'cAzimuthAngle',
@@ -139,8 +362,19 @@ const cameraKeys = [
   'cDistance',
   'cameraZoom',
 ] as const
-function recordCamera(updates: Partial<JournalSettings>) {
-  if (applyingPreset) return
+function captureRendererError(error: unknown) {
+  rendererError.value =
+    error &&
+    typeof error === 'object' &&
+    'message' in error &&
+    typeof error.message === 'string'
+      ? error.message
+      : String(error)
+}
+function recordCamera(
+  updates: Partial<Pick<JournalSettings, (typeof cameraKeys)[number]>>
+) {
+  if (applyingPreset || studyCameraTarget) return
   let changed = false
   for (const key of cameraKeys) {
     const value = updates[key]
@@ -169,13 +403,43 @@ function initializeScene() {
 }
 
 function suspendScene(snapshot: JournalSceneSnapshot) {
-  if (snapshot.time !== undefined) resumedTime.value = snapshot.time
-  if (snapshot.camera) recordCamera(snapshot.camera)
+  if (snapshot.identity !== sceneIdentity) return
+  if (
+    snapshot.elapsedTime !== undefined &&
+    snapshot.declaredTime === renderSettings.value.uTime
+  )
+    resumedTime.value = snapshot.elapsedTime
+  // A retired canvas must not overwrite a newer authored camera with its
+  // predecessor/restored host pose, including an offscreen study CTA handover.
+  if (
+    snapshot.camera &&
+    snapshot.cameraSettings &&
+    cameraKeys.every(
+      (key) => snapshot.cameraSettings![key] === renderSettings.value[key]
+    )
+  )
+    recordCamera(snapshot.camera)
   rendererState.value = 'suspended'
   environmentReady.value = false
+  observation.value = null
 }
 
 function frame(ready: boolean) {
+  if (studyCameraTarget) {
+    const actual = journalScene.value?.readCamera()
+    if (
+      actual &&
+      cameraKeys.every((key) => {
+        const target = studyCameraTarget![key]
+        return (
+          target === undefined ||
+          (actual[key] !== undefined &&
+            Math.abs(actual[key]! - target) < 0.000001)
+        )
+      })
+    )
+      studyCameraTarget = undefined
+  }
   rendererState.value = 'ready'
   environmentReady.value = ready
 }
@@ -186,50 +450,150 @@ function reloadScene() {
   fatalRendererError.value = false
   environmentReady.value = false
   rendererState.value = 'loading'
+  observation.value = null
+  nativeState.value = null
   rendererKey.value++
 }
 
-function glassStudy() {
-  preset.value = 'halo'
-  settings.value = {
-    ...presetSettings('halo'),
-    shader: 'glass',
-    type: 'sphere',
-    color1: '#d9efff',
-    color2: '#f2e6d7',
-    color3: '#daf3e9',
-    positionX: 0,
-    positionY: 0,
-    positionZ: 0,
-    rotationX: 0,
-    rotationY: 0,
-    rotationZ: 0,
-    cAzimuthAngle: 0,
-    cPolarAngle: 90,
-    cDistance: 3.7,
-    cameraZoom: 3.7,
-    uStrength: 0.22,
-    uDensity: 1.2,
-    uSpeed: 0.2,
-    reflection: 0.96,
-    grain: 'off',
-    lightType: 'env',
-    envPreset: 'city',
+async function glassStudy() {
+  if (applyingPreset) return
+  applyingPreset = true
+  const current = resolveGradientSettings(settings.value)
+  const time =
+    journalScene.value?.readElapsedTime() ?? resumedTime.value ?? current.uTime
+  // Keep palette provenance separate from the deliberately white optics
+  // recipe, so leaving it cannot turn an opaque material into a white field.
+  if (
+    !paletteBeforeClear.value ||
+    current.color1 !== '#ffffff' ||
+    current.color2 !== '#e1f3ed' ||
+    current.color3 !== '#ffffff'
+  )
+    paletteBeforeClear.value = {
+      color1: current.color1,
+      color2: current.color2,
+      color3: current.color3,
+    }
+  try {
+    // Match preset adoption: retire an unfinished native pose before applying
+    // the authored camera, and ignore rest callbacks during the prop handover.
+    const actualCamera = journalScene.value?.readCamera()
+    if (actualCamera) {
+      Object.assign(settings.value, actualCamera)
+      await nextTick()
+    }
+    studyCameraTarget = {
+      cAzimuthAngle: 0,
+      cPolarAngle: 90,
+      cameraZoom: 3.4,
+    }
+    preset.value = 'halo'
+    settings.value = {
+      ...presetSettings('halo'),
+      shader: 'glass',
+      type: 'sphere',
+      color1: '#ffffff',
+      color2: '#e1f3ed',
+      color3: '#ffffff',
+      positionX: 0,
+      positionY: 0,
+      positionZ: 0,
+      rotationX: 0,
+      rotationY: 0,
+      rotationZ: 0,
+      cAzimuthAngle: 0,
+      cPolarAngle: 90,
+      // Sphere framing uses public zoom, not the plane-only distance control.
+      cDistance: 14,
+      cameraZoom: 3.4,
+      zoomOut: false,
+      fov: 45,
+      uStrength: 0.2,
+      uDensity: 1.2,
+      uAmplitude: 0.1,
+      uSpeed: 0.2,
+      reflection: 0.94,
+      grain: 'off',
+      lightType: 'env',
+      envPreset: 'city',
+      animate: current.animate,
+      uTime: time,
+      loop: current.loop,
+      loopDuration: current.loopDuration,
+      range: current.range,
+      rangeStart: current.rangeStart,
+      rangeEnd: current.rangeEnd,
+    }
+    customized.value = true
+    studyRecipe.value = 'clear'
+    await nextTick()
+  } finally {
+    applyingPreset = false
   }
-  customized.value = true
 }
 
-watch(
-  () => settings.value.shader,
-  (shader) => {
-    if (shader === 'glass') {
-      settings.value.lightType = 'env'
-      if ((settings.value.reflection ?? 0) < 0.8)
-        settings.value.reflection = 0.96
-      customized.value = true
-    }
+async function neutralMaterialStudy(
+  selection: Partial<Pick<JournalSettings, 'type' | 'shader'>> = {}
+) {
+  if (applyingPreset) return
+  applyingPreset = true
+  const current = { ...resolveGradientSettings(settings.value), ...selection }
+  if (selection.shader && selection.shader !== 'glass') {
+    if (
+      paletteBeforeClear.value &&
+      current.color1 === '#ffffff' &&
+      current.color2 === '#e1f3ed' &&
+      current.color3 === '#ffffff'
+    )
+      Object.assign(current, paletteBeforeClear.value)
+    paletteBeforeClear.value = null
   }
-)
+  const time =
+    journalScene.value?.readElapsedTime() ?? resumedTime.value ?? current.uTime
+  try {
+    // Adopt the live pose first so repeating an unchanged recipe also resets
+    // a drag whose damping/rest publication has not reached the props yet.
+    const actualCamera = journalScene.value?.readCamera()
+    if (actualCamera) {
+      Object.assign(settings.value, actualCamera)
+      await nextTick()
+    }
+    studyCameraTarget = {
+      cAzimuthAngle: 0,
+      cPolarAngle: 90,
+      ...(current.type === 'sphere'
+        ? { cameraZoom: current.shader === 'glass' ? 3.4 : 4 }
+        : { cDistance: 8 }),
+    }
+    // Only an explicit study action adopts resolved query values as props.
+    settings.value = neutralMaterialSettings({
+      ...settings.value,
+      ...current,
+      uTime: time,
+    })
+    customized.value = true
+    studyRecipe.value = 'neutral'
+    await nextTick()
+  } finally {
+    applyingPreset = false
+  }
+}
+
+function changeShape(event: Event) {
+  const type = (event.target as HTMLSelectElement).value
+  if (type === 'plane' || type === 'waterPlane' || type === 'sphere')
+    neutralMaterialStudy({ type })
+}
+function changeShader(event: Event) {
+  const shader = (event.target as HTMLSelectElement).value
+  if (
+    shader === 'defaults' ||
+    shader === 'positionMix' ||
+    shader === 'cosmic' ||
+    shader === 'glass'
+  )
+    neutralMaterialStudy({ shader })
+}
 watch(
   () => [settings.value.lightType, settings.value.envPreset],
   () => {
@@ -298,8 +662,16 @@ onScopeDispose(() => removePreference())
           <div class="studio-panel-header">
             <div>
               <p class="studio-eyebrow">
-                {{ customized ? 'Personal study' : 'Core preset' }} / live
-                canvas
+                {{
+                  studyRecipe === 'neutral'
+                    ? 'Authored neutral material study'
+                    : studyRecipe === 'clear'
+                    ? 'Authored clear optics study'
+                    : customized
+                    ? 'Personal study'
+                    : 'Original Core recipe'
+                }}
+                / live canvas
               </p>
               <h2>{{ sceneTitle }}</h2>
             </div>
@@ -319,19 +691,22 @@ onScopeDispose(() => removePreference())
               }}</span>
             </div>
             <ShaderGradientCanvas
-              v-if="!fatalRendererError"
-              :key="rendererKey"
+              v-if="lane === 'modern' && !fatalRendererError"
+              :key="`modern-${rendererKey}`"
               class="journal-canvas"
               pointer-events="auto"
+              :backend="backend"
+              @renderer-state="observeRenderer"
+              @error="captureRendererError"
               :fov="settings.fov ?? 45"
               :pixel-density="settings.pixelDensity ?? 1"
               style="width: 100%; height: 100%"
             >
               <ShaderGradient
-                v-bind="settings"
+                v-bind="renderSettings"
                 :animate="animation"
-                :u-time="resumedTime ?? settings.uTime"
                 @camera-update="recordCamera"
+                @elapsed-time-update="elapsedTimeListener"
                 @error="
                   environmentError =
                     'The HDR environment could not be loaded. The scene is not receiving its selected image-based lighting. Choose another environment or reload the scene.'
@@ -339,10 +714,12 @@ onScopeDispose(() => removePreference())
               />
               <JournalScene
                 ref="journalScene"
-                :settings="settings"
+                :settings="renderSettings"
                 :paused="effectivePaused"
                 :failed="hasError"
                 @frame="frame"
+                @camera-intent="studyCameraTarget = undefined"
+                @observation="observation = $event"
                 @initializing="initializeScene"
                 @suspended="suspendScene"
                 @failure="rendererError = $event"
@@ -356,8 +733,51 @@ onScopeDispose(() => removePreference())
                 />
               </template>
             </ShaderGradientCanvas>
+            <ClassicCanvas
+              v-else-if="!fatalRendererError"
+              :key="`classic-${rendererKey}`"
+              class="journal-canvas"
+              pointer-events="auto"
+              @error="captureRendererError"
+              :fov="settings.fov ?? 45"
+              :pixel-density="settings.pixelDensity ?? 1"
+              style="width: 100%; height: 100%"
+            >
+              <ClassicGradient
+                v-bind="renderSettings"
+                :animate="animation"
+                @camera-update="recordCamera"
+                @elapsed-time-update="elapsedTimeListener"
+                @error="
+                  environmentError =
+                    'The HDR environment could not be loaded. The scene is not receiving its selected image-based lighting. Choose another environment or reload the scene.'
+                "
+              />
+              <ClassicJournalScene
+                ref="journalScene"
+                :settings="renderSettings"
+                :paused="effectivePaused"
+                :failed="hasError"
+                @frame="frame"
+                @camera-intent="studyCameraTarget = undefined"
+                @observation="observation = $event"
+                @initializing="initializeScene"
+                @suspended="suspendScene"
+                @failure="rendererError = $event"
+                @restored="reloadScene"
+              />
+              <template #fallback>
+                <div
+                  class="journal-fallback"
+                  data-gradient-fallback
+                  :style="fallbackStyle"
+                />
+              </template>
+            </ClassicCanvas>
             <div class="journal-preview-label" aria-hidden="true">
-              <span>{{ settings.type }} / {{ settings.shader }}</span>
+              <span
+                >{{ renderSettings.type }} / {{ renderSettings.shader }}</span
+              >
               <span>{{
                 effectivePaused ? 'Still study' : 'Moving study'
               }}</span>
@@ -367,10 +787,10 @@ onScopeDispose(() => removePreference())
             <label class="studio-toggle" for="journal-pause"
               ><input
                 id="journal-pause"
-                v-model="paused"
+                :checked="effectivePaused"
                 type="checkbox"
                 :disabled="reducedMotion"
-                @input="markEdited"
+                @change="changePause"
               />
               Pause animation</label
             >
@@ -378,13 +798,13 @@ onScopeDispose(() => removePreference())
               System reduced motion is active. The scene stays still; your edits
               and resizes still render.
             </p>
-            <div class="journal-palette-strip" aria-label="Current palette">
+            <section class="journal-palette-strip" aria-label="Current palette">
               <span
                 v-for="(color, index) in palette"
                 :key="index"
                 :style="{ backgroundColor: color }"
               />
-            </div>
+            </section>
             <p>
               {{
                 customized
@@ -392,6 +812,21 @@ onScopeDispose(() => removePreference())
                   : 'Complete Core preset: color, geometry, camera, lighting and motion.'
               }}
             </p>
+          </div>
+          <div class="journal-native-observations studio-panel-footer">
+            <p v-if="observation">
+              Actual {{ observation.backend }} · {{ observation.width }} ×
+              {{ observation.height }} physical px · DPR {{ observation.dpr }} ·
+              frame {{ observation.sequence ?? 'not exposed' }} · generation
+              {{ observation.generation ?? 'not exposed' }}<br />Shader time
+              {{
+                observation.time === null
+                  ? 'unavailable'
+                  : observation.time.toFixed(3)
+              }}
+              · {{ observation.material }}<br />Camera {{ observation.camera }}
+            </p>
+            <p v-else>Native output has not been observed for this scene.</p>
           </div>
           <div v-if="hasError" class="studio-error journal-error" role="alert">
             <p v-if="rendererError">{{ rendererError }}</p>
@@ -416,10 +851,40 @@ onScopeDispose(() => removePreference())
             <p class="studio-eyebrow">The editing desk</p>
             <h2>Make it your own.</h2>
           </div>
+          <fieldset>
+            <legend>Renderer / public entry</legend>
+            <label class="studio-field"
+              >Rendering lane<select v-model="lane">
+                <option value="modern">
+                  Modern · @shadergradient/vue/webgpu
+                </option>
+                <option value="classic">
+                  Preserved classic · @shadergradient/vue root
+                </option>
+              </select></label
+            >
+            <label v-if="lane === 'modern'" class="studio-field"
+              >Requested backend<select v-model="backend">
+                <option value="auto">
+                  Auto · WebGPU first
+                </option>
+                <option value="webgl2">Common WebGL2</option>
+              </select></label
+            >
+            <p class="studio-copy">
+              Auto prefers WebGPU, with common WebGL2 fallback. The observation
+              reports the actual backend, not the request.
+            </p>
+          </fieldset>
           <label class="studio-field" for="journal-preset">
-            Starting preset
+            Original Core preset
             <select id="journal-preset" :value="preset" @change="selectPreset">
-              <option v-for="(item, name) in presets" :key="name" :value="name">
+              <option
+                v-for="(item, name) in presets"
+                :key="name"
+                :value="name"
+                :selected="name === preset"
+              >
                 {{ item.title }}
               </option>
             </select>
@@ -428,7 +893,11 @@ onScopeDispose(() => removePreference())
             <legend>01 / Form &amp; material</legend>
             <label class="studio-field" for="journal-shape">
               Shape
-              <select id="journal-shape" v-model="settings.type">
+              <select
+                id="journal-shape"
+                :value="renderSettings.type"
+                @change="changeShape"
+              >
                 <option value="plane">Plane</option>
                 <option value="waterPlane">Water plane</option>
                 <option value="sphere">Sphere</option>
@@ -436,13 +905,35 @@ onScopeDispose(() => removePreference())
             </label>
             <label class="studio-field" for="journal-shader">
               Shader
-              <select id="journal-shader" v-model="settings.shader">
+              <select
+                id="journal-shader"
+                :value="renderSettings.shader"
+                @change="changeShader"
+              >
                 <option value="defaults">Default</option>
                 <option value="positionMix">Position mix</option>
                 <option value="cosmic">Cosmic</option>
                 <option value="glass">Glass</option>
               </select>
             </label>
+            <button
+              class="studio-button-secondary"
+              type="button"
+              @click="neutralMaterialStudy()"
+            >
+              Neutral material study
+            </button>
+            <p class="studio-copy">
+              Shape and shader selections open an authored neutral material
+              study, not an unchanged Core preset. The same recipe starts a
+              fresh journal. It resets camera, transforms, deformation, lighting
+              and grain for the selected combination. Apart from your deliberate
+              shape or shader selection, palette and playback (pause, time,
+              speed, loop and range) stay unchanged. Cosmic uses gentler studio
+              lighting to reveal its emissive patterns; glass uses a smooth,
+              palette-tinted surface and city HDR reflections. Plane forms
+              remain open sheets, not closed lenses.
+            </p>
           </fieldset>
           <fieldset>
             <legend>02 / Three-color palette</legend>
@@ -539,6 +1030,28 @@ onScopeDispose(() => removePreference())
               Film grain</label
             >
           </fieldset>
+          <EditorExtras :settings="settings" />
+          <label class="studio-field"
+            >Field of view<input
+              v-model.number="settings.fov"
+              type="range"
+              min="20"
+              max="90"
+          /></label>
+          <label class="studio-field"
+            >Canvas pixel density<select v-model.number="settings.pixelDensity">
+              <option :value="1">1×</option>
+              <option :value="1.5">1.5×</option>
+              <option :value="2">2×</option>
+            </select></label
+          >
+          <button
+            class="studio-button-secondary"
+            type="button"
+            @click="shareRoute"
+          >
+            Keep this study in the URL
+          </button>
           <div class="studio-actions">
             <button
               class="studio-button-secondary"
@@ -550,6 +1063,7 @@ onScopeDispose(() => removePreference())
           </div>
         </form>
       </section>
+      <SourceDesk :settings="settings" :reduced-motion="reducedMotion" />
 
       <section
         class="studio-section journal-observation"
@@ -573,9 +1087,9 @@ onScopeDispose(() => removePreference())
             glass lenses.
           </p>
           <p v-else>
-            Each preset brings its own camera, deformation, lighting and
-            palette. Try a different form without changing its colors, then
-            pause the movement to see where one hue gives way to another.
+            Shape and shader selections use the neutral material study while
+            keeping your palette and playback. Choose an original Core preset to
+            restore its complete authored camera, lighting and deformation.
           </p>
           <p>
             Drag to orbit and scroll to zoom. Pausing holds shader time, not the
@@ -583,16 +1097,23 @@ onScopeDispose(() => removePreference())
             again once the camera settles.
           </p>
           <p>
+            The separate clear optics study is an authored white-and-pale
+            sphere, not an unchanged Core preset. It keeps your pause, time,
+            loop and range controls. Leaving its unedited white palette for a
+            non-glass shader restores your pre-study colors; deliberately edited
+            colors are kept.
+          </p>
+          <p>
             The palette shown before hydration is an intentional CSS fallback,
-            not proof of WebGL. “Rendered” is reported only after the real
-            renderer draws the SDK scene; HDR readiness is tracked separately.
+            not proof of GPU output. Native output observations follow a genuine
+            selected final frame; HDR readiness is tracked separately.
           </p>
           <button
             class="studio-button-secondary"
             type="button"
             @click="glassStudy"
           >
-            Open the glass study ↗
+            Open the clear optics study ↗
           </button>
         </div>
       </section>
@@ -609,7 +1130,11 @@ onScopeDispose(() => removePreference())
               Pick a starting point.
             </h2>
           </div>
-          <p class="studio-copy">A complete scene, not just a color swatch.</p>
+          <p class="studio-copy">
+            Exact original recipes, not neutral conversions. Cotton Candy is
+            intentionally very soft pastel; Cosmic Water is intentionally
+            high-key. These original design limits are not corrected here.
+          </p>
         </div>
         <div class="studio-cards journal-preset-grid">
           <button

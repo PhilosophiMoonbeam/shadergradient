@@ -1,0 +1,2483 @@
+diff --git a/dist/build/collect-build-traces.js b/dist/build/collect-build-traces.js
+index 7aedde71b1fc0944aba08303fa1bc674843eaa17..34d740810631c9d335dc88f8c76c56b585667817 100644
+--- a/dist/build/collect-build-traces.js
++++ b/dist/build/collect-build-traces.js
+@@ -106,7 +106,7 @@ async function collectBuildTraces({ dir, config, distDir, pageInfos, staticPages
+     const startTime = Date.now();
+     debug("starting build traces");
+     let turboTasksForTrace;
+-    let bindings = await (0, _swc.loadBindings)();
++    let bindings = await (0, _swc.loadBindings)(undefined, dir);
+     const runTurbotrace = async function() {
+         if (!config.experimental.turbotrace || !buildTraceContext) {
+             return;
+diff --git a/dist/build/index.js b/dist/build/index.js
+index 2a4eef33806d9a55bce109bf1df07a058db37790..17abcb2d4498adceb1f780fb04627b8d294b9cdd 100644
+--- a/dist/build/index.js
++++ b/dist/build/index.js
+@@ -359,6 +359,7 @@ async function build(dir, reactProductionProfiling = false, debugOutput = false,
+                         // Log for next.config loading process
+                         silent: false
+                     }), turborepoAccessTraceResult));
++            if (!isGenerateMode) await (0, _swc.loadBindings)(config.experimental.useWasmBinary, dir);
+             process.env.NEXT_DEPLOYMENT_ID = config.deploymentId || "";
+             _buildcontext.NextBuildContext.config = config;
+             let configOutDir = "out";
+@@ -747,7 +748,7 @@ async function build(dir, reactProductionProfiling = false, debugOutput = false,
+                     isDev: false
+                 });
+                 const startTime = process.hrtime();
+-                const bindings = await (0, _swc.loadBindings)(config == null ? void 0 : (_config_experimental = config.experimental) == null ? void 0 : _config_experimental.useWasmBinary);
++                const bindings = await (0, _swc.loadBindings)(config == null ? void 0 : (_config_experimental = config.experimental) == null ? void 0 : _config_experimental.useWasmBinary, dir);
+                 const dev = false;
+                 const project = await bindings.turbo.createProject({
+                     projectPath: dir,
+diff --git a/dist/build/jest/jest.js b/dist/build/jest/jest.js
+index 9740d4548f8c488be357323ec077482c49cef6d1..0f6962eba5a70565bc32624a9c89c0296ac9e0d8 100644
+--- a/dist/build/jest/jest.js
++++ b/dist/build/jest/jest.js
+@@ -132,7 +132,7 @@ function nextJest(options = {}) {
+             // Ensure provided async config is supported
+             const resolvedJestConfig = (typeof customJestConfig === "function" ? await customJestConfig() : customJestConfig) ?? {};
+             // eagerly load swc bindings instead of waiting for transform calls
+-            await (0, _swc.loadBindings)(nextConfig == null ? void 0 : (_nextConfig_experimental = nextConfig.experimental) == null ? void 0 : _nextConfig_experimental.useWasmBinary);
++            await (0, _swc.loadBindings)(nextConfig == null ? void 0 : (_nextConfig_experimental = nextConfig.experimental) == null ? void 0 : _nextConfig_experimental.useWasmBinary, options.dir ? (0, _path.resolve)(options.dir) : process.cwd());
+             if (_swc.lockfilePatchPromise.cur) {
+                 await _swc.lockfilePatchPromise.cur;
+             }
+diff --git a/dist/build/swc/index.d.ts b/dist/build/swc/index.d.ts
+index a86ea8357119b8d90fd3bd73e6128076d855dc59..e5737a0d23f0768e41c0360d87bbe8aa9aa875a4 100644
+--- a/dist/build/swc/index.d.ts
++++ b/dist/build/swc/index.d.ts
+@@ -42,7 +42,7 @@ export interface Binding {
+         };
+     };
+ }
+-export declare function loadBindings(useWasmBinary?: boolean): Promise<Binding>;
++export declare function loadBindings(useWasmBinary?: boolean, projectDirectory?: string): Promise<Binding>;
+ export interface ProjectOptions {
+     /**
+      * A root path from which all files must be nested under. Trying to access
+@@ -308,10 +308,10 @@ export type WrittenEndpoint = {
+     serverPaths: ServerPath[];
+     config: EndpointConfig;
+ };
+-export declare function isWasm(): Promise<boolean>;
+-export declare function transform(src: string, options?: any): Promise<any>;
++export declare function isWasm(projectDirectory?: string): Promise<boolean>;
++export declare function transform(src: string, options?: any, projectDirectory?: string): Promise<any>;
+ export declare function transformSync(src: string, options?: any): any;
+-export declare function minify(src: string, options: any): Promise<string>;
++export declare function minify(src: string, options: any, projectDirectory?: string): Promise<string>;
+ export declare function minifySync(src: string, options: any): string;
+ export declare function parse(src: string, options: any): Promise<any>;
+ export declare function getBinaryMetadata(): {
+diff --git a/dist/build/swc/index.js b/dist/build/swc/index.js
+index d3ba7920fac04a6c5da5762cf87c86b9e4c2895f..b5cd986b33a7e7c0d80ab948bf159b61f9c537ab 100644
+--- a/dist/build/swc/index.js
++++ b/dist/build/swc/index.js
+@@ -221,7 +221,7 @@ let swcTraceFlushGuard;
+ let swcHeapProfilerFlushGuard;
+ let downloadNativeBindingsPromise = undefined;
+ const lockfilePatchPromise = {};
+-async function loadBindings(useWasmBinary = false) {
++async function loadBindings(useWasmBinary = false, projectDirectory = process.cwd()) {
+     // Increase Rust stack size as some npm packages being compiled need more than the default.
+     if (!process.env.RUST_MIN_STACK) {
+         process.env.RUST_MIN_STACK = "8388608";
+@@ -240,11 +240,11 @@ async function loadBindings(useWasmBinary = false) {
+         // @ts-ignore
+         process.stderr._handle.setBlocking == null ? void 0 : process.stderr._handle.setBlocking.call(process.stderr._handle, true);
+     }
+-    pendingBindings = new Promise(async (resolve, _reject)=>{
++    pendingBindings = (async ()=>{
+         if (!lockfilePatchPromise.cur) {
+             // always run lockfile check once so that it gets patched
+             // even if it doesn't fail to load locally
+-            lockfilePatchPromise.cur = (0, _patchincorrectlockfile.patchIncorrectLockfile)(process.cwd()).catch(console.error);
++            lockfilePatchPromise.cur = (0, _patchincorrectlockfile.patchIncorrectLockfile)(projectDirectory).catch(console.error);
+         }
+         let attempts = [];
+         const disableWasmFallback = process.env.NEXT_DISABLE_SWC_WASM;
+@@ -256,9 +256,9 @@ async function loadBindings(useWasmBinary = false) {
+         }
+         if (shouldLoadWasmFallbackFirst) {
+             lastNativeBindingsLoadErrorCode = "unsupported_target";
+-            const fallbackBindings = await tryLoadWasmWithFallback(attempts);
++            const fallbackBindings = await tryLoadWasmWithFallback(attempts, projectDirectory);
+             if (fallbackBindings) {
+-                return resolve(fallbackBindings);
++                return fallbackBindings;
+             }
+         }
+         // Trickle down loading `fallback` bindings:
+@@ -270,35 +270,39 @@ async function loadBindings(useWasmBinary = false) {
+         // with other reasons than `ERR_MODULE_NOT_FOUND`.
+         // - Lastly, falls back to wasm binding where possible.
+         try {
+-            return resolve(loadNative());
++            return loadNative();
+         } catch (a) {
+             if (Array.isArray(a) && a.every((m)=>m.includes("it was not installed"))) {
+-                let fallbackBindings = await tryLoadNativeWithFallback(attempts);
++                let fallbackBindings = await tryLoadNativeWithFallback(attempts, projectDirectory);
+                 if (fallbackBindings) {
+-                    return resolve(fallbackBindings);
++                    return fallbackBindings;
+                 }
+             }
+             attempts = attempts.concat(a);
+         }
+         logLoadFailure(attempts, true);
+-    });
++        const failure = new Error(`Failed to load SWC binary for ${PlatformName}/${ArchName}.`, { cause: attempts });
++        failure.code = "NEXT_SWC_LOAD_FAILURE";
++        failure.nativeBindingsErrorCode = lastNativeBindingsLoadErrorCode;
++        throw failure;
++    })();
+     return pendingBindings;
+ }
+-async function tryLoadNativeWithFallback(attempts) {
++async function tryLoadNativeWithFallback(attempts, projectDirectory) {
+     const nativeBindingsDirectory = _path.default.join(_path.default.dirname(require.resolve("next/package.json")), "next-swc-fallback");
+     if (!downloadNativeBindingsPromise) {
+-        downloadNativeBindingsPromise = (0, _downloadswc.downloadNativeNextSwc)(nextVersion, nativeBindingsDirectory, triples.map((triple)=>triple.platformArchABI));
++        downloadNativeBindingsPromise = (0, _downloadswc.downloadNativeNextSwc)(nextVersion, nativeBindingsDirectory, triples.map((triple)=>triple.platformArchABI), projectDirectory);
+     }
+     await downloadNativeBindingsPromise;
+     try {
+         let bindings = loadNative(nativeBindingsDirectory);
+         return bindings;
+     } catch (a) {
+-        attempts.concat(a);
++        attempts.push(...(Array.isArray(a) ? a : [a]));
+     }
+     return undefined;
+ }
+-async function tryLoadWasmWithFallback(attempts) {
++async function tryLoadWasmWithFallback(attempts, projectDirectory) {
+     try {
+         let bindings = await loadWasm("");
+         // @ts-expect-error TODO: this event has a wrong type.
+@@ -317,7 +321,7 @@ async function tryLoadWasmWithFallback(attempts) {
+         // x-ref: https://github.com/nodejs/modules/issues/307
+         const wasmDirectory = _path.default.join(_path.default.dirname(require.resolve("next/package.json")), "wasm");
+         if (!downloadWasmPromise) {
+-            downloadWasmPromise = (0, _downloadswc.downloadWasmSwc)(nextVersion, wasmDirectory);
++            downloadWasmPromise = (0, _downloadswc.downloadWasmSwc)(nextVersion, wasmDirectory, "nodejs", projectDirectory);
+         }
+         await downloadWasmPromise;
+         let bindings = await loadWasm(wasmDirectory);
+@@ -333,6 +337,7 @@ async function tryLoadWasmWithFallback(attempts) {
+         }
+         return bindings;
+     } catch (a) {
++        if (a && a.acquisitionAborted) throw a;
+         attempts = attempts.concat(a);
+     }
+ }
+@@ -884,20 +889,20 @@ function getMdxOptions(options = {}) {
+ function toBuffer(t) {
+     return Buffer.from(JSON.stringify(t));
+ }
+-async function isWasm() {
+-    let bindings = await loadBindings();
++async function isWasm(projectDirectory = process.cwd()) {
++    let bindings = await loadBindings(undefined, projectDirectory);
+     return bindings.isWasm;
+ }
+-async function transform(src, options) {
+-    let bindings = await loadBindings();
++async function transform(src, options, projectDirectory = process.cwd()) {
++    let bindings = await loadBindings(undefined, projectDirectory);
+     return bindings.transform(src, options);
+ }
+ function transformSync(src, options) {
+     let bindings = loadBindingsSync();
+     return bindings.transformSync(src, options);
+ }
+-async function minify(src, options) {
+-    let bindings = await loadBindings();
++async function minify(src, options, projectDirectory = process.cwd()) {
++    let bindings = await loadBindings(undefined, projectDirectory);
+     return bindings.minify(src, options);
+ }
+ function minifySync(src, options) {
+diff --git a/dist/build/webpack/loaders/lightningcss-loader/src/loader.js b/dist/build/webpack/loaders/lightningcss-loader/src/loader.js
+index 83c4ecafa9340e552da9bb1a32b824edf7940f3d..14b938158000027db710f5bd0f48cd25c8c59b67 100644
+--- a/dist/build/webpack/loaders/lightningcss-loader/src/loader.js
++++ b/dist/build/webpack/loaders/lightningcss-loader/src/loader.js
+@@ -242,7 +242,7 @@ async function LightningCssLoader(source, prevMap) {
+         });
+     }
+     const { loadBindings } = require("next/dist/build/swc");
+-    const transform = (implementation == null ? void 0 : implementation.transformCss) ?? (await loadBindings()).css.lightning.transform;
++    const transform = (implementation == null ? void 0 : implementation.transformCss) ?? (await loadBindings(undefined, this.rootContext)).css.lightning.transform;
+     const replacedUrls = new Map();
+     const icssReplacedUrls = new Map();
+     const replacedImportUrls = new Map();
+diff --git a/dist/build/webpack/loaders/lightningcss-loader/src/minify.js b/dist/build/webpack/loaders/lightningcss-loader/src/minify.js
+index df80f09e3d1a95199d403ba8fe0775c18778cf20..d0e7cc2fdd4e6e5f76151eaf80795c34cde1a139 100644
+--- a/dist/build/webpack/loaders/lightningcss-loader/src/minify.js
++++ b/dist/build/webpack/loaders/lightningcss-loader/src/minify.js
+@@ -51,7 +51,7 @@ class LightningCssMinifyPlugin {
+         const { options: { devtool } } = compilation.compiler;
+         if (!this.transform) {
+             const { loadBindings } = require("next/dist/build/swc");
+-            this.transform = (await loadBindings()).css.lightning.transform;
++            this.transform = (await loadBindings(undefined, compilation.compiler.context)).css.lightning.transform;
+         }
+         const sourcemap = this.options.sourceMap === undefined ? devtool && devtool.includes("source-map") : this.options.sourceMap;
+         const { include, exclude, test: testRegExp, targets: userTargets, ...transformOptions } = this.options;
+diff --git a/dist/build/webpack/loaders/next-swc-loader.js b/dist/build/webpack/loaders/next-swc-loader.js
+index b550d23c1a8c3bdb2dda7391d844d1137fa0baab..c914ab295bb77272a7b9518ee65658d7bb5a5c09 100644
+--- a/dist/build/webpack/loaders/next-swc-loader.js
++++ b/dist/build/webpack/loaders/next-swc-loader.js
+@@ -168,7 +168,7 @@ async function loaderTransform(parentTrace, source, inputSourceMap) {
+         programmaticOptions.jsc.transform.react.development = this.mode === "development";
+     }
+     const swcSpan = parentTrace.traceChild("next-swc-transform");
+-    return swcSpan.traceAsyncFn(()=>(0, _swc.transform)(source, programmaticOptions).then((output)=>{
++    return swcSpan.traceAsyncFn(()=>(0, _swc.transform)(source, programmaticOptions, rootDir).then((output)=>{
+             if (output.eliminatedPackages && this.eliminatedPackages) {
+                 for (const pkg of JSON.parse(output.eliminatedPackages)){
+                     this.eliminatedPackages.add(pkg);
+@@ -188,7 +188,7 @@ function pitch() {
+     (async ()=>{
+         if (// if it might be excluded/no-op we can't use pitch loader
+         !shouldMaybeExclude && // TODO: investigate swc file reading in PnP mode?
+-        !process.versions.pnp && !EXCLUDED_PATHS.test(this.resourcePath) && this.loaders.length - 1 === this.loaderIndex && (0, _path.isAbsolute)(this.resourcePath) && !await (0, _swc.isWasm)()) {
++        !process.versions.pnp && !EXCLUDED_PATHS.test(this.resourcePath) && this.loaders.length - 1 === this.loaderIndex && (0, _path.isAbsolute)(this.resourcePath) && !await (0, _swc.isWasm)(loaderOptions.rootDir || this.rootContext)) {
+             const loaderSpan = this.currentTraceSpan.traceChild("next-swc-loader");
+             this.addDependency(this.resourcePath);
+             return loaderSpan.traceAsyncFn(()=>loaderTransform.call(this, loaderSpan));
+diff --git a/dist/build/webpack/plugins/next-trace-entrypoints-plugin.js b/dist/build/webpack/plugins/next-trace-entrypoints-plugin.js
+index 043eb2e1af9ecacd828515102a1feda106698cd6..60b533a15f7e858043c638f2e20545d8ef3aec9f 100644
+--- a/dist/build/webpack/plugins/next-trace-entrypoints-plugin.js
++++ b/dist/build/webpack/plugins/next-trace-entrypoints-plugin.js
+@@ -310,7 +310,7 @@ class TraceEntryPointsPlugin {
+                 // loader contents as it should be able to capture
+                 // fs usage in final chunks instead
+                 if (this.turbotrace) {
+-                    let binding = await (0, _swc.loadBindings)();
++                    let binding = await (0, _swc.loadBindings)(undefined, this.rootDir);
+                     if (!(binding == null ? void 0 : binding.isWasm) && typeof binding.turbo.startTrace === "function") {
+                         return;
+                     }
+diff --git a/dist/build/webpack/plugins/terser-webpack-plugin/src/index.js b/dist/build/webpack/plugins/terser-webpack-plugin/src/index.js
+index 9d786ce222bf32e47ec8128c505e8715ee854afa..fbb888c797d96e317686dc9ae23ac05eb5572b1e 100644
+--- a/dist/build/webpack/plugins/terser-webpack-plugin/src/index.js
++++ b/dist/build/webpack/plugins/terser-webpack-plugin/src/index.js
+@@ -157,7 +157,7 @@ class TerserPlugin {
+                                 output: {
+                                     comments: false
+                                 }
+-                            });
++                            }, compiler.context);
+                             return result;
+                         }
+                     };
+diff --git a/dist/build/webpack-build/impl.js b/dist/build/webpack-build/impl.js
+index 61256a3aebb279d7b1ee6f4e6723e36ccf59e4b5..41b0f82c5175c3d8257376e32265d28c04ac28fa 100644
+--- a/dist/build/webpack-build/impl.js
++++ b/dist/build/webpack-build/impl.js
+@@ -36,6 +36,7 @@ const _constants1 = require("../../lib/constants");
+ const _nexttraceentrypointsplugin = require("../webpack/plugins/next-trace-entrypoints-plugin");
+ const _debug = /*#__PURE__*/ _interop_require_default(require("next/dist/compiled/debug"));
+ const _storage = require("../../telemetry/storage");
++const { loadBindings } = require("../swc");
+ function _interop_require_default(obj) {
+     return obj && obj.__esModule ? obj : {
+         default: obj
+@@ -100,6 +101,7 @@ async function webpackBuildImpl(compilerName) {
+     const nextBuildSpan = _buildcontext.NextBuildContext.nextBuildSpan;
+     const dir = _buildcontext.NextBuildContext.dir;
+     const config = _buildcontext.NextBuildContext.config;
++    await loadBindings(config.experimental.useWasmBinary, dir);
+     const runWebpackSpan = nextBuildSpan.traceChild("run-webpack-compiler");
+     const entrypoints = await nextBuildSpan.traceChild("create-entrypoints").traceAsyncFn(()=>(0, _entries.createEntrypoints)({
+             buildId: _buildcontext.NextBuildContext.buildId,
+diff --git a/dist/build/webpack-config.js b/dist/build/webpack-config.js
+index 22b46edc5ee245376f354860ac82284594aa365a..28328529a9aeef8aa2da6883e81fc3c1286b3c7b 100644
+--- a/dist/build/webpack-config.js
++++ b/dist/build/webpack-config.js
+@@ -333,7 +333,7 @@ async function getBaseWebpackConfig(dir, { buildId, encryptionKey, config, compi
+     }
+     // eagerly load swc bindings instead of waiting for transform calls
+     if (!babelConfigFile && isClient) {
+-        await (0, _swc.loadBindings)(config.experimental.useWasmBinary);
++        await (0, _swc.loadBindings)(config.experimental.useWasmBinary, dir);
+     }
+     // since `pages` doesn't always bundle by default we need to
+     // auto-include optimizePackageImports in transpilePackages
+diff --git a/dist/cli/next-dev.js b/dist/cli/next-dev.js
+index f7a7240f1d73be303d7681831c3d6bfb1dc56028..e7f3517abffe43a1b7e95e015c6cc5f208ec8c65 100644
+--- a/dist/cli/next-dev.js
++++ b/dist/cli/next-dev.js
+@@ -27,7 +27,7 @@ const _env = require("@next/env");
+ const _child_process = require("child_process");
+ const _getreservedport = require("../lib/helpers/get-reserved-port");
+ const _os = /*#__PURE__*/ _interop_require_default(require("os"));
+-const _nodeevents = require("node:events");
++const { cancelBunSwcAcquisition } = require("../lib/download-swc");
+ function _interop_require_default(obj) {
+     return obj && obj.__esModule ? obj : {
+         default: obj
+@@ -81,37 +81,91 @@ let isTurboSession = false;
+ let traceUploadUrl;
+ let sessionStopHandled = false;
+ let sessionStarted = Date.now();
+-const handleSessionStop = async (signal)=>{
+-    if (child == null ? void 0 : child.pid) child.kill(signal ?? 0);
++async function stopDevWorker(worker, signal, allowPreInitInterrupt = false) {
++    const alive = ()=>worker.exitCode === null && worker.signalCode === null;
++    // A pre-options Linux SIGINT can terminate the OS child before any worker JavaScript runs.
++    const cleanExit = (code, exitSignal)=>code === 0 && exitSignal === null ||
++        allowPreInitInterrupt && (code === null && exitSignal === "SIGINT" || code === 130 && exitSignal === null);
++    if (!alive()) return cleanExit(worker.exitCode, worker.signalCode);
++    let workerWillExit = false;
++    const acknowledged = await new Promise((resolve)=>{
++        const finish = (ok)=>{
++            clearTimeout(timer);
++            worker.removeListener("message", onMessage);
++            worker.removeListener("exit", onExit);
++            resolve(ok);
++        };
++        const onMessage = (message)=>{
++            if (message && typeof message === "object" && message.nextWorkerShutdownComplete) {
++                workerWillExit = message.nextWorkerShutdownWillExit === true;
++                finish(!message.nextWorkerShutdownError);
++            }
++        };
++        const onExit = (code, exitSignal)=>finish(cleanExit(code, exitSignal));
++        const timer = setTimeout(()=>finish(false), 5000);
++        worker.on("message", onMessage);
++        worker.once("exit", onExit);
++        if (worker.connected) worker.send({ nextWorkerShutdown: true }, (error)=>{ if (error && !allowPreInitInterrupt) finish(false); });
++        else if (!allowPreInitInterrupt) finish(false);
++    });
++    if (!alive()) return acknowledged && cleanExit(worker.exitCode, worker.signalCode);
++    const stopped = await new Promise((resolve)=>{
++        const finish = (ok)=>{
++            clearTimeout(timer);
++            worker.removeListener("exit", onExit);
++            resolve(ok);
++        };
++        const onExit = (code, exitSignal)=>finish(cleanExit(code, exitSignal));
++        const timer = setTimeout(()=>{
++            if (alive()) worker.kill("SIGKILL");
++            finish(false);
++        }, 5000);
++        worker.once("exit", onExit);
++        if (!workerWillExit) worker.kill(signal || "SIGTERM");
++    });
++    return acknowledged && stopped;
++}
++const handleSessionStop = async (signal, exitCode = 0)=>{
+     if (sessionStopHandled) return;
+     sessionStopHandled = true;
+-    if ((child == null ? void 0 : child.pid) && child.exitCode === null && child.signalCode === null) {
+-        await (0, _nodeevents.once)(child, "exit").catch(()=>{});
+-    }
+     try {
+-        const { eventCliSessionStopped } = require("../telemetry/events/session-stopped");
+-        config = config || await (0, _config.default)(_constants.PHASE_DEVELOPMENT_SERVER, dir);
+-        let telemetry = _shared.traceGlobals.get("telemetry") || new _storage.Telemetry({
+-            distDir: _path.default.join(dir, config.distDir)
+-        });
+-        let pagesDir = !!_shared.traceGlobals.get("pagesDir");
+-        let appDir = !!_shared.traceGlobals.get("appDir");
+-        if (typeof _shared.traceGlobals.get("pagesDir") === "undefined" || typeof _shared.traceGlobals.get("appDir") === "undefined") {
+-            const pagesResult = (0, _findpagesdir.findPagesDir)(dir);
+-            appDir = !!pagesResult.appDir;
+-            pagesDir = !!pagesResult.pagesDir;
++        await cancelBunSwcAcquisition();
++    } catch (error) {
++        console.error(error);
++        exitCode = 1;
++    }
++    if (child && (signal || child.exitCode === null && child.signalCode === null)) {
++        const allowPreInitInterrupt = process.platform === "linux" && signal === "SIGINT" && exitCode === 0 && child.nextWorkerOptionsSent === false;
++        if (!await stopDevWorker(child, signal, allowPreInitInterrupt)) {
++            _log.warn("Dev worker shutdown did not complete cleanly before its deadline.");
++            exitCode = 1;
++        }
++    }
++    if (config) {
++        try {
++            const { eventCliSessionStopped } = require("../telemetry/events/session-stopped");
++            let telemetry = _shared.traceGlobals.get("telemetry") || new _storage.Telemetry({
++                distDir: _path.default.join(dir, config.distDir)
++            });
++            let pagesDir = !!_shared.traceGlobals.get("pagesDir");
++            let appDir = !!_shared.traceGlobals.get("appDir");
++            if (typeof _shared.traceGlobals.get("pagesDir") === "undefined" || typeof _shared.traceGlobals.get("appDir") === "undefined") {
++                const pagesResult = (0, _findpagesdir.findPagesDir)(dir);
++                appDir = !!pagesResult.appDir;
++                pagesDir = !!pagesResult.pagesDir;
++            }
++            telemetry.record(eventCliSessionStopped({
++                cliCommand: "dev",
++                turboFlag: isTurboSession,
++                durationMilliseconds: Date.now() - sessionStarted,
++                pagesDir,
++                appDir
++            }), true);
++            telemetry.flushDetached("dev", dir);
++        } catch (_) {
++        // errors here aren't actionable so don't add
++        // noise to the output
+         }
+-        telemetry.record(eventCliSessionStopped({
+-            cliCommand: "dev",
+-            turboFlag: isTurboSession,
+-            durationMilliseconds: Date.now() - sessionStarted,
+-            pagesDir,
+-            appDir
+-        }), true);
+-        telemetry.flushDetached("dev", dir);
+-    } catch (_) {
+-    // errors here aren't actionable so don't add
+-    // noise to the output
+     }
+     if (traceUploadUrl) {
+         (0, _uploadtrace.default)({
+@@ -125,10 +179,10 @@ const handleSessionStop = async (signal)=>{
+     // the program, or the cursor could remain hidden
+     process.stdout.write("\x1b[?25h");
+     process.stdout.write("\n");
+-    process.exit(0);
++    process.exit(exitCode);
+ };
+-process.on("SIGINT", ()=>handleSessionStop("SIGKILL"));
+-process.on("SIGTERM", ()=>handleSessionStop("SIGKILL"));
++process.on("SIGINT", ()=>handleSessionStop("SIGINT"));
++process.on("SIGTERM", ()=>handleSessionStop("SIGTERM"));
+ // exit event must be synchronous
+ process.on("exit", ()=>child == null ? void 0 : child.kill("SIGKILL"));
+ const nextDev = async (options, portSource, directory)=>{
+@@ -172,7 +226,14 @@ const nextDev = async (options, portSource, directory)=>{
+     // We do not set a default host value here to prevent breaking
+     // some set-ups that rely on listening on other interfaces
+     const host = options.hostname;
+-    config = await (0, _config.default)(_constants.PHASE_DEVELOPMENT_SERVER, dir);
++    if (sessionStopHandled) return;
++    try {
++        config = await (0, _config.default)(_constants.PHASE_DEVELOPMENT_SERVER, dir);
++    } catch (error) {
++        if (sessionStopHandled) return;
++        throw error;
++    }
++    if (sessionStopHandled) return;
+     if (options.experimentalUploadTrace && !process.env.NEXT_TRACE_UPLOAD_DISABLED) {
+         traceUploadUrl = options.experimentalUploadTrace;
+     }
+@@ -210,7 +271,8 @@ const nextDev = async (options, portSource, directory)=>{
+             if (nodeDebugType) {
+                 NODE_OPTIONS = `${NODE_OPTIONS} --${nodeDebugType}=${(0, _utils.getDebugPort)() + 1}`;
+             }
+-            child = (0, _child_process.fork)(startServerPath, {
++            if (sessionStopHandled) return resolve();
++            const worker = child = (0, _child_process.fork)(startServerPath, {
+                 stdio: "inherit",
+                 env: {
+                     ...defaultEnv,
+@@ -220,10 +282,13 @@ const nextDev = async (options, portSource, directory)=>{
+                     NODE_OPTIONS
+                 }
+             });
+-            child.on("message", (msg)=>{
++            worker.nextWorkerOptionsSent = false;
++            worker.on("message", (msg)=>{
++                if (sessionStopHandled || child !== worker) return;
+                 if (msg && typeof msg === "object") {
+                     if (msg.nextWorkerReady) {
+-                        child == null ? void 0 : child.send({
++                        worker.nextWorkerOptionsSent = true;
++                        worker.send({
+                             nextWorkerOptions: startServerOptions
+                         });
+                     } else if (msg.nextServerReady && !resolved) {
+@@ -232,8 +297,11 @@ const nextDev = async (options, portSource, directory)=>{
+                     }
+                 }
+             });
+-            child.on("exit", async (code, signal)=>{
+-                if (sessionStopHandled || signal) {
++            worker.on("exit", async (code, signal)=>{
++                if (process.platform === "linux" && (signal === "SIGINT" || code === 130) && worker.nextWorkerOptionsSent === false && !sessionStopHandled) {
++                    await new Promise((resolve)=>setImmediate(resolve));
++                }
++                if (sessionStopHandled) {
+                     return;
+                 }
+                 if (code === _utils.RESTART_EXIT_CODE) {
+@@ -251,11 +319,12 @@ const nextDev = async (options, portSource, directory)=>{
+                     }
+                     return startServer(startServerOptions);
+                 }
+-                await handleSessionStop(signal);
++                await handleSessionStop(undefined, code ?? 1);
+             });
+         });
+     }
+     const runDevServer = async (reboot)=>{
++        if (sessionStopHandled) return;
+         try {
+             if (!!options.experimentalHttps) {
+                 _log.warn("Self-signed certificates are currently an experimental feature, use with caution.");
+@@ -279,8 +348,10 @@ const nextDev = async (options, portSource, directory)=>{
+             } else {
+                 await startServer(devServerOptions);
+             }
++            if (sessionStopHandled) return;
+             await preflight(reboot);
+         } catch (err) {
++            if (sessionStopHandled) return;
+             console.error(err);
+             process.exit(1);
+         }
+diff --git a/dist/cli/next-info.js b/dist/cli/next-info.js
+index a51d7421a9e959f79ef9fdd9d431241833705342..ff51f87b2f7d1a6ca4c78b131d48a3eba2b3327e 100644
+--- a/dist/cli/next-info.js
++++ b/dist/cli/next-info.js
+@@ -15,6 +15,8 @@ const _picocolors = require("../lib/picocolors");
+ const _constants = require("../shared/lib/constants");
+ const _config = /*#__PURE__*/ _interop_require_default(require("../server/config"));
+ const _getregistry = require("../lib/helpers/get-registry");
++const { getPkgManager } = require("../lib/helpers/get-pkg-manager");
++const { getNodeOptionsWithoutInspect } = require("../server/lib/utils");
+ const _parseversioninfo = require("../server/dev/parse-version-info");
+ const _VersionStalenessInfo = require("../client/components/react-dev-overlay/internal/components/VersionStalenessInfo/VersionStalenessInfo");
+ const _log = require("../build/output/log");
+@@ -61,9 +63,23 @@ async function getNextConfig() {
+     let title = "";
+     let versionInfo;
+     try {
+-        const registry = (0, _getregistry.getRegistry)();
+-        const res = await fetch(`${registry}-/package/next/dist-tags`);
+-        const tags = await res.json();
++        let tags;
++        if (getPkgManager(process.cwd()) === "bun") {
++            try {
++                tags = JSON.parse(_child_process.default.execFileSync("bun", ["info", "next", "dist-tags", "--json"], {
++                    cwd: process.cwd(),
++                    env: { ...process.env, NODE_OPTIONS: getNodeOptionsWithoutInspect() },
++                    timeout: 30000, maxBuffer: 1048576, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]
++                }));
++                if (!tags || typeof tags.latest !== "string" || typeof tags.canary !== "string") throw new Error();
++            } catch {
++                throw new Error("Unable to read Next.js release metadata with Bun.");
++            }
++        } else {
++            const registry = (0, _getregistry.getRegistry)();
++            const res = await fetch(`${registry}-/package/next/dist-tags`);
++            tags = await res.json();
++        }
+         versionInfo = (0, _parseversioninfo.parseVersionInfo)({
+             installed: installedRelease,
+             latest: tags.latest,
+diff --git a/dist/esm/build/collect-build-traces.js b/dist/esm/build/collect-build-traces.js
+index 4852694193590c6ecace6f658e204c63634f8e28..0c7b080433ae27252fe43994f9c4161af3f61b11 100644
+--- a/dist/esm/build/collect-build-traces.js
++++ b/dist/esm/build/collect-build-traces.js
+@@ -50,7 +50,7 @@ export async function collectBuildTraces({ dir, config, distDir, pageInfos, stat
+     const startTime = Date.now();
+     debug("starting build traces");
+     let turboTasksForTrace;
+-    let bindings = await loadBindings();
++    let bindings = await loadBindings(undefined, dir);
+     const runTurbotrace = async function() {
+         if (!config.experimental.turbotrace || !buildTraceContext) {
+             return;
+diff --git a/dist/esm/build/index.js b/dist/esm/build/index.js
+index 7c278e8d2b747fce1868d565f4185915b6d66028..9d1fc90b2793dc727a41a3111cb91f27e831c5e6 100644
+--- a/dist/esm/build/index.js
++++ b/dist/esm/build/index.js
+@@ -303,6 +303,7 @@ export default async function build(dir, reactProductionProfiling = false, debug
+                         // Log for next.config loading process
+                         silent: false
+                     }), turborepoAccessTraceResult));
++            if (!isGenerateMode) await loadBindings(config.experimental.useWasmBinary, dir);
+             process.env.NEXT_DEPLOYMENT_ID = config.deploymentId || "";
+             NextBuildContext.config = config;
+             let configOutDir = "out";
+@@ -691,7 +692,7 @@ export default async function build(dir, reactProductionProfiling = false, debug
+                     isDev: false
+                 });
+                 const startTime = process.hrtime();
+-                const bindings = await loadBindings(config == null ? void 0 : (_config_experimental = config.experimental) == null ? void 0 : _config_experimental.useWasmBinary);
++                const bindings = await loadBindings(config == null ? void 0 : (_config_experimental = config.experimental) == null ? void 0 : _config_experimental.useWasmBinary, dir);
+                 const dev = false;
+                 const project = await bindings.turbo.createProject({
+                     projectPath: dir,
+diff --git a/dist/esm/build/swc/index.js b/dist/esm/build/swc/index.js
+index f580d04758983e7d12f1d87247338a31af7707b5..a44a9aa73fd6bf7060cac2ae09f8d8eee30f4c78 100644
+--- a/dist/esm/build/swc/index.js
++++ b/dist/esm/build/swc/index.js
+@@ -103,7 +103,7 @@ let swcTraceFlushGuard;
+ let swcHeapProfilerFlushGuard;
+ let downloadNativeBindingsPromise = undefined;
+ export const lockfilePatchPromise = {};
+-export async function loadBindings(useWasmBinary = false) {
++export async function loadBindings(useWasmBinary = false, projectDirectory = process.cwd()) {
+     // Increase Rust stack size as some npm packages being compiled need more than the default.
+     if (!process.env.RUST_MIN_STACK) {
+         process.env.RUST_MIN_STACK = "8388608";
+@@ -122,11 +122,11 @@ export async function loadBindings(useWasmBinary = false) {
+         // @ts-ignore
+         process.stderr._handle.setBlocking == null ? void 0 : process.stderr._handle.setBlocking.call(process.stderr._handle, true);
+     }
+-    pendingBindings = new Promise(async (resolve, _reject)=>{
++    pendingBindings = (async ()=>{
+         if (!lockfilePatchPromise.cur) {
+             // always run lockfile check once so that it gets patched
+             // even if it doesn't fail to load locally
+-            lockfilePatchPromise.cur = patchIncorrectLockfile(process.cwd()).catch(console.error);
++            lockfilePatchPromise.cur = patchIncorrectLockfile(projectDirectory).catch(console.error);
+         }
+         let attempts = [];
+         const disableWasmFallback = process.env.NEXT_DISABLE_SWC_WASM;
+@@ -138,9 +138,9 @@ export async function loadBindings(useWasmBinary = false) {
+         }
+         if (shouldLoadWasmFallbackFirst) {
+             lastNativeBindingsLoadErrorCode = "unsupported_target";
+-            const fallbackBindings = await tryLoadWasmWithFallback(attempts);
++            const fallbackBindings = await tryLoadWasmWithFallback(attempts, projectDirectory);
+             if (fallbackBindings) {
+-                return resolve(fallbackBindings);
++                return fallbackBindings;
+             }
+         }
+         // Trickle down loading `fallback` bindings:
+@@ -152,35 +152,39 @@ export async function loadBindings(useWasmBinary = false) {
+         // with other reasons than `ERR_MODULE_NOT_FOUND`.
+         // - Lastly, falls back to wasm binding where possible.
+         try {
+-            return resolve(loadNative());
++            return loadNative();
+         } catch (a) {
+             if (Array.isArray(a) && a.every((m)=>m.includes("it was not installed"))) {
+-                let fallbackBindings = await tryLoadNativeWithFallback(attempts);
++                let fallbackBindings = await tryLoadNativeWithFallback(attempts, projectDirectory);
+                 if (fallbackBindings) {
+-                    return resolve(fallbackBindings);
++                    return fallbackBindings;
+                 }
+             }
+             attempts = attempts.concat(a);
+         }
+         logLoadFailure(attempts, true);
+-    });
++        const failure = new Error(`Failed to load SWC binary for ${PlatformName}/${ArchName}.`, { cause: attempts });
++        failure.code = "NEXT_SWC_LOAD_FAILURE";
++        failure.nativeBindingsErrorCode = lastNativeBindingsLoadErrorCode;
++        throw failure;
++    })();
+     return pendingBindings;
+ }
+-async function tryLoadNativeWithFallback(attempts) {
++async function tryLoadNativeWithFallback(attempts, projectDirectory) {
+     const nativeBindingsDirectory = path.join(path.dirname(require.resolve("next/package.json")), "next-swc-fallback");
+     if (!downloadNativeBindingsPromise) {
+-        downloadNativeBindingsPromise = downloadNativeNextSwc(nextVersion, nativeBindingsDirectory, triples.map((triple)=>triple.platformArchABI));
++        downloadNativeBindingsPromise = downloadNativeNextSwc(nextVersion, nativeBindingsDirectory, triples.map((triple)=>triple.platformArchABI), projectDirectory);
+     }
+     await downloadNativeBindingsPromise;
+     try {
+         let bindings = loadNative(nativeBindingsDirectory);
+         return bindings;
+     } catch (a) {
+-        attempts.concat(a);
++        attempts.push(...(Array.isArray(a) ? a : [a]));
+     }
+     return undefined;
+ }
+-async function tryLoadWasmWithFallback(attempts) {
++async function tryLoadWasmWithFallback(attempts, projectDirectory) {
+     try {
+         let bindings = await loadWasm("");
+         // @ts-expect-error TODO: this event has a wrong type.
+@@ -199,7 +203,7 @@ async function tryLoadWasmWithFallback(attempts) {
+         // x-ref: https://github.com/nodejs/modules/issues/307
+         const wasmDirectory = path.join(path.dirname(require.resolve("next/package.json")), "wasm");
+         if (!downloadWasmPromise) {
+-            downloadWasmPromise = downloadWasmSwc(nextVersion, wasmDirectory);
++            downloadWasmPromise = downloadWasmSwc(nextVersion, wasmDirectory, "nodejs", projectDirectory);
+         }
+         await downloadWasmPromise;
+         let bindings = await loadWasm(wasmDirectory);
+@@ -215,6 +219,7 @@ async function tryLoadWasmWithFallback(attempts) {
+         }
+         return bindings;
+     } catch (a) {
++        if (a && a.acquisitionAborted) throw a;
+         attempts = attempts.concat(a);
+     }
+ }
+@@ -766,20 +771,20 @@ function getMdxOptions(options = {}) {
+ function toBuffer(t) {
+     return Buffer.from(JSON.stringify(t));
+ }
+-export async function isWasm() {
+-    let bindings = await loadBindings();
++export async function isWasm(projectDirectory = process.cwd()) {
++    let bindings = await loadBindings(undefined, projectDirectory);
+     return bindings.isWasm;
+ }
+-export async function transform(src, options) {
+-    let bindings = await loadBindings();
++export async function transform(src, options, projectDirectory = process.cwd()) {
++    let bindings = await loadBindings(undefined, projectDirectory);
+     return bindings.transform(src, options);
+ }
+ export function transformSync(src, options) {
+     let bindings = loadBindingsSync();
+     return bindings.transformSync(src, options);
+ }
+-export async function minify(src, options) {
+-    let bindings = await loadBindings();
++export async function minify(src, options, projectDirectory = process.cwd()) {
++    let bindings = await loadBindings(undefined, projectDirectory);
+     return bindings.minify(src, options);
+ }
+ export function minifySync(src, options) {
+diff --git a/dist/esm/build/webpack/loaders/lightningcss-loader/src/loader.js b/dist/esm/build/webpack/loaders/lightningcss-loader/src/loader.js
+index 5e44a10b73bbc11adad0afc8dc951fc8a681ace2..3f4ce01fbb767fc7ed0ebdc1dd2d6c81291ff945 100644
+--- a/dist/esm/build/webpack/loaders/lightningcss-loader/src/loader.js
++++ b/dist/esm/build/webpack/loaders/lightningcss-loader/src/loader.js
+@@ -220,7 +220,7 @@ export async function LightningCssLoader(source, prevMap) {
+         });
+     }
+     const { loadBindings } = require("next/dist/build/swc");
+-    const transform = (implementation == null ? void 0 : implementation.transformCss) ?? (await loadBindings()).css.lightning.transform;
++    const transform = (implementation == null ? void 0 : implementation.transformCss) ?? (await loadBindings(undefined, this.rootContext)).css.lightning.transform;
+     const replacedUrls = new Map();
+     const icssReplacedUrls = new Map();
+     const replacedImportUrls = new Map();
+diff --git a/dist/esm/build/webpack/loaders/lightningcss-loader/src/minify.js b/dist/esm/build/webpack/loaders/lightningcss-loader/src/minify.js
+index c3884559fa682e53ace224fd06d7a018f7e68c60..2870bb4e6d229bad15bfc4f0b20b15078b0b5279 100644
+--- a/dist/esm/build/webpack/loaders/lightningcss-loader/src/minify.js
++++ b/dist/esm/build/webpack/loaders/lightningcss-loader/src/minify.js
+@@ -43,7 +43,7 @@ export class LightningCssMinifyPlugin {
+         const { options: { devtool } } = compilation.compiler;
+         if (!this.transform) {
+             const { loadBindings } = require("next/dist/build/swc");
+-            this.transform = (await loadBindings()).css.lightning.transform;
++            this.transform = (await loadBindings(undefined, compilation.compiler.context)).css.lightning.transform;
+         }
+         const sourcemap = this.options.sourceMap === undefined ? devtool && devtool.includes("source-map") : this.options.sourceMap;
+         const { include, exclude, test: testRegExp, targets: userTargets, ...transformOptions } = this.options;
+diff --git a/dist/esm/build/webpack/loaders/next-swc-loader.js b/dist/esm/build/webpack/loaders/next-swc-loader.js
+index a573fe8bd4ddf5b0c9b3fef0336b3013436a7dff..0bef944f6b538810370c918333f007447e4052a1 100644
+--- a/dist/esm/build/webpack/loaders/next-swc-loader.js
++++ b/dist/esm/build/webpack/loaders/next-swc-loader.js
+@@ -101,7 +101,7 @@ async function loaderTransform(parentTrace, source, inputSourceMap) {
+         programmaticOptions.jsc.transform.react.development = this.mode === "development";
+     }
+     const swcSpan = parentTrace.traceChild("next-swc-transform");
+-    return swcSpan.traceAsyncFn(()=>transform(source, programmaticOptions).then((output)=>{
++    return swcSpan.traceAsyncFn(()=>transform(source, programmaticOptions, rootDir).then((output)=>{
+             if (output.eliminatedPackages && this.eliminatedPackages) {
+                 for (const pkg of JSON.parse(output.eliminatedPackages)){
+                     this.eliminatedPackages.add(pkg);
+@@ -121,7 +121,7 @@ export function pitch() {
+     (async ()=>{
+         if (// if it might be excluded/no-op we can't use pitch loader
+         !shouldMaybeExclude && // TODO: investigate swc file reading in PnP mode?
+-        !process.versions.pnp && !EXCLUDED_PATHS.test(this.resourcePath) && this.loaders.length - 1 === this.loaderIndex && isAbsolute(this.resourcePath) && !await isWasm()) {
++        !process.versions.pnp && !EXCLUDED_PATHS.test(this.resourcePath) && this.loaders.length - 1 === this.loaderIndex && isAbsolute(this.resourcePath) && !await isWasm(loaderOptions.rootDir || this.rootContext)) {
+             const loaderSpan = this.currentTraceSpan.traceChild("next-swc-loader");
+             this.addDependency(this.resourcePath);
+             return loaderSpan.traceAsyncFn(()=>loaderTransform.call(this, loaderSpan));
+diff --git a/dist/esm/build/webpack/plugins/next-trace-entrypoints-plugin.js b/dist/esm/build/webpack/plugins/next-trace-entrypoints-plugin.js
+index 76358daa82c21187860bb6123afdd5b6354345f6..87d0d17b71cbf489a7ac5dfa9ed6c4618036d129 100644
+--- a/dist/esm/build/webpack/plugins/next-trace-entrypoints-plugin.js
++++ b/dist/esm/build/webpack/plugins/next-trace-entrypoints-plugin.js
+@@ -279,7 +279,7 @@ export class TraceEntryPointsPlugin {
+                 // loader contents as it should be able to capture
+                 // fs usage in final chunks instead
+                 if (this.turbotrace) {
+-                    let binding = await loadBindings();
++                    let binding = await loadBindings(undefined, this.rootDir);
+                     if (!(binding == null ? void 0 : binding.isWasm) && typeof binding.turbo.startTrace === "function") {
+                         return;
+                     }
+diff --git a/dist/esm/build/webpack/plugins/terser-webpack-plugin/src/index.js b/dist/esm/build/webpack/plugins/terser-webpack-plugin/src/index.js
+index 912c4bbe7de8e09d23f9a71b70d3416dd0e5ac6d..57bf6e2c95692145f76a815dfb65c8a848f48615 100644
+--- a/dist/esm/build/webpack/plugins/terser-webpack-plugin/src/index.js
++++ b/dist/esm/build/webpack/plugins/terser-webpack-plugin/src/index.js
+@@ -101,7 +101,7 @@ export class TerserPlugin {
+                                 output: {
+                                     comments: false
+                                 }
+-                            });
++                            }, compiler.context);
+                             return result;
+                         }
+                     };
+diff --git a/dist/esm/build/webpack-build/impl.js b/dist/esm/build/webpack-build/impl.js
+index 6b88f5312cd464e473c178529747fb955bfe060b..f4bf0258c672fd44fc3db26658878ef21577e34f 100644
+--- a/dist/esm/build/webpack-build/impl.js
++++ b/dist/esm/build/webpack-build/impl.js
+@@ -14,6 +14,7 @@ import { WEBPACK_LAYERS } from "../../lib/constants";
+ import { TraceEntryPointsPlugin } from "../webpack/plugins/next-trace-entrypoints-plugin";
+ import origDebug from "next/dist/compiled/debug";
+ import { Telemetry } from "../../telemetry/storage";
++import { loadBindings } from "../swc";
+ const debug = origDebug("next:build:webpack-build");
+ function isTelemetryPlugin(plugin) {
+     return plugin instanceof TelemetryPlugin;
+@@ -32,6 +33,7 @@ export async function webpackBuildImpl(compilerName) {
+     const nextBuildSpan = NextBuildContext.nextBuildSpan;
+     const dir = NextBuildContext.dir;
+     const config = NextBuildContext.config;
++    await loadBindings(config.experimental.useWasmBinary, dir);
+     const runWebpackSpan = nextBuildSpan.traceChild("run-webpack-compiler");
+     const entrypoints = await nextBuildSpan.traceChild("create-entrypoints").traceAsyncFn(()=>createEntrypoints({
+             buildId: NextBuildContext.buildId,
+diff --git a/dist/esm/build/webpack-config.js b/dist/esm/build/webpack-config.js
+index 9cbd34c82c94bfe113d9e64ec07b6166c0bbc6e7..fc024b8c7da3f2212aa29bf4b51d5371fcaee9af 100644
+--- a/dist/esm/build/webpack-config.js
++++ b/dist/esm/build/webpack-config.js
+@@ -226,7 +226,7 @@ export default async function getBaseWebpackConfig(dir, { buildId, encryptionKey
+     }
+     // eagerly load swc bindings instead of waiting for transform calls
+     if (!babelConfigFile && isClient) {
+-        await loadBindings(config.experimental.useWasmBinary);
++        await loadBindings(config.experimental.useWasmBinary, dir);
+     }
+     // since `pages` doesn't always bundle by default we need to
+     // auto-include optimizePackageImports in transpilePackages
+diff --git a/dist/esm/lib/download-swc.js b/dist/esm/lib/download-swc.js
+index 7458cf752a9bf425231abee5d8b95ad27d3120ed..e82d33a9487b6cf8ed2cb08a79454cace07b55c7 100644
+--- a/dist/esm/lib/download-swc.js
++++ b/dist/esm/lib/download-swc.js
+@@ -4,9 +4,113 @@ import * as Log from "../build/output/log";
+ import tar from "next/dist/compiled/tar";
+ const { WritableStream } = require("node:stream/web");
+ import { getRegistry } from "./helpers/get-registry";
++import { getPkgManager } from "./helpers/get-pkg-manager";
++import { execFile } from "child_process";
++import { createRequire } from "module";
++import { getNodeOptionsWithoutInspect } from "../server/lib/utils";
+ import { getCacheDirectory } from "./helpers/get-cache-directory";
+ const MAX_VERSIONS_TO_CACHE = 8;
+-async function extractBinary(outputDirectory, pkgName, tarFileName) {
++let bunAcquisitionQueue = Promise.resolve();
++let bunAcquisitionPending;
++let bunAcquisitionRunning;
++let bunAcquisitionCancelled = false;
++let activeBunChild;
++export async function cancelBunSwcAcquisition() {
++    bunAcquisitionCancelled = true;
++    const running = bunAcquisitionRunning;
++    const pending = bunAcquisitionPending;
++    if (activeBunChild && activeBunChild.exitCode === null && activeBunChild.signalCode === null) activeBunChild.kill("SIGKILL");
++    let failure;
++    if (running) {
++        try {
++            await running;
++        } catch (error) {
++            if (!error.acquisitionAborted) failure = error;
++        }
++    }
++    if (pending && pending !== running) {
++        try {
++            await pending;
++        } catch (error) {
++            if (!error.acquisitionAborted && !failure) failure = error;
++        }
++    }
++    if (failure) throw failure;
++}
++function acquireBunPackage(pkgName, version, outputDirectory, payload, projectDirectory) {
++    const acquire = async () => {
++        bunAcquisitionRunning = result;
++        if (bunAcquisitionCancelled) {
++            const failure = new Error("Bun SWC acquisition was cancelled.");
++            failure.code = "NEXT_SWC_ACQUISITION_CANCELLED";
++            failure.acquisitionAborted = true;
++            throw failure;
++        }
++        if (fs.existsSync(outputDirectory)) return;
++        const cwd = path.resolve(projectDirectory);
++        await new Promise((resolve, reject) => {
++            let child;
++            const terminate = () => {
++                if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
++            };
++            process.once("exit", terminate);
++            try {
++            child = execFile("bun", ["add", pkgName + "@" + version, "--no-save", "--exact", "--ignore-scripts"], {
++                cwd, env: { ...process.env, NODE_OPTIONS: getNodeOptionsWithoutInspect() }, timeout: 180000, maxBuffer: 1048576
++            }, (error) => {
++                process.removeListener("exit", terminate);
++                if (activeBunChild === child) activeBunChild = undefined;
++                if (error) {
++                    const failure = new Error("Bun could not acquire the requested SWC package.");
++                    if (typeof error.code === "number" || typeof error.code === "string" && /^[A-Z][A-Z0-9_]+$/.test(error.code)) failure.code = error.code;
++                    if (typeof error.signal === "string" && /^SIG[A-Z0-9]+$/.test(error.signal)) failure.signal = error.signal;
++                    failure.acquisitionAborted = !!(error.killed || error.signal || error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
++                    reject(failure);
++                } else resolve();
++            });
++            activeBunChild = child;
++            } catch (error) {
++                process.removeListener("exit", terminate);
++                terminate();
++                reject(error);
++            }
++        });
++        let temporary;
++        try {
++            const projectRequire = createRequire(path.join(cwd, "package.json"));
++            const manifestPath = projectRequire.resolve(pkgName + "/package.json");
++            const manifest = JSON.parse(await fs.promises.readFile(manifestPath, "utf8"));
++            if (manifest.name !== pkgName || manifest.version !== version) throw new Error();
++            const source = path.dirname(manifestPath);
++            for (const file of payload) {
++                const stat = await fs.promises.stat(path.join(source, file));
++                if (!stat.isFile() || stat.size === 0) throw new Error();
++            }
++            await fs.promises.mkdir(path.dirname(outputDirectory), { recursive: true });
++            temporary = await fs.promises.mkdtemp(outputDirectory + ".tmp-");
++            await fs.promises.cp(source, temporary, { recursive: true, dereference: true });
++            try {
++                await fs.promises.rename(temporary, outputDirectory);
++                temporary = undefined;
++            } catch (error) {
++                if ((error.code !== "EEXIST" && error.code !== "ENOTEMPTY") || !fs.existsSync(outputDirectory)) throw error;
++            }
++        } catch {
++            throw new Error("Unable to prepare the acquired SWC package.");
++        } finally {
++            if (temporary) await fs.promises.rm(temporary, { recursive: true, force: true });
++        }
++    };
++    const result = bunAcquisitionQueue.then(acquire);
++    bunAcquisitionPending = result;
++    const settled = ()=>{
++        if (bunAcquisitionPending === result) bunAcquisitionPending = undefined;
++        if (bunAcquisitionRunning === result) bunAcquisitionRunning = undefined;
++    };
++    bunAcquisitionQueue = result.then(settled, settled);
++    return result;
++}
++async function extractBinary(outputDirectory, pkgName, tarFileName, projectDirectory) {
+     const cacheDirectory = getCacheDirectory("next-swc", process.env["NEXT_SWC_PATH"]);
+     const extractFromTar = ()=>tar.x({
+             file: path.join(cacheDirectory, tarFileName),
+@@ -19,7 +123,7 @@ async function extractBinary(outputDirectory, pkgName, tarFileName) {
+             recursive: true
+         });
+         const tempFile = path.join(cacheDirectory, `${tarFileName}.temp-${Date.now()}`);
+-        const registry = getRegistry();
++        const registry = getRegistry(projectDirectory);
+         const downloadUrl = `${registry}${pkgName}/-/${tarFileName}`;
+         await fetch(downloadUrl).then((res)=>{
+             const { ok, body } = res;
+@@ -69,23 +173,39 @@ async function extractBinary(outputDirectory, pkgName, tarFileName) {
+         }
+     }
+ }
+-export async function downloadNativeNextSwc(version, bindingsDirectory, triplesABI) {
++export async function downloadNativeNextSwc(version, bindingsDirectory, triplesABI, projectDirectory = process.cwd()) {
++    const bun = getPkgManager(projectDirectory) === "bun";
++    let acquired = false;
++    let acquisitionError;
+     for (const triple of triplesABI){
+         const pkgName = `@next/swc-${triple}`;
+         const tarFileName = `${pkgName.substring(6)}-${version}.tgz`;
+         const outputDirectory = path.join(bindingsDirectory, pkgName);
+         if (fs.existsSync(outputDirectory)) {
++            if (bun) { acquired = true; continue; }
+             // if the package is already downloaded a different
+             // failure occurred than not being present
+             return;
+         }
++        if (bun) {
++            try {
++                await acquireBunPackage(pkgName, version, outputDirectory, [`next-swc.${triple}.node`], projectDirectory);
++                acquired = true;
++            } catch (error) {
++                if (error.acquisitionAborted) throw error;
++                acquisitionError = error;
++                Log.warn(`Bun acquisition failed for ${pkgName}@${version}: ${error.message}${error.code !== undefined ? ` (code ${error.code})` : ""}`);
++            }
++            continue;
++        }
+         await fs.promises.mkdir(outputDirectory, {
+             recursive: true
+         });
+-        await extractBinary(outputDirectory, pkgName, tarFileName);
++        await extractBinary(outputDirectory, pkgName, tarFileName, projectDirectory);
+     }
++    if (bun && !acquired && acquisitionError) throw acquisitionError;
+ }
+-export async function downloadWasmSwc(version, wasmDirectory, variant = "nodejs") {
++export async function downloadWasmSwc(version, wasmDirectory, variant = "nodejs", projectDirectory = process.cwd()) {
+     const pkgName = `@next/swc-wasm-${variant}`;
+     const tarFileName = `${pkgName.substring(6)}-${version}.tgz`;
+     const outputDirectory = path.join(wasmDirectory, pkgName);
+@@ -94,10 +214,14 @@ export async function downloadWasmSwc(version, wasmDirectory, variant = "nodejs"
+         // failure occurred than not being present
+         return;
+     }
++    if (getPkgManager(projectDirectory) === "bun") {
++        await acquireBunPackage(pkgName, version, outputDirectory, ["wasm.js", "wasm_bg.wasm"], projectDirectory);
++        return;
++    }
+     await fs.promises.mkdir(outputDirectory, {
+         recursive: true
+     });
+-    await extractBinary(outputDirectory, pkgName, tarFileName);
++    await extractBinary(outputDirectory, pkgName, tarFileName, projectDirectory);
+ }
+ 
+ //# sourceMappingURL=download-swc.js.map
+\ No newline at end of file
+diff --git a/dist/esm/lib/eslint/runLintCheck.js b/dist/esm/lib/eslint/runLintCheck.js
+index 8978afa1b511c3517268d15dfee94a7e5e6127c4..163de78ab2804f90f8adca9f1041744aaec78800 100644
+--- a/dist/esm/lib/eslint/runLintCheck.js
++++ b/dist/esm/lib/eslint/runLintCheck.js
+@@ -65,7 +65,7 @@ async function lint(baseDir, lintDirs, eslintrcFile, pkgJsonPath, { lintDuringBu
+         const deps = await hasNecessaryDependencies(baseDir, requiredPackages);
+         const packageManager = getPkgManager(baseDir);
+         if (deps.missing.some((dep)=>dep.pkg === "eslint")) {
+-            Log.error(`ESLint must be installed${lintDuringBuild ? " in order to run during builds:" : ":"} ${bold(cyan((packageManager === "yarn" ? "yarn add --dev" : packageManager === "pnpm" ? "pnpm install --save-dev" : "npm install --save-dev") + " eslint"))}`);
++            Log.error(`ESLint must be installed${lintDuringBuild ? " in order to run during builds:" : ":"} ${bold(cyan((packageManager === "bun" ? "bun add --dev" : packageManager === "yarn" ? "yarn add --dev" : packageManager === "pnpm" ? "pnpm install --save-dev" : "npm install --save-dev") + " eslint"))}`);
+             return null;
+         }
+         const mod = await Promise.resolve(require(deps.resolved.get("eslint")));
+diff --git a/dist/esm/lib/helpers/get-npx-command.js b/dist/esm/lib/helpers/get-npx-command.js
+index 698637fb428b919239915605df9f26c426c0758d..76e6d97c2f7418bc8968b9427e9fd30dd3109514 100644
+--- a/dist/esm/lib/helpers/get-npx-command.js
++++ b/dist/esm/lib/helpers/get-npx-command.js
+@@ -3,7 +3,9 @@ import { getPkgManager } from "./get-pkg-manager";
+ export function getNpxCommand(baseDir) {
+     const pkgManager = getPkgManager(baseDir);
+     let command = "npx";
+-    if (pkgManager === "pnpm") {
++    if (pkgManager === "bun") {
++        command = "bunx";
++    } else if (pkgManager === "pnpm") {
+         command = "pnpm dlx";
+     } else if (pkgManager === "yarn") {
+         try {
+diff --git a/dist/esm/lib/helpers/get-online.js b/dist/esm/lib/helpers/get-online.js
+index b06ad9a31e4ff93a239675b63bf8c6182758c145..706695fd8bbbdf8432592f8c4c46deb319293ce7 100644
+--- a/dist/esm/lib/helpers/get-online.js
++++ b/dist/esm/lib/helpers/get-online.js
+@@ -1,9 +1,13 @@
+ import { execSync } from "child_process";
+ import dns from "dns/promises";
+-function getProxy() {
++import { getPkgManager } from "./get-pkg-manager";
++function getProxy(baseDir) {
+     if (process.env.https_proxy) {
+         return process.env.https_proxy;
+     }
++    if (getPkgManager(baseDir) === "bun") {
++        return process.env.HTTPS_PROXY || process.env.http_proxy || process.env.HTTP_PROXY;
++    }
+     try {
+         const httpsProxy = execSync("npm config get https-proxy", {
+             encoding: "utf8"
+@@ -13,12 +17,12 @@ function getProxy() {
+         return;
+     }
+ }
+-export async function getOnline() {
++export async function getOnline(baseDir = process.cwd()) {
+     try {
+         await dns.lookup("registry.yarnpkg.com");
+         return true;
+     } catch  {
+-        const proxy = getProxy();
++        const proxy = getProxy(baseDir);
+         if (!proxy) {
+             return false;
+         }
+diff --git a/dist/esm/lib/helpers/get-pkg-manager.js b/dist/esm/lib/helpers/get-pkg-manager.js
+index 472a66c448c299137f1dbeee7ba14effdbab50f8..64f387b5110d2ae113d264794ff095ca3f701c57 100644
+--- a/dist/esm/lib/helpers/get-pkg-manager.js
++++ b/dist/esm/lib/helpers/get-pkg-manager.js
+@@ -1,9 +1,63 @@
+ import fs from "fs";
+ import path from "path";
+-import { execSync } from "child_process";
++import { execFileSync, execSync } from "child_process";
++import { devNull } from "os";
++import { getNodeOptionsWithoutInspect } from "../../server/lib/utils";
++function isWorkspaceMember(directory, projectDir) {
++    const readPackage = (dir) => {
++        try { return JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")); }
++        catch (error) {
++            if (error.code === "ENOENT") return undefined;
++            const failure = new Error("Unable to read Bun workspace membership.");
++            failure.code = "NEXT_BUN_WORKSPACE_RESOLUTION";
++            throw failure;
++        }
++    };
++    let memberDir = projectDir;
++    let member;
++    while (memberDir !== directory) {
++        member = readPackage(memberDir);
++        if (member) break;
++        memberDir = path.dirname(memberDir);
++    }
++    if (!member?.name || memberDir === directory) return false;
++    const pkg = readPackage(directory);
++    const patterns = Array.isArray(pkg?.workspaces) ? pkg.workspaces : pkg?.workspaces?.packages;
++    if (!Array.isArray(patterns) || patterns.some((value) => typeof value !== "string")) return false;
++    const relative = path.relative(directory, memberDir).split(path.sep).join("/");
++    const literal = patterns.filter((value) => !value.startsWith("!")).some((value) => path.resolve(directory, value) === memberDir);
++    if (literal) return true;
++    if (!patterns.some((value) => !value.startsWith("!") && /[\\*?[{]/.test(value))) return false;
++    try {
++        return JSON.parse(execFileSync("bun", ["--no-env-file", "--config=" + devNull, "--print", "(() => { const {patterns, relative, literal} = JSON.parse(process.env.__NEXT_BUN_WORKSPACE); const matches = value => { const pattern = value.replace(/^\\.\\//, \"\").replace(/\\/+$/, \"\"); return new Bun.Glob(pattern).match(relative) || pattern.endsWith(\"/**\") && new Bun.Glob(pattern.slice(0, -3)).match(relative); }; return literal || patterns.filter(value => !value.startsWith(\"!\")).some(matches) && !patterns.filter(value => value.startsWith(\"!\")).some(value => matches(value.slice(1))); })()"], {
++            cwd: directory,
++            env: { ...process.env, NODE_OPTIONS: getNodeOptionsWithoutInspect(), __NEXT_BUN_WORKSPACE: JSON.stringify({ patterns, relative, literal }) },
++            timeout: 10000, maxBuffer: 65536, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]
++        }));
++    } catch {
++        const error = new Error("Unable to resolve Bun workspace membership.");
++        error.code = "NEXT_BUN_WORKSPACE_RESOLUTION";
++        throw error;
++    }
++}
+ export function getPkgManager(baseDir) {
+     try {
+-        for (const { lockFile, packageManager } of [
++        const userAgent = process.env.npm_config_user_agent;
++        if (userAgent && userAgent.startsWith("bun/")) return "bun";
++        const scriptLauncher = process.env.npm_execpath;
++        if (scriptLauncher) {
++            const executable = path.basename(scriptLauncher).toLowerCase();
++            if (executable === "bun" || executable === "bun.exe") return "bun";
++        }
++        const lockFiles = [
++            {
++                lockFile: "bun.lock",
++                packageManager: "bun"
++            },
++            {
++                lockFile: "bun.lockb",
++                packageManager: "bun"
++            },
+             {
+                 lockFile: "yarn.lock",
+                 packageManager: "yarn"
+@@ -16,12 +70,19 @@ export function getPkgManager(baseDir) {
+                 lockFile: "package-lock.json",
+                 packageManager: "npm"
+             }
+-        ]){
+-            if (fs.existsSync(path.join(baseDir, lockFile))) {
+-                return packageManager;
++        ];
++        const projectDir = path.resolve(baseDir);
++        for(let directory = projectDir;;){
++            const lock = lockFiles.find(({ lockFile })=>fs.existsSync(path.join(directory, lockFile)));
++            if (lock) {
++                // Inherit Bun workspaces, but do not cross another project's lockfile.
++                if (directory === projectDir || lock.packageManager === "bun" && isWorkspaceMember(directory, projectDir)) return lock.packageManager;
++                break;
+             }
++            const parent = path.dirname(directory);
++            if (parent === directory) break;
++            directory = parent;
+         }
+-        const userAgent = process.env.npm_config_user_agent;
+         if (userAgent) {
+             if (userAgent.startsWith("yarn")) {
+                 return "yarn";
+@@ -40,7 +101,8 @@ export function getPkgManager(baseDir) {
+             });
+             return "pnpm";
+         }
+-    } catch  {
++    } catch (error) {
++        if (error.code === "NEXT_BUN_WORKSPACE_RESOLUTION") throw error;
+         return "npm";
+     }
+ }
+diff --git a/dist/esm/lib/helpers/get-registry.js b/dist/esm/lib/helpers/get-registry.js
+index 1c20716a171fe3f6b3b03fde533b49eaa73eb975..a0a3d3465548a4f70f4f95e3c2d6fc99ec99a762 100644
+--- a/dist/esm/lib/helpers/get-registry.js
++++ b/dist/esm/lib/helpers/get-registry.js
+@@ -1,26 +1,17 @@
+ import { execSync } from "child_process";
+ import { getPkgManager } from "./get-pkg-manager";
+ import { getNodeOptionsWithoutInspect } from "../../server/lib/utils";
+-/**
+- * Returns the package registry using the user's package manager.
+- * The URL will have a trailing slash.
+- * @default https://registry.npmjs.org/
+- */ export function getRegistry(baseDir = process.cwd()) {
+-    let registry = `https://registry.npmjs.org/`;
++export function getRegistry(baseDir = process.cwd()) {
++    const pkgManager = getPkgManager(baseDir);
++    if (pkgManager === "bun") throw new Error("Bun registry requests must use Bun's package-manager commands.");
++    let registry = "https://registry.npmjs.org/";
+     try {
+-        const pkgManager = getPkgManager(baseDir);
+         const output = execSync(`${pkgManager} config get registry`, {
+-            env: {
+-                ...process.env,
+-                NODE_OPTIONS: getNodeOptionsWithoutInspect()
+-            }
++            cwd: baseDir,
++            env: { ...process.env, NODE_OPTIONS: getNodeOptionsWithoutInspect() }
+         }).toString().trim();
+-        if (output.startsWith("http")) {
+-            registry = output.endsWith("/") ? output : `${output}/`;
+-        }
+-    } finally{
++        if (output.startsWith("http")) registry = output.endsWith("/") ? output : output + "/";
++    } finally {
+         return registry;
+     }
+ }
+\ No newline at end of file
+-
+-//# sourceMappingURL=get-registry.js.map
+\ No newline at end of file
+diff --git a/dist/esm/lib/helpers/install.js b/dist/esm/lib/helpers/install.js
+index 606d07d5dcda361cbc33a1a36927ef23b0ecca03..611a4cd5f02d64d1b88a2a54686c6a1b77893429 100644
+--- a/dist/esm/lib/helpers/install.js
++++ b/dist/esm/lib/helpers/install.js
+@@ -1,7 +1,7 @@
+ import { yellow } from "../picocolors";
+ import spawn from "next/dist/compiled/cross-spawn";
+ /**
+- * Spawn a package manager installation with either Yarn or NPM.
++ * Spawn an installation with the selected package manager.
+  *
+  * @returns A Promise that resolves once the installation is finished.
+  */ export function install(root, dependencies, { packageManager, isOnline, devDependencies }) {
+@@ -31,6 +31,13 @@ import spawn from "next/dist/compiled/cross-spawn";
+                 args.push("--cwd", root);
+                 if (devDependencies) args.push("--dev");
+                 args.push(...dependencies);
++            } else if (packageManager === "bun") {
++                args = [
++                    "add",
++                    "--exact"
++                ];
++                args.push(devDependencies ? "--dev" : "--save-prod");
++                args.push(...dependencies);
+             } else {
+                 /**
+          * Call `(p)npm install [--save|--save-dev] ...`.
+@@ -69,6 +76,7 @@ import spawn from "next/dist/compiled/cross-spawn";
+         /**
+      * Spawn the installation process.
+      */ const child = spawn(command, args, {
++            ...(packageManager === "bun" ? { cwd: root } : {}),
+             stdio: "inherit",
+             env: {
+                 ...process.env,
+diff --git a/dist/esm/lib/install-dependencies.js b/dist/esm/lib/install-dependencies.js
+index b1a9e366876c369c7806ff77a8baaae7c251ccbc..214cbaf6c29234be658740f6e5e42e00cbe88135 100644
+--- a/dist/esm/lib/install-dependencies.js
++++ b/dist/esm/lib/install-dependencies.js
+@@ -5,7 +5,7 @@ import { install } from "./helpers/install";
+ import { getOnline } from "./helpers/get-online";
+ export async function installDependencies(baseDir, deps, dev = false) {
+     const packageManager = getPkgManager(baseDir);
+-    const isOnline = await getOnline();
++    const isOnline = await getOnline(baseDir);
+     if (deps.length) {
+         console.log();
+         console.log(`Installing ${dev ? "devDependencies" : "dependencies"} (${packageManager}):`);
+diff --git a/dist/esm/lib/patch-incorrect-lockfile.js b/dist/esm/lib/patch-incorrect-lockfile.js
+index cc13e32f8c7ecc57436edaa5a30cfde650289914..2dbbfba651cb69be282860f9ae064d5126c005cd 100644
+--- a/dist/esm/lib/patch-incorrect-lockfile.js
++++ b/dist/esm/lib/patch-incorrect-lockfile.js
+@@ -5,9 +5,8 @@ import findUp from "next/dist/compiled/find-up";
+ import nextPkgJson from "next/package.json";
+ import { isCI } from "../telemetry/ci-info";
+ import { getRegistry } from "./helpers/get-registry";
+-let registry;
+-async function fetchPkgInfo(pkg) {
+-    if (!registry) registry = getRegistry();
++import { getPkgManager } from "./helpers/get-pkg-manager";
++async function fetchPkgInfo(pkg, registry) {
+     const res = await fetch(`${registry}${pkg}`);
+     if (!res.ok) {
+         throw new Error(`Failed to fetch registry info for ${pkg}, got status ${res.status}`);
+@@ -28,6 +27,7 @@ async function fetchPkgInfo(pkg) {
+  * this can occur when the package-lock is rebuilt from a current
+  * node_modules install instead of pulling fresh package data
+  */ export async function patchIncorrectLockfile(dir) {
++    if (getPkgManager(dir) === "bun") return;
+     if (process.env.NEXT_IGNORE_INCORRECT_LOCKFILE) {
+         return;
+     }
+@@ -109,7 +109,8 @@ async function fetchPkgInfo(pkg) {
+             // no point in updating in CI as the user can't save the patch
+             return;
+         }
+-        const pkgsData = await Promise.all(missingSwcPkgs.map((pkg)=>fetchPkgInfo(pkg)));
++        const registry = getRegistry(dir);
++        const pkgsData = await Promise.all(missingSwcPkgs.map((pkg)=>fetchPkgInfo(pkg, registry)));
+         for(let i = 0; i < pkgsData.length; i++){
+             const pkg = missingSwcPkgs[i];
+             const pkgData = pkgsData[i];
+diff --git a/dist/esm/lib/typescript/missingDependencyError.js b/dist/esm/lib/typescript/missingDependencyError.js
+index b63e9d2702d1f379739b778d48800e31f5a2d5ff..64ec30c7c1937edf74ab57bf1e7a8562086ffe79 100644
+--- a/dist/esm/lib/typescript/missingDependencyError.js
++++ b/dist/esm/lib/typescript/missingDependencyError.js
+@@ -7,7 +7,7 @@ export function missingDepsError(dir, missingPackages) {
+     const packagesCli = missingPackages.map((p)=>p.pkg).join(" ");
+     const packageManager = getPkgManager(dir);
+     const removalMsg = "\n\n" + bold("If you are not trying to use TypeScript, please remove the " + cyan("tsconfig.json") + " file from your package root (and any TypeScript files in your pages directory).");
+-    throw new FatalError(bold(red(`It looks like you're trying to use TypeScript but do not have the required package(s) installed.`)) + "\n\n" + bold(`Please install ${bold(packagesHuman)} by running:`) + "\n\n" + `\t${bold(cyan((packageManager === "yarn" ? "yarn add --dev" : packageManager === "pnpm" ? "pnpm install --save-dev" : "npm install --save-dev") + " " + packagesCli))}` + removalMsg + "\n");
++    throw new FatalError(bold(red(`It looks like you're trying to use TypeScript but do not have the required package(s) installed.`)) + "\n\n" + bold(`Please install ${bold(packagesHuman)} by running:`) + "\n\n" + `\t${bold(cyan((packageManager === "bun" ? "bun add --dev" : packageManager === "yarn" ? "yarn add --dev" : packageManager === "pnpm" ? "pnpm install --save-dev" : "npm install --save-dev") + " " + packagesCli))}` + removalMsg + "\n");
+ }
+ 
+ //# sourceMappingURL=missingDependencyError.js.map
+\ No newline at end of file
+diff --git a/dist/esm/lib/verify-partytown-setup.js b/dist/esm/lib/verify-partytown-setup.js
+index d66f91168060e87d42dd2b67cbeb3115746b41cb..06394a8003ba79d2ae3c8e7dc798a8f6d2375d39 100644
+--- a/dist/esm/lib/verify-partytown-setup.js
++++ b/dist/esm/lib/verify-partytown-setup.js
+@@ -8,7 +8,7 @@ import * as Log from "../build/output/log";
+ import { getPkgManager } from "./helpers/get-pkg-manager";
+ async function missingDependencyError(dir) {
+     const packageManager = getPkgManager(dir);
+-    throw new FatalError(bold(red("It looks like you're trying to use Partytown with next/script but do not have the required package(s) installed.")) + "\n\n" + bold(`Please install Partytown by running:`) + "\n\n" + `\t${bold(cyan((packageManager === "yarn" ? "yarn add --dev" : packageManager === "pnpm" ? "pnpm install --save-dev" : "npm install --save-dev") + " @builder.io/partytown"))}` + "\n\n" + bold(`If you are not trying to use Partytown, please disable the experimental ${cyan('"nextScriptWorkers"')} flag in next.config.js.`) + "\n");
++    throw new FatalError(bold(red("It looks like you're trying to use Partytown with next/script but do not have the required package(s) installed.")) + "\n\n" + bold(`Please install Partytown by running:`) + "\n\n" + `\t${bold(cyan((packageManager === "bun" ? "bun add --dev" : packageManager === "yarn" ? "yarn add --dev" : packageManager === "pnpm" ? "pnpm install --save-dev" : "npm install --save-dev") + " @builder.io/partytown"))}` + "\n\n" + bold(`If you are not trying to use Partytown, please disable the experimental ${cyan('"nextScriptWorkers"')} flag in next.config.js.`) + "\n");
+ }
+ async function copyPartytownStaticFiles(deps, staticDir) {
+     const partytownLibDir = path.join(staticDir, "~partytown");
+diff --git a/dist/esm/server/config.js b/dist/esm/server/config.js
+index ed3fb2a9dcc304e0591fa5f7fd787da0bc686f67..3a2f81614d31300346f2ea83dfa5392fbafba7e8 100644
+--- a/dist/esm/server/config.js
++++ b/dist/esm/server/config.js
+@@ -680,7 +680,7 @@ export default async function loadConfig(phase, dir, { customConfig, rawConfig,
+         if ((_userConfig_experimental2 = userConfig.experimental) == null ? void 0 : _userConfig_experimental2.useLightningcss) {
+             var _css, _this;
+             const { loadBindings } = require("next/dist/build/swc");
+-            const isLightningSupported = (_this = await loadBindings()) == null ? void 0 : (_css = _this.css) == null ? void 0 : _css.lightning;
++            const isLightningSupported = (_this = await loadBindings(undefined, dir)) == null ? void 0 : (_css = _this.css) == null ? void 0 : _css.lightning;
+             if (!isLightningSupported) {
+                 curLog.warn(`experimental.useLightningcss is set, but the setting is disabled because next-swc/wasm does not support it yet.`);
+                 userConfig.experimental.useLightningcss = false;
+diff --git a/dist/esm/server/dev/hot-reloader-turbopack.js b/dist/esm/server/dev/hot-reloader-turbopack.js
+index b6831b84be7db3ce3df058825a2dba887f7c5994..56110176b57448e8e5469ee134232ef0266a3350 100644
+--- a/dist/esm/server/dev/hot-reloader-turbopack.js
++++ b/dist/esm/server/dev/hot-reloader-turbopack.js
+@@ -29,7 +29,7 @@ export async function createHotReloaderTurbopack(opts, serverFields, distDir) {
+     const buildId = "development";
+     const { nextConfig, dir } = opts;
+     const { loadBindings } = require("../../build/swc");
+-    let bindings = await loadBindings();
++    let bindings = await loadBindings(undefined, dir);
+     // For the debugging purpose, check if createNext or equivalent next instance setup in test cases
+     // works correctly. Normally `run-test` hides output so only will be visible when `--debug` flag is used.
+     if (process.env.TURBOPACK && isTestMode) {
+diff --git a/dist/esm/server/lib/router-utils/setup-dev-bundler.js b/dist/esm/server/lib/router-utils/setup-dev-bundler.js
+index 032d3a2d4e48c2e90d701e9d1fdafcfeded99fd2..5a19694c665a7d5af916a0197839a0c4bdb4d015 100644
+--- a/dist/esm/server/lib/router-utils/setup-dev-bundler.js
++++ b/dist/esm/server/lib/router-utils/setup-dev-bundler.js
+@@ -1,4 +1,4 @@
+-import { createDefineEnv } from "../../../build/swc";
++import { createDefineEnv, loadBindings } from "../../../build/swc";
+ import fs from "fs";
+ import url from "url";
+ import path from "path";
+@@ -703,6 +703,7 @@ async function startWatcher(opts) {
+     };
+ }
+ export async function setupDevBundler(opts) {
++    await loadBindings(opts.nextConfig.experimental.useWasmBinary, opts.dir);
+     const isSrcDir = path.relative(opts.dir, opts.pagesDir || opts.appDir || "").startsWith("src");
+     const result = await startWatcher(opts);
+     opts.telemetry.record(eventCliSession(path.join(opts.dir, opts.nextConfig.distDir), opts.nextConfig, {
+diff --git a/dist/esm/server/lib/start-server.js b/dist/esm/server/lib/start-server.js
+index 45a20bd41b5c89ec3bea78c28b0cad6ca2f9e17c..a11f179c8ce56497f61ecd37e76c20ae79b47418 100644
+--- a/dist/esm/server/lib/start-server.js
++++ b/dist/esm/server/lib/start-server.js
+@@ -20,6 +20,41 @@ import { getStartServerInfo, logStartInfo } from "./app-info-log";
+ import { validateTurboNextConfig } from "../../lib/turbopack-warning";
+ import { trace, flushAllTraces } from "../../trace";
+ import { isPostpone } from "./router-utils/is-postpone";
++import { cancelBunSwcAcquisition } from "../../lib/download-swc";
++let workerShutdownRequested = false;
++let workerShutdownPromise;
++let workerSignalHandlersReady = false;
++let workerServerCleanup;
++function requestWorkerShutdown() {
++    workerShutdownRequested = true;
++    return workerShutdownPromise ||= (async ()=>{
++        let failure;
++        try {
++            await cancelBunSwcAcquisition();
++        } catch (error) {
++            failure = error;
++        }
++        if (workerServerCleanup) {
++            try {
++                await workerServerCleanup();
++            } catch (error) {
++                if (!failure) failure = error;
++            }
++        }
++        if (failure) throw failure;
++    })();
++}
++if (process.env.NEXT_PRIVATE_WORKER && !process.env.NEXT_MANUAL_SIG_HANDLE) {
++    const shutdown = ()=>{
++        requestWorkerShutdown().then(()=>process.exit(0), (error)=>{
++            console.error(error);
++            process.exit(1);
++        });
++    };
++    process.on("SIGINT", shutdown);
++    process.on("SIGTERM", shutdown);
++    workerSignalHandlersReady = true;
++}
+ const debug = setupDebug("next:start-server");
+ let startServerSpan;
+ export async function getRequestHandlers({ dir, port, isDev, server, hostname, minimalMode, isNodeDebugging, keepAliveTimeout, experimentalHttpsServer }) {
+@@ -77,7 +112,7 @@ export async function startServer(serverOptions) {
+             Log.error(`Failed to handle request for ${req.url}`);
+             console.error(err);
+         } finally{
+-            if (isDev) {
++            if (isDev && !workerShutdownRequested) {
+                 if (v8.getHeapStatistics().used_heap_size > 0.8 * v8.getHeapStatistics().heap_size_limit) {
+                     Log.warn(`Server is approaching the used memory threshold, restarting...`);
+                     trace("server-restart-close-to-memory-threshold", undefined, {
+@@ -94,10 +129,31 @@ export async function startServer(serverOptions) {
+         key: fs.readFileSync(selfSignedCertificate.key),
+         cert: fs.readFileSync(selfSignedCertificate.cert)
+     }, requestListener) : http.createServer(requestListener);
++    const upgradedSockets = new Set();
++    const closeServer = ()=>new Promise((resolve, reject)=>{
++        requestHandler = (req, res)=>{
++            res.statusCode = 503;
++            res.setHeader("Connection", "close");
++            res.end("Service Unavailable");
++        };
++        upgradeHandler = (req, socket)=>socket.destroy();
++        handlersReady();
++        handlersPromise = undefined;
++        for (const socket of upgradedSockets) socket.destroy();
++        if (!server.listening) { resolve(); return; }
++        server.close((error)=>error ? reject(error) : resolve());
++    });
++    if (process.env.NEXT_PRIVATE_WORKER) workerServerCleanup = closeServer;
+     if (keepAliveTimeout) {
+         server.keepAliveTimeout = keepAliveTimeout;
+     }
+     server.on("upgrade", async (req, socket, head)=>{
++        if (workerShutdownRequested) {
++            socket.destroy();
++            return;
++        }
++        upgradedSockets.add(socket);
++        socket.once("close", ()=>upgradedSockets.delete(socket));
+         try {
+             await upgradeHandler(req, socket, head);
+         } catch (err) {
+@@ -122,6 +178,7 @@ export async function startServer(serverOptions) {
+     const nodeDebugType = checkNodeDebugType();
+     await new Promise((resolve)=>{
+         server.on("listening", async ()=>{
++            if (workerShutdownRequested) { resolve(); return; }
+             const addr = server.address();
+             const actualHostname = formatHostname(typeof addr === "object" ? (addr == null ? void 0 : addr.address) || hostname || "localhost" : addr);
+             const formattedHostname = !hostname || actualHostname === "0.0.0.0" ? "localhost" : actualHostname === "[::]" ? "[::1]" : formatHostname(hostname);
+@@ -139,10 +196,17 @@ export async function startServer(serverOptions) {
+             let envInfo;
+             let expFeatureInfo;
+             if (isDev) {
+-                const startServerInfo = await getStartServerInfo(dir, isDev);
++                let startServerInfo;
++                try {
++                    startServerInfo = await getStartServerInfo(dir, isDev);
++                } catch (error) {
++                    if (workerShutdownRequested && error.acquisitionAborted) { resolve(); return; }
++                    throw error;
++                }
+                 envInfo = startServerInfo.envInfo;
+                 expFeatureInfo = startServerInfo.expFeatureInfo;
+             }
++            if (workerShutdownRequested) { resolve(); return; }
+             logStartInfo({
+                 networkUrl,
+                 appUrl,
+@@ -152,9 +216,23 @@ export async function startServer(serverOptions) {
+             });
+             Log.event(`Starting...`);
+             try {
+-                const cleanup = ()=>{
++                const cleanup = async ()=>{
+                     debug("start-server process cleanup");
+-                    server.close(()=>process.exit(0));
++                    workerShutdownRequested = true;
++                    let exitCode = 0;
++                    try {
++                        await (workerShutdownPromise ||= cancelBunSwcAcquisition());
++                    } catch (error) {
++                        console.error(error);
++                        exitCode = 1;
++                    }
++                    try {
++                        await closeServer();
++                    } catch (error) {
++                        console.error(error);
++                        exitCode = 1;
++                    }
++                    process.exit(exitCode);
+                 };
+                 const exception = (err)=>{
+                     if (isPostpone(err)) {
+@@ -167,9 +245,10 @@ export async function startServer(serverOptions) {
+                 };
+                 // Make sure commands gracefully respect termination signals (e.g. from Docker)
+                 // Allow the graceful termination to be manually configurable
+-                if (!process.env.NEXT_MANUAL_SIG_HANDLE) {
++                if (!process.env.NEXT_MANUAL_SIG_HANDLE && !process.env.NEXT_PRIVATE_WORKER) {
+                     process.on("SIGINT", cleanup);
+                     process.on("SIGTERM", cleanup);
++                    workerSignalHandlersReady = true;
+                 }
+                 process.on("rejectionHandled", ()=>{
+                 // It is ok to await a Promise late in Next.js as it allows for better
+@@ -189,6 +268,7 @@ export async function startServer(serverOptions) {
+                     keepAliveTimeout,
+                     experimentalHttpsServer: !!selfSignedCertificate
+                 });
++                if (workerShutdownRequested) { resolve(); return; }
+                 requestHandler = initResult[0];
+                 upgradeHandler = initResult[1];
+                 const startServerProcessDuration = performance.mark("next-start-end") && performance.measure("next-start-duration", "next-start", "next-start-end").duration;
+@@ -203,15 +283,17 @@ export async function startServer(serverOptions) {
+                 }
+             } catch (err) {
+                 // fatal error if we can't setup
+-                handlersError();
+-                console.error(err);
+-                process.exit(1);
++                if (!workerShutdownRequested) {
++                    handlersError();
++                    console.error(err);
++                    process.exit(1);
++                }
+             }
+             resolve();
+         });
+         server.listen(port, hostname);
+     });
+-    if (isDev) {
++    if (isDev && !workerShutdownRequested) {
+         function watchConfigFiles(dirToWatch, onChange) {
+             const wp = new Watchpack();
+             wp.watch({
+@@ -231,7 +313,23 @@ export async function startServer(serverOptions) {
+ }
+ if (process.env.NEXT_PRIVATE_WORKER && process.send) {
+     process.addListener("message", async (msg)=>{
+-        if (msg && typeof msg && msg.nextWorkerOptions && process.send) {
++        if (msg && typeof msg === "object" && msg.nextWorkerShutdown) {
++            workerShutdownRequested = true;
++            let failed = false;
++            try {
++                await requestWorkerShutdown();
++            } catch (error) {
++                failed = true;
++                console.error(error);
++            }
++            const willExit = !workerServerCleanup || !workerSignalHandlersReady;
++            const complete = ()=>{ if (willExit) process.exit(failed ? 1 : 0); };
++            if (process.connected && process.send) {
++                process.send({ nextWorkerShutdownComplete: true, nextWorkerShutdownError: failed, nextWorkerShutdownWillExit: willExit }, complete);
++            } else complete();
++            return;
++        }
++        if (msg && typeof msg === "object" && msg.nextWorkerOptions && process.send && !workerShutdownRequested) {
+             startServerSpan = trace("start-dev-server", undefined, {
+                 cpus: String(os.cpus().length),
+                 platform: os.platform(),
+@@ -240,6 +338,7 @@ if (process.env.NEXT_PRIVATE_WORKER && process.send) {
+                 "memory.heapSizeLimit": String(v8.getHeapStatistics().heap_size_limit)
+             });
+             await startServerSpan.traceAsyncFn(()=>startServer(msg.nextWorkerOptions));
++            if (workerShutdownRequested) return;
+             const memoryUsage = process.memoryUsage();
+             startServerSpan.setAttribute("memory.rss", String(memoryUsage.rss));
+             startServerSpan.setAttribute("memory.heapTotal", String(memoryUsage.heapTotal));
+diff --git a/dist/lib/download-swc.d.ts b/dist/lib/download-swc.d.ts
+index b1e749c03bd5ca1971d1bed307e5e73dbdfd63dc..1c205add8c267c3142549926d6f59f11b13c9548 100644
+--- a/dist/lib/download-swc.d.ts
++++ b/dist/lib/download-swc.d.ts
+@@ -1,2 +1,3 @@
+-export declare function downloadNativeNextSwc(version: string, bindingsDirectory: string, triplesABI: Array<string>): Promise<void>;
+-export declare function downloadWasmSwc(version: string, wasmDirectory: string, variant?: 'nodejs' | 'web'): Promise<void>;
++export declare function downloadNativeNextSwc(version: string, bindingsDirectory: string, triplesABI: Array<string>, projectDirectory?: string): Promise<void>;
++export declare function downloadWasmSwc(version: string, wasmDirectory: string, variant?: 'nodejs' | 'web', projectDirectory?: string): Promise<void>;
++export declare function cancelBunSwcAcquisition(): Promise<void>;
+diff --git a/dist/lib/download-swc.js b/dist/lib/download-swc.js
+index cf91eef200ee447b53a0cd60e0b0408a320fb885..bc26ca5fa7d88e5e2c85afc919d4b0aee6902a2b 100644
+--- a/dist/lib/download-swc.js
++++ b/dist/lib/download-swc.js
+@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", {
+     value: true
+ });
+ 0 && (module.exports = {
++    cancelBunSwcAcquisition: null,
+     downloadNativeNextSwc: null,
+     downloadWasmSwc: null
+ });
+@@ -13,6 +14,9 @@ function _export(target, all) {
+     });
+ }
+ _export(exports, {
++    cancelBunSwcAcquisition: function() {
++        return cancelBunSwcAcquisition;
++    },
+     downloadNativeNextSwc: function() {
+         return downloadNativeNextSwc;
+     },
+@@ -25,6 +29,10 @@ const _path = /*#__PURE__*/ _interop_require_default(require("path"));
+ const _log = /*#__PURE__*/ _interop_require_wildcard(require("../build/output/log"));
+ const _tar = /*#__PURE__*/ _interop_require_default(require("next/dist/compiled/tar"));
+ const _getregistry = require("./helpers/get-registry");
++const { getPkgManager } = require("./helpers/get-pkg-manager");
++const { execFile } = require("child_process");
++const { createRequire } = require("module");
++const { getNodeOptionsWithoutInspect } = require("../server/lib/utils");
+ const _getcachedirectory = require("./helpers/get-cache-directory");
+ function _interop_require_default(obj) {
+     return obj && obj.__esModule ? obj : {
+@@ -74,7 +82,107 @@ function _interop_require_wildcard(obj, nodeInterop) {
+ }
+ const { WritableStream } = require("node:stream/web");
+ const MAX_VERSIONS_TO_CACHE = 8;
+-async function extractBinary(outputDirectory, pkgName, tarFileName) {
++let bunAcquisitionQueue = Promise.resolve();
++let bunAcquisitionPending;
++let bunAcquisitionRunning;
++let bunAcquisitionCancelled = false;
++let activeBunChild;
++async function cancelBunSwcAcquisition() {
++    bunAcquisitionCancelled = true;
++    const running = bunAcquisitionRunning;
++    const pending = bunAcquisitionPending;
++    if (activeBunChild && activeBunChild.exitCode === null && activeBunChild.signalCode === null) activeBunChild.kill("SIGKILL");
++    let failure;
++    if (running) {
++        try {
++            await running;
++        } catch (error) {
++            if (!error.acquisitionAborted) failure = error;
++        }
++    }
++    if (pending && pending !== running) {
++        try {
++            await pending;
++        } catch (error) {
++            if (!error.acquisitionAborted && !failure) failure = error;
++        }
++    }
++    if (failure) throw failure;
++}
++function acquireBunPackage(pkgName, version, outputDirectory, payload, projectDirectory) {
++    const acquire = async () => {
++        bunAcquisitionRunning = result;
++        if (bunAcquisitionCancelled) {
++            const failure = new Error("Bun SWC acquisition was cancelled.");
++            failure.code = "NEXT_SWC_ACQUISITION_CANCELLED";
++            failure.acquisitionAborted = true;
++            throw failure;
++        }
++        if (_fs.default.existsSync(outputDirectory)) return;
++        const cwd = _path.default.resolve(projectDirectory);
++        await new Promise((resolve, reject) => {
++            let child;
++            const terminate = () => {
++                if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
++            };
++            process.once("exit", terminate);
++            try {
++            child = execFile("bun", ["add", pkgName + "@" + version, "--no-save", "--exact", "--ignore-scripts"], {
++                cwd, env: { ...process.env, NODE_OPTIONS: getNodeOptionsWithoutInspect() }, timeout: 180000, maxBuffer: 1048576
++            }, (error) => {
++                process.removeListener("exit", terminate);
++                if (activeBunChild === child) activeBunChild = undefined;
++                if (error) {
++                    const failure = new Error("Bun could not acquire the requested SWC package.");
++                    if (typeof error.code === "number" || typeof error.code === "string" && /^[A-Z][A-Z0-9_]+$/.test(error.code)) failure.code = error.code;
++                    if (typeof error.signal === "string" && /^SIG[A-Z0-9]+$/.test(error.signal)) failure.signal = error.signal;
++                    failure.acquisitionAborted = !!(error.killed || error.signal || error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
++                    reject(failure);
++                } else resolve();
++            });
++            activeBunChild = child;
++            } catch (error) {
++                process.removeListener("exit", terminate);
++                terminate();
++                reject(error);
++            }
++        });
++        let temporary;
++        try {
++            const projectRequire = createRequire(_path.default.join(cwd, "package.json"));
++            const manifestPath = projectRequire.resolve(pkgName + "/package.json");
++            const manifest = JSON.parse(await _fs.default.promises.readFile(manifestPath, "utf8"));
++            if (manifest.name !== pkgName || manifest.version !== version) throw new Error();
++            const source = _path.default.dirname(manifestPath);
++            for (const file of payload) {
++                const stat = await _fs.default.promises.stat(_path.default.join(source, file));
++                if (!stat.isFile() || stat.size === 0) throw new Error();
++            }
++            await _fs.default.promises.mkdir(_path.default.dirname(outputDirectory), { recursive: true });
++            temporary = await _fs.default.promises.mkdtemp(outputDirectory + ".tmp-");
++            await _fs.default.promises.cp(source, temporary, { recursive: true, dereference: true });
++            try {
++                await _fs.default.promises.rename(temporary, outputDirectory);
++                temporary = undefined;
++            } catch (error) {
++                if ((error.code !== "EEXIST" && error.code !== "ENOTEMPTY") || !_fs.default.existsSync(outputDirectory)) throw error;
++            }
++        } catch {
++            throw new Error("Unable to prepare the acquired SWC package.");
++        } finally {
++            if (temporary) await _fs.default.promises.rm(temporary, { recursive: true, force: true });
++        }
++    };
++    const result = bunAcquisitionQueue.then(acquire);
++    bunAcquisitionPending = result;
++    const settled = ()=>{
++        if (bunAcquisitionPending === result) bunAcquisitionPending = undefined;
++        if (bunAcquisitionRunning === result) bunAcquisitionRunning = undefined;
++    };
++    bunAcquisitionQueue = result.then(settled, settled);
++    return result;
++}
++async function extractBinary(outputDirectory, pkgName, tarFileName, projectDirectory) {
+     const cacheDirectory = (0, _getcachedirectory.getCacheDirectory)("next-swc", process.env["NEXT_SWC_PATH"]);
+     const extractFromTar = ()=>_tar.default.x({
+             file: _path.default.join(cacheDirectory, tarFileName),
+@@ -87,7 +195,7 @@ async function extractBinary(outputDirectory, pkgName, tarFileName) {
+             recursive: true
+         });
+         const tempFile = _path.default.join(cacheDirectory, `${tarFileName}.temp-${Date.now()}`);
+-        const registry = (0, _getregistry.getRegistry)();
++        const registry = (0, _getregistry.getRegistry)(projectDirectory);
+         const downloadUrl = `${registry}${pkgName}/-/${tarFileName}`;
+         await fetch(downloadUrl).then((res)=>{
+             const { ok, body } = res;
+@@ -137,23 +245,39 @@ async function extractBinary(outputDirectory, pkgName, tarFileName) {
+         }
+     }
+ }
+-async function downloadNativeNextSwc(version, bindingsDirectory, triplesABI) {
++async function downloadNativeNextSwc(version, bindingsDirectory, triplesABI, projectDirectory = process.cwd()) {
++    const bun = getPkgManager(projectDirectory) === "bun";
++    let acquired = false;
++    let acquisitionError;
+     for (const triple of triplesABI){
+         const pkgName = `@next/swc-${triple}`;
+         const tarFileName = `${pkgName.substring(6)}-${version}.tgz`;
+         const outputDirectory = _path.default.join(bindingsDirectory, pkgName);
+         if (_fs.default.existsSync(outputDirectory)) {
++            if (bun) { acquired = true; continue; }
+             // if the package is already downloaded a different
+             // failure occurred than not being present
+             return;
+         }
++        if (bun) {
++            try {
++                await acquireBunPackage(pkgName, version, outputDirectory, [`next-swc.${triple}.node`], projectDirectory);
++                acquired = true;
++            } catch (error) {
++                if (error.acquisitionAborted) throw error;
++                acquisitionError = error;
++                _log.warn(`Bun acquisition failed for ${pkgName}@${version}: ${error.message}${error.code !== undefined ? ` (code ${error.code})` : ""}`);
++            }
++            continue;
++        }
+         await _fs.default.promises.mkdir(outputDirectory, {
+             recursive: true
+         });
+-        await extractBinary(outputDirectory, pkgName, tarFileName);
++        await extractBinary(outputDirectory, pkgName, tarFileName, projectDirectory);
+     }
++    if (bun && !acquired && acquisitionError) throw acquisitionError;
+ }
+-async function downloadWasmSwc(version, wasmDirectory, variant = "nodejs") {
++async function downloadWasmSwc(version, wasmDirectory, variant = "nodejs", projectDirectory = process.cwd()) {
+     const pkgName = `@next/swc-wasm-${variant}`;
+     const tarFileName = `${pkgName.substring(6)}-${version}.tgz`;
+     const outputDirectory = _path.default.join(wasmDirectory, pkgName);
+@@ -162,10 +286,14 @@ async function downloadWasmSwc(version, wasmDirectory, variant = "nodejs") {
+         // failure occurred than not being present
+         return;
+     }
++    if (getPkgManager(projectDirectory) === "bun") {
++        await acquireBunPackage(pkgName, version, outputDirectory, ["wasm.js", "wasm_bg.wasm"], projectDirectory);
++        return;
++    }
+     await _fs.default.promises.mkdir(outputDirectory, {
+         recursive: true
+     });
+-    await extractBinary(outputDirectory, pkgName, tarFileName);
++    await extractBinary(outputDirectory, pkgName, tarFileName, projectDirectory);
+ }
+ 
+ //# sourceMappingURL=download-swc.js.map
+\ No newline at end of file
+diff --git a/dist/lib/eslint/runLintCheck.js b/dist/lib/eslint/runLintCheck.js
+index 1d368c4eef1b3be6dfcf123a5a9aa50e3fbf98e1..e7f74865d0ecadff9a5f3bd3415124ab462db9af 100644
+--- a/dist/lib/eslint/runLintCheck.js
++++ b/dist/lib/eslint/runLintCheck.js
+@@ -121,7 +121,7 @@ async function lint(baseDir, lintDirs, eslintrcFile, pkgJsonPath, { lintDuringBu
+         const deps = await (0, _hasnecessarydependencies.hasNecessaryDependencies)(baseDir, requiredPackages);
+         const packageManager = (0, _getpkgmanager.getPkgManager)(baseDir);
+         if (deps.missing.some((dep)=>dep.pkg === "eslint")) {
+-            _log.error(`ESLint must be installed${lintDuringBuild ? " in order to run during builds:" : ":"} ${(0, _picocolors.bold)((0, _picocolors.cyan)((packageManager === "yarn" ? "yarn add --dev" : packageManager === "pnpm" ? "pnpm install --save-dev" : "npm install --save-dev") + " eslint"))}`);
++            _log.error(`ESLint must be installed${lintDuringBuild ? " in order to run during builds:" : ":"} ${(0, _picocolors.bold)((0, _picocolors.cyan)((packageManager === "bun" ? "bun add --dev" : packageManager === "yarn" ? "yarn add --dev" : packageManager === "pnpm" ? "pnpm install --save-dev" : "npm install --save-dev") + " eslint"))}`);
+             return null;
+         }
+         const mod = await Promise.resolve(require(deps.resolved.get("eslint")));
+diff --git a/dist/lib/helpers/get-npx-command.js b/dist/lib/helpers/get-npx-command.js
+index 720a4eae2f69f81de50c4e06a687dcb3d4758474..75a338af6b7d6adeee4ea5cc873e3b3dff839d9e 100644
+--- a/dist/lib/helpers/get-npx-command.js
++++ b/dist/lib/helpers/get-npx-command.js
+@@ -13,7 +13,9 @@ const _getpkgmanager = require("./get-pkg-manager");
+ function getNpxCommand(baseDir) {
+     const pkgManager = (0, _getpkgmanager.getPkgManager)(baseDir);
+     let command = "npx";
+-    if (pkgManager === "pnpm") {
++    if (pkgManager === "bun") {
++        command = "bunx";
++    } else if (pkgManager === "pnpm") {
+         command = "pnpm dlx";
+     } else if (pkgManager === "yarn") {
+         try {
+diff --git a/dist/lib/helpers/get-online.d.ts b/dist/lib/helpers/get-online.d.ts
+index a89c565747295f97fb9ddee499eade76013b721d..68ca0d698f36140a5b27cf9d5e364d4adc908ccb 100644
+--- a/dist/lib/helpers/get-online.d.ts
++++ b/dist/lib/helpers/get-online.d.ts
+@@ -1 +1 @@
+-export declare function getOnline(): Promise<boolean>;
++export declare function getOnline(baseDir?: string): Promise<boolean>;
+diff --git a/dist/lib/helpers/get-online.js b/dist/lib/helpers/get-online.js
+index 295265806c04a65ddccce3a61eac99f9477bf759..0e0e017d33a4374678c085900cfba84b8a55b8c7 100644
+--- a/dist/lib/helpers/get-online.js
++++ b/dist/lib/helpers/get-online.js
+@@ -10,15 +10,19 @@ Object.defineProperty(exports, "getOnline", {
+ });
+ const _child_process = require("child_process");
+ const _promises = /*#__PURE__*/ _interop_require_default(require("dns/promises"));
++const _getpkgmanager = require("./get-pkg-manager");
+ function _interop_require_default(obj) {
+     return obj && obj.__esModule ? obj : {
+         default: obj
+     };
+ }
+-function getProxy() {
++function getProxy(baseDir) {
+     if (process.env.https_proxy) {
+         return process.env.https_proxy;
+     }
++    if ((0, _getpkgmanager.getPkgManager)(baseDir) === "bun") {
++        return process.env.HTTPS_PROXY || process.env.http_proxy || process.env.HTTP_PROXY;
++    }
+     try {
+         const httpsProxy = (0, _child_process.execSync)("npm config get https-proxy", {
+             encoding: "utf8"
+@@ -28,12 +32,12 @@ function getProxy() {
+         return;
+     }
+ }
+-async function getOnline() {
++async function getOnline(baseDir = process.cwd()) {
+     try {
+         await _promises.default.lookup("registry.yarnpkg.com");
+         return true;
+     } catch  {
+-        const proxy = getProxy();
++        const proxy = getProxy(baseDir);
+         if (!proxy) {
+             return false;
+         }
+diff --git a/dist/lib/helpers/get-pkg-manager.d.ts b/dist/lib/helpers/get-pkg-manager.d.ts
+index eb20b43db3317dd43624bfcb7396e144c16b7f95..e524d75c5536b880faf8e62ce345b4606b776f59 100644
+--- a/dist/lib/helpers/get-pkg-manager.d.ts
++++ b/dist/lib/helpers/get-pkg-manager.d.ts
+@@ -1,2 +1,2 @@
+-export type PackageManager = 'npm' | 'pnpm' | 'yarn';
++export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
+ export declare function getPkgManager(baseDir: string): PackageManager;
+diff --git a/dist/lib/helpers/get-pkg-manager.js b/dist/lib/helpers/get-pkg-manager.js
+index 0c6043d07efa829e7d98b3eb7dc6ef173538313e..0e7344307fbf31ddd06adb34b565a1038900ea8c 100644
+--- a/dist/lib/helpers/get-pkg-manager.js
++++ b/dist/lib/helpers/get-pkg-manager.js
+@@ -11,14 +11,68 @@ Object.defineProperty(exports, "getPkgManager", {
+ const _fs = /*#__PURE__*/ _interop_require_default(require("fs"));
+ const _path = /*#__PURE__*/ _interop_require_default(require("path"));
+ const _child_process = require("child_process");
++const { devNull } = require("os");
++const { getNodeOptionsWithoutInspect } = require("../../server/lib/utils");
+ function _interop_require_default(obj) {
+     return obj && obj.__esModule ? obj : {
+         default: obj
+     };
+ }
++function isWorkspaceMember(directory, projectDir) {
++    const readPackage = (dir) => {
++        try { return JSON.parse(_fs.default.readFileSync(_path.default.join(dir, "package.json"), "utf8")); }
++        catch (error) {
++            if (error.code === "ENOENT") return undefined;
++            const failure = new Error("Unable to read Bun workspace membership.");
++            failure.code = "NEXT_BUN_WORKSPACE_RESOLUTION";
++            throw failure;
++        }
++    };
++    let memberDir = projectDir;
++    let member;
++    while (memberDir !== directory) {
++        member = readPackage(memberDir);
++        if (member) break;
++        memberDir = _path.default.dirname(memberDir);
++    }
++    if (!member?.name || memberDir === directory) return false;
++    const pkg = readPackage(directory);
++    const patterns = Array.isArray(pkg?.workspaces) ? pkg.workspaces : pkg?.workspaces?.packages;
++    if (!Array.isArray(patterns) || patterns.some((value) => typeof value !== "string")) return false;
++    const relative = _path.default.relative(directory, memberDir).split(_path.default.sep).join("/");
++    const literal = patterns.filter((value) => !value.startsWith("!")).some((value) => _path.default.resolve(directory, value) === memberDir);
++    if (literal) return true;
++    if (!patterns.some((value) => !value.startsWith("!") && /[\\*?[{]/.test(value))) return false;
++    try {
++        return JSON.parse((0, _child_process.execFileSync)("bun", ["--no-env-file", "--config=" + devNull, "--print", "(() => { const {patterns, relative, literal} = JSON.parse(process.env.__NEXT_BUN_WORKSPACE); const matches = value => { const pattern = value.replace(/^\\.\\//, \"\").replace(/\\/+$/, \"\"); return new Bun.Glob(pattern).match(relative) || pattern.endsWith(\"/**\") && new Bun.Glob(pattern.slice(0, -3)).match(relative); }; return literal || patterns.filter(value => !value.startsWith(\"!\")).some(matches) && !patterns.filter(value => value.startsWith(\"!\")).some(value => matches(value.slice(1))); })()"], {
++            cwd: directory,
++            env: { ...process.env, NODE_OPTIONS: getNodeOptionsWithoutInspect(), __NEXT_BUN_WORKSPACE: JSON.stringify({ patterns, relative, literal }) },
++            timeout: 10000, maxBuffer: 65536, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"]
++        }));
++    } catch {
++        const error = new Error("Unable to resolve Bun workspace membership.");
++        error.code = "NEXT_BUN_WORKSPACE_RESOLUTION";
++        throw error;
++    }
++}
+ function getPkgManager(baseDir) {
+     try {
+-        for (const { lockFile, packageManager } of [
++        const userAgent = process.env.npm_config_user_agent;
++        if (userAgent && userAgent.startsWith("bun/")) return "bun";
++        const scriptLauncher = process.env.npm_execpath;
++        if (scriptLauncher) {
++            const executable = _path.default.basename(scriptLauncher).toLowerCase();
++            if (executable === "bun" || executable === "bun.exe") return "bun";
++        }
++        const lockFiles = [
++            {
++                lockFile: "bun.lock",
++                packageManager: "bun"
++            },
++            {
++                lockFile: "bun.lockb",
++                packageManager: "bun"
++            },
+             {
+                 lockFile: "yarn.lock",
+                 packageManager: "yarn"
+@@ -31,12 +85,19 @@ function getPkgManager(baseDir) {
+                 lockFile: "package-lock.json",
+                 packageManager: "npm"
+             }
+-        ]){
+-            if (_fs.default.existsSync(_path.default.join(baseDir, lockFile))) {
+-                return packageManager;
++        ];
++        const projectDir = _path.default.resolve(baseDir);
++        for(let directory = projectDir;;){
++            const lock = lockFiles.find(({ lockFile })=>_fs.default.existsSync(_path.default.join(directory, lockFile)));
++            if (lock) {
++                // Inherit Bun workspaces, but do not cross another project's lockfile.
++                if (directory === projectDir || lock.packageManager === "bun" && isWorkspaceMember(directory, projectDir)) return lock.packageManager;
++                break;
+             }
++            const parent = _path.default.dirname(directory);
++            if (parent === directory) break;
++            directory = parent;
+         }
+-        const userAgent = process.env.npm_config_user_agent;
+         if (userAgent) {
+             if (userAgent.startsWith("yarn")) {
+                 return "yarn";
+@@ -55,7 +116,8 @@ function getPkgManager(baseDir) {
+             });
+             return "pnpm";
+         }
+-    } catch  {
++    } catch (error) {
++        if (error.code === "NEXT_BUN_WORKSPACE_RESOLUTION") throw error;
+         return "npm";
+     }
+ }
+diff --git a/dist/lib/helpers/get-registry.d.ts b/dist/lib/helpers/get-registry.d.ts
+index 04fe7548301a8a20beb3150ed132aeaefc380716..fefb90d5a7f7a3a8c4de756593b5f78db7910da7 100644
+--- a/dist/lib/helpers/get-registry.d.ts
++++ b/dist/lib/helpers/get-registry.d.ts
+@@ -1,6 +1,2 @@
+-/**
+- * Returns the package registry using the user's package manager.
+- * The URL will have a trailing slash.
+- * @default https://registry.npmjs.org/
+- */
++/** Returns the legacy package-manager registry with a trailing slash. Bun callers use native Bun commands. */
+ export declare function getRegistry(baseDir?: string): string;
+diff --git a/dist/lib/helpers/get-registry.js b/dist/lib/helpers/get-registry.js
+index 2f10accf39243fa3c399319fa2c53045a810b2eb..c4f1874d75956afc31e3946cf6c543a770306c6d 100644
+--- a/dist/lib/helpers/get-registry.js
++++ b/dist/lib/helpers/get-registry.js
+@@ -1,32 +1,20 @@
+ "use strict";
+-Object.defineProperty(exports, "__esModule", {
+-    value: true
+-});
+-Object.defineProperty(exports, "getRegistry", {
+-    enumerable: true,
+-    get: function() {
+-        return getRegistry;
+-    }
+-});
++Object.defineProperty(exports, "__esModule", { value: true });
++Object.defineProperty(exports, "getRegistry", { enumerable: true, get: function() { return getRegistry; } });
+ const _child_process = require("child_process");
+ const _getpkgmanager = require("./get-pkg-manager");
+ const _utils = require("../../server/lib/utils");
+ function getRegistry(baseDir = process.cwd()) {
+-    let registry = `https://registry.npmjs.org/`;
++    const pkgManager = (0, _getpkgmanager.getPkgManager)(baseDir);
++    if (pkgManager === "bun") throw new Error("Bun registry requests must use Bun's package-manager commands.");
++    let registry = "https://registry.npmjs.org/";
+     try {
+-        const pkgManager = (0, _getpkgmanager.getPkgManager)(baseDir);
+         const output = (0, _child_process.execSync)(`${pkgManager} config get registry`, {
+-            env: {
+-                ...process.env,
+-                NODE_OPTIONS: (0, _utils.getNodeOptionsWithoutInspect)()
+-            }
++            cwd: baseDir,
++            env: { ...process.env, NODE_OPTIONS: (0, _utils.getNodeOptionsWithoutInspect)() }
+         }).toString().trim();
+-        if (output.startsWith("http")) {
+-            registry = output.endsWith("/") ? output : `${output}/`;
+-        }
+-    } finally{
++        if (output.startsWith("http")) registry = output.endsWith("/") ? output : output + "/";
++    } finally {
+         return registry;
+     }
+ }
+\ No newline at end of file
+-
+-//# sourceMappingURL=get-registry.js.map
+\ No newline at end of file
+diff --git a/dist/lib/helpers/install.d.ts b/dist/lib/helpers/install.d.ts
+index 3fc8593d6231f135a8246485e112ac62c295a2d5..8b304bea524a8a9beccf85432acb27c6dbedb3ce 100644
+--- a/dist/lib/helpers/install.d.ts
++++ b/dist/lib/helpers/install.d.ts
+@@ -1,7 +1,7 @@
+-export type PackageManager = 'npm' | 'pnpm' | 'yarn';
++export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
+ interface InstallArgs {
+     /**
+-     * Indicate whether to install packages using npm, pnpm or Yarn.
++     * Indicate whether to install packages using npm, pnpm, Yarn or Bun.
+      */
+     packageManager: PackageManager;
+     /**
+@@ -14,7 +14,7 @@ interface InstallArgs {
+     devDependencies?: boolean;
+ }
+ /**
+- * Spawn a package manager installation with either Yarn or NPM.
++ * Spawn an installation with the selected package manager.
+  *
+  * @returns A Promise that resolves once the installation is finished.
+  */
+diff --git a/dist/lib/helpers/install.js b/dist/lib/helpers/install.js
+index 60a73f20fd2a16b97c4e129db75b7d5eaba709ec..930f62c7fed4ca3fc8878b7e99e53e33602f3ea0 100644
+--- a/dist/lib/helpers/install.js
++++ b/dist/lib/helpers/install.js
+@@ -42,6 +42,13 @@ function install(root, dependencies, { packageManager, isOnline, devDependencies
+                 args.push("--cwd", root);
+                 if (devDependencies) args.push("--dev");
+                 args.push(...dependencies);
++            } else if (packageManager === "bun") {
++                args = [
++                    "add",
++                    "--exact"
++                ];
++                args.push(devDependencies ? "--dev" : "--save-prod");
++                args.push(...dependencies);
+             } else {
+                 /**
+          * Call `(p)npm install [--save|--save-dev] ...`.
+@@ -80,6 +87,7 @@ function install(root, dependencies, { packageManager, isOnline, devDependencies
+         /**
+      * Spawn the installation process.
+      */ const child = (0, _crossspawn.default)(command, args, {
++            ...(packageManager === "bun" ? { cwd: root } : {}),
+             stdio: "inherit",
+             env: {
+                 ...process.env,
+diff --git a/dist/lib/install-dependencies.js b/dist/lib/install-dependencies.js
+index e6f344b8257a43fba13e3ecddc347fec42c05b8e..ea1f38be63fbea14ea760997b8151e5fd17af64d 100644
+--- a/dist/lib/install-dependencies.js
++++ b/dist/lib/install-dependencies.js
+@@ -20,7 +20,7 @@ function _interop_require_default(obj) {
+ }
+ async function installDependencies(baseDir, deps, dev = false) {
+     const packageManager = (0, _getpkgmanager.getPkgManager)(baseDir);
+-    const isOnline = await (0, _getonline.getOnline)();
++    const isOnline = await (0, _getonline.getOnline)(baseDir);
+     if (deps.length) {
+         console.log();
+         console.log(`Installing ${dev ? "devDependencies" : "dependencies"} (${packageManager}):`);
+diff --git a/dist/lib/patch-incorrect-lockfile.js b/dist/lib/patch-incorrect-lockfile.js
+index b5e4af4c8f746015f2725f4455345169ac21556a..1ea4a8dbbc55fce764ff692dae48fb25ead7d81d 100644
+--- a/dist/lib/patch-incorrect-lockfile.js
++++ b/dist/lib/patch-incorrect-lockfile.js
+@@ -14,6 +14,7 @@ const _findup = /*#__PURE__*/ _interop_require_default(require("next/dist/compil
+ const _packagejson = /*#__PURE__*/ _interop_require_default(require("next/package.json"));
+ const _ciinfo = require("../telemetry/ci-info");
+ const _getregistry = require("./helpers/get-registry");
++const _getpkgmanager = require("./helpers/get-pkg-manager");
+ function _interop_require_default(obj) {
+     return obj && obj.__esModule ? obj : {
+         default: obj
+@@ -60,9 +61,7 @@ function _interop_require_wildcard(obj, nodeInterop) {
+     }
+     return newObj;
+ }
+-let registry;
+-async function fetchPkgInfo(pkg) {
+-    if (!registry) registry = (0, _getregistry.getRegistry)();
++async function fetchPkgInfo(pkg, registry) {
+     const res = await fetch(`${registry}${pkg}`);
+     if (!res.ok) {
+         throw new Error(`Failed to fetch registry info for ${pkg}, got status ${res.status}`);
+@@ -78,6 +77,7 @@ async function fetchPkgInfo(pkg) {
+     };
+ }
+ async function patchIncorrectLockfile(dir) {
++    if ((0, _getpkgmanager.getPkgManager)(dir) === "bun") return;
+     if (process.env.NEXT_IGNORE_INCORRECT_LOCKFILE) {
+         return;
+     }
+@@ -159,7 +159,8 @@ async function patchIncorrectLockfile(dir) {
+             // no point in updating in CI as the user can't save the patch
+             return;
+         }
+-        const pkgsData = await Promise.all(missingSwcPkgs.map((pkg)=>fetchPkgInfo(pkg)));
++        const registry = (0, _getregistry.getRegistry)(dir);
++        const pkgsData = await Promise.all(missingSwcPkgs.map((pkg)=>fetchPkgInfo(pkg, registry)));
+         for(let i = 0; i < pkgsData.length; i++){
+             const pkg = missingSwcPkgs[i];
+             const pkgData = pkgsData[i];
+diff --git a/dist/lib/typescript/missingDependencyError.js b/dist/lib/typescript/missingDependencyError.js
+index a0d1eea16de265ce0c6e34576f79bc4cbc4e4ba9..846e637f33d75527a205e03b276b133a5caebc6a 100644
+--- a/dist/lib/typescript/missingDependencyError.js
++++ b/dist/lib/typescript/missingDependencyError.js
+@@ -17,7 +17,7 @@ function missingDepsError(dir, missingPackages) {
+     const packagesCli = missingPackages.map((p)=>p.pkg).join(" ");
+     const packageManager = (0, _getpkgmanager.getPkgManager)(dir);
+     const removalMsg = "\n\n" + (0, _picocolors.bold)("If you are not trying to use TypeScript, please remove the " + (0, _picocolors.cyan)("tsconfig.json") + " file from your package root (and any TypeScript files in your pages directory).");
+-    throw new _fatalerror.FatalError((0, _picocolors.bold)((0, _picocolors.red)(`It looks like you're trying to use TypeScript but do not have the required package(s) installed.`)) + "\n\n" + (0, _picocolors.bold)(`Please install ${(0, _picocolors.bold)(packagesHuman)} by running:`) + "\n\n" + `\t${(0, _picocolors.bold)((0, _picocolors.cyan)((packageManager === "yarn" ? "yarn add --dev" : packageManager === "pnpm" ? "pnpm install --save-dev" : "npm install --save-dev") + " " + packagesCli))}` + removalMsg + "\n");
++    throw new _fatalerror.FatalError((0, _picocolors.bold)((0, _picocolors.red)(`It looks like you're trying to use TypeScript but do not have the required package(s) installed.`)) + "\n\n" + (0, _picocolors.bold)(`Please install ${(0, _picocolors.bold)(packagesHuman)} by running:`) + "\n\n" + `\t${(0, _picocolors.bold)((0, _picocolors.cyan)((packageManager === "bun" ? "bun add --dev" : packageManager === "yarn" ? "yarn add --dev" : packageManager === "pnpm" ? "pnpm install --save-dev" : "npm install --save-dev") + " " + packagesCli))}` + removalMsg + "\n");
+ }
+ 
+ //# sourceMappingURL=missingDependencyError.js.map
+\ No newline at end of file
+diff --git a/dist/lib/verify-partytown-setup.js b/dist/lib/verify-partytown-setup.js
+index 74658262e5edcd325b38cf088c37e089d39ad920..bd6b0662ed494c72daf88c665ce5e22a24a35197 100644
+--- a/dist/lib/verify-partytown-setup.js
++++ b/dist/lib/verify-partytown-setup.js
+@@ -64,7 +64,7 @@ function _interop_require_wildcard(obj, nodeInterop) {
+ }
+ async function missingDependencyError(dir) {
+     const packageManager = (0, _getpkgmanager.getPkgManager)(dir);
+-    throw new _fatalerror.FatalError((0, _picocolors.bold)((0, _picocolors.red)("It looks like you're trying to use Partytown with next/script but do not have the required package(s) installed.")) + "\n\n" + (0, _picocolors.bold)(`Please install Partytown by running:`) + "\n\n" + `\t${(0, _picocolors.bold)((0, _picocolors.cyan)((packageManager === "yarn" ? "yarn add --dev" : packageManager === "pnpm" ? "pnpm install --save-dev" : "npm install --save-dev") + " @builder.io/partytown"))}` + "\n\n" + (0, _picocolors.bold)(`If you are not trying to use Partytown, please disable the experimental ${(0, _picocolors.cyan)('"nextScriptWorkers"')} flag in next.config.js.`) + "\n");
++    throw new _fatalerror.FatalError((0, _picocolors.bold)((0, _picocolors.red)("It looks like you're trying to use Partytown with next/script but do not have the required package(s) installed.")) + "\n\n" + (0, _picocolors.bold)(`Please install Partytown by running:`) + "\n\n" + `\t${(0, _picocolors.bold)((0, _picocolors.cyan)((packageManager === "bun" ? "bun add --dev" : packageManager === "yarn" ? "yarn add --dev" : packageManager === "pnpm" ? "pnpm install --save-dev" : "npm install --save-dev") + " @builder.io/partytown"))}` + "\n\n" + (0, _picocolors.bold)(`If you are not trying to use Partytown, please disable the experimental ${(0, _picocolors.cyan)('"nextScriptWorkers"')} flag in next.config.js.`) + "\n");
+ }
+ async function copyPartytownStaticFiles(deps, staticDir) {
+     const partytownLibDir = _path.default.join(staticDir, "~partytown");
+diff --git a/dist/server/config.js b/dist/server/config.js
+index fb5062aba9ed66eeb0f3df06f4dbe9699367c9ac..33abef97470034d2f8958de6b96be2a6f0f4edbf 100644
+--- a/dist/server/config.js
++++ b/dist/server/config.js
+@@ -759,7 +759,7 @@ async function loadConfig(phase, dir, { customConfig, rawConfig, silent = true,
+         if ((_userConfig_experimental2 = userConfig.experimental) == null ? void 0 : _userConfig_experimental2.useLightningcss) {
+             var _css, _this;
+             const { loadBindings } = require("next/dist/build/swc");
+-            const isLightningSupported = (_this = await loadBindings()) == null ? void 0 : (_css = _this.css) == null ? void 0 : _css.lightning;
++            const isLightningSupported = (_this = await loadBindings(undefined, dir)) == null ? void 0 : (_css = _this.css) == null ? void 0 : _css.lightning;
+             if (!isLightningSupported) {
+                 curLog.warn(`experimental.useLightningcss is set, but the setting is disabled because next-swc/wasm does not support it yet.`);
+                 userConfig.experimental.useLightningcss = false;
+diff --git a/dist/server/dev/hot-reloader-turbopack.js b/dist/server/dev/hot-reloader-turbopack.js
+index bb4e9d1263876a9601479e851072ccf50f106459..ff1e53903edd9d47d64556bc658489b9e9188751 100644
+--- a/dist/server/dev/hot-reloader-turbopack.js
++++ b/dist/server/dev/hot-reloader-turbopack.js
+@@ -85,7 +85,7 @@ async function createHotReloaderTurbopack(opts, serverFields, distDir) {
+     const buildId = "development";
+     const { nextConfig, dir } = opts;
+     const { loadBindings } = require("../../build/swc");
+-    let bindings = await loadBindings();
++    let bindings = await loadBindings(undefined, dir);
+     // For the debugging purpose, check if createNext or equivalent next instance setup in test cases
+     // works correctly. Normally `run-test` hides output so only will be visible when `--debug` flag is used.
+     if (process.env.TURBOPACK && isTestMode) {
+diff --git a/dist/server/lib/router-utils/setup-dev-bundler.js b/dist/server/lib/router-utils/setup-dev-bundler.js
+index 77d0d1a03cd2db6dcd7e004e6c12c4c28e43bd24..99789421bbe36ee265025630de3169b13cff80ad 100644
+--- a/dist/server/lib/router-utils/setup-dev-bundler.js
++++ b/dist/server/lib/router-utils/setup-dev-bundler.js
+@@ -771,6 +771,7 @@ async function startWatcher(opts) {
+     };
+ }
+ async function setupDevBundler(opts) {
++    await (0, _swc.loadBindings)(opts.nextConfig.experimental.useWasmBinary, opts.dir);
+     const isSrcDir = _path.default.relative(opts.dir, opts.pagesDir || opts.appDir || "").startsWith("src");
+     const result = await startWatcher(opts);
+     opts.telemetry.record((0, _events.eventCliSession)(_path.default.join(opts.dir, opts.nextConfig.distDir), opts.nextConfig, {
+diff --git a/dist/server/lib/start-server.js b/dist/server/lib/start-server.js
+index 038ac8581edee57307e764fc548fbf7da884caaf..8e23bf2ff875d60dac951dc54ae7162d040245cb 100644
+--- a/dist/server/lib/start-server.js
++++ b/dist/server/lib/start-server.js
+@@ -39,6 +39,41 @@ const _appinfolog = require("./app-info-log");
+ const _turbopackwarning = require("../../lib/turbopack-warning");
+ const _trace = require("../../trace");
+ const _ispostpone = require("./router-utils/is-postpone");
++const { cancelBunSwcAcquisition } = require("../../lib/download-swc");
++let workerShutdownRequested = false;
++let workerShutdownPromise;
++let workerSignalHandlersReady = false;
++let workerServerCleanup;
++function requestWorkerShutdown() {
++    workerShutdownRequested = true;
++    return workerShutdownPromise ||= (async ()=>{
++        let failure;
++        try {
++            await cancelBunSwcAcquisition();
++        } catch (error) {
++            failure = error;
++        }
++        if (workerServerCleanup) {
++            try {
++                await workerServerCleanup();
++            } catch (error) {
++                if (!failure) failure = error;
++            }
++        }
++        if (failure) throw failure;
++    })();
++}
++if (process.env.NEXT_PRIVATE_WORKER && !process.env.NEXT_MANUAL_SIG_HANDLE) {
++    const shutdown = ()=>{
++        requestWorkerShutdown().then(()=>process.exit(0), (error)=>{
++            console.error(error);
++            process.exit(1);
++        });
++    };
++    process.on("SIGINT", shutdown);
++    process.on("SIGTERM", shutdown);
++    workerSignalHandlersReady = true;
++}
+ function _interop_require_default(obj) {
+     return obj && obj.__esModule ? obj : {
+         default: obj
+@@ -145,7 +180,7 @@ async function startServer(serverOptions) {
+             _log.error(`Failed to handle request for ${req.url}`);
+             console.error(err);
+         } finally{
+-            if (isDev) {
++            if (isDev && !workerShutdownRequested) {
+                 if (_v8.default.getHeapStatistics().used_heap_size > 0.8 * _v8.default.getHeapStatistics().heap_size_limit) {
+                     _log.warn(`Server is approaching the used memory threshold, restarting...`);
+                     (0, _trace.trace)("server-restart-close-to-memory-threshold", undefined, {
+@@ -162,10 +197,31 @@ async function startServer(serverOptions) {
+         key: _fs.default.readFileSync(selfSignedCertificate.key),
+         cert: _fs.default.readFileSync(selfSignedCertificate.cert)
+     }, requestListener) : _http.default.createServer(requestListener);
++    const upgradedSockets = new Set();
++    const closeServer = ()=>new Promise((resolve, reject)=>{
++        requestHandler = (req, res)=>{
++            res.statusCode = 503;
++            res.setHeader("Connection", "close");
++            res.end("Service Unavailable");
++        };
++        upgradeHandler = (req, socket)=>socket.destroy();
++        handlersReady();
++        handlersPromise = undefined;
++        for (const socket of upgradedSockets) socket.destroy();
++        if (!server.listening) { resolve(); return; }
++        server.close((error)=>error ? reject(error) : resolve());
++    });
++    if (process.env.NEXT_PRIVATE_WORKER) workerServerCleanup = closeServer;
+     if (keepAliveTimeout) {
+         server.keepAliveTimeout = keepAliveTimeout;
+     }
+     server.on("upgrade", async (req, socket, head)=>{
++        if (workerShutdownRequested) {
++            socket.destroy();
++            return;
++        }
++        upgradedSockets.add(socket);
++        socket.once("close", ()=>upgradedSockets.delete(socket));
+         try {
+             await upgradeHandler(req, socket, head);
+         } catch (err) {
+@@ -190,6 +246,7 @@ async function startServer(serverOptions) {
+     const nodeDebugType = (0, _utils.checkNodeDebugType)();
+     await new Promise((resolve)=>{
+         server.on("listening", async ()=>{
++            if (workerShutdownRequested) { resolve(); return; }
+             const addr = server.address();
+             const actualHostname = (0, _formathostname.formatHostname)(typeof addr === "object" ? (addr == null ? void 0 : addr.address) || hostname || "localhost" : addr);
+             const formattedHostname = !hostname || actualHostname === "0.0.0.0" ? "localhost" : actualHostname === "[::]" ? "[::1]" : (0, _formathostname.formatHostname)(hostname);
+@@ -207,10 +264,17 @@ async function startServer(serverOptions) {
+             let envInfo;
+             let expFeatureInfo;
+             if (isDev) {
+-                const startServerInfo = await (0, _appinfolog.getStartServerInfo)(dir, isDev);
++                let startServerInfo;
++                try {
++                    startServerInfo = await (0, _appinfolog.getStartServerInfo)(dir, isDev);
++                } catch (error) {
++                    if (workerShutdownRequested && error.acquisitionAborted) { resolve(); return; }
++                    throw error;
++                }
+                 envInfo = startServerInfo.envInfo;
+                 expFeatureInfo = startServerInfo.expFeatureInfo;
+             }
++            if (workerShutdownRequested) { resolve(); return; }
+             (0, _appinfolog.logStartInfo)({
+                 networkUrl,
+                 appUrl,
+@@ -220,9 +284,23 @@ async function startServer(serverOptions) {
+             });
+             _log.event(`Starting...`);
+             try {
+-                const cleanup = ()=>{
++                const cleanup = async ()=>{
+                     debug("start-server process cleanup");
+-                    server.close(()=>process.exit(0));
++                    workerShutdownRequested = true;
++                    let exitCode = 0;
++                    try {
++                        await (workerShutdownPromise ||= cancelBunSwcAcquisition());
++                    } catch (error) {
++                        console.error(error);
++                        exitCode = 1;
++                    }
++                    try {
++                        await closeServer();
++                    } catch (error) {
++                        console.error(error);
++                        exitCode = 1;
++                    }
++                    process.exit(exitCode);
+                 };
+                 const exception = (err)=>{
+                     if ((0, _ispostpone.isPostpone)(err)) {
+@@ -235,9 +313,10 @@ async function startServer(serverOptions) {
+                 };
+                 // Make sure commands gracefully respect termination signals (e.g. from Docker)
+                 // Allow the graceful termination to be manually configurable
+-                if (!process.env.NEXT_MANUAL_SIG_HANDLE) {
++                if (!process.env.NEXT_MANUAL_SIG_HANDLE && !process.env.NEXT_PRIVATE_WORKER) {
+                     process.on("SIGINT", cleanup);
+                     process.on("SIGTERM", cleanup);
++                    workerSignalHandlersReady = true;
+                 }
+                 process.on("rejectionHandled", ()=>{
+                 // It is ok to await a Promise late in Next.js as it allows for better
+@@ -257,6 +336,7 @@ async function startServer(serverOptions) {
+                     keepAliveTimeout,
+                     experimentalHttpsServer: !!selfSignedCertificate
+                 });
++                if (workerShutdownRequested) { resolve(); return; }
+                 requestHandler = initResult[0];
+                 upgradeHandler = initResult[1];
+                 const startServerProcessDuration = performance.mark("next-start-end") && performance.measure("next-start-duration", "next-start", "next-start-end").duration;
+@@ -271,15 +351,17 @@ async function startServer(serverOptions) {
+                 }
+             } catch (err) {
+                 // fatal error if we can't setup
+-                handlersError();
+-                console.error(err);
+-                process.exit(1);
++                if (!workerShutdownRequested) {
++                    handlersError();
++                    console.error(err);
++                    process.exit(1);
++                }
+             }
+             resolve();
+         });
+         server.listen(port, hostname);
+     });
+-    if (isDev) {
++    if (isDev && !workerShutdownRequested) {
+         function watchConfigFiles(dirToWatch, onChange) {
+             const wp = new _watchpack.default();
+             wp.watch({
+@@ -299,7 +381,23 @@ async function startServer(serverOptions) {
+ }
+ if (process.env.NEXT_PRIVATE_WORKER && process.send) {
+     process.addListener("message", async (msg)=>{
+-        if (msg && typeof msg && msg.nextWorkerOptions && process.send) {
++        if (msg && typeof msg === "object" && msg.nextWorkerShutdown) {
++            workerShutdownRequested = true;
++            let failed = false;
++            try {
++                await requestWorkerShutdown();
++            } catch (error) {
++                failed = true;
++                console.error(error);
++            }
++            const willExit = !workerServerCleanup || !workerSignalHandlersReady;
++            const complete = ()=>{ if (willExit) process.exit(failed ? 1 : 0); };
++            if (process.connected && process.send) {
++                process.send({ nextWorkerShutdownComplete: true, nextWorkerShutdownError: failed, nextWorkerShutdownWillExit: willExit }, complete);
++            } else complete();
++            return;
++        }
++        if (msg && typeof msg === "object" && msg.nextWorkerOptions && process.send && !workerShutdownRequested) {
+             startServerSpan = (0, _trace.trace)("start-dev-server", undefined, {
+                 cpus: String(_os.default.cpus().length),
+                 platform: _os.default.platform(),
+@@ -308,6 +406,7 @@ if (process.env.NEXT_PRIVATE_WORKER && process.send) {
+                 "memory.heapSizeLimit": String(_v8.default.getHeapStatistics().heap_size_limit)
+             });
+             await startServerSpan.traceAsyncFn(()=>startServer(msg.nextWorkerOptions));
++            if (workerShutdownRequested) return;
+             const memoryUsage = process.memoryUsage();
+             startServerSpan.setAttribute("memory.rss", String(memoryUsage.rss));
+             startServerSpan.setAttribute("memory.heapTotal", String(memoryUsage.heapTotal));
+diff --git a/dist/telemetry/storage.js b/dist/telemetry/storage.js
+index 022236531bb7abaf0cb93f63aefecad98ba14314..e9675e5ffbb39cf3d296f6d6df2abba68e26e26c 100644
+--- a/dist/telemetry/storage.js
++++ b/dist/telemetry/storage.js
+@@ -156,6 +156,9 @@ class Telemetry {
+         // detached process to submit the records without blocking
+         // the main process from exiting
+         this.flushDetached = (mode, dir)=>{
++            if (this.isDisabled && !this.NEXT_TELEMETRY_DEBUG) {
++                return;
++            }
+             const allEvents = [];
+             this.queue.forEach((item)=>{
+                 try {

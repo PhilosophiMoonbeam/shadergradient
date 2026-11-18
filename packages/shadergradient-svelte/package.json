@@ -22,11 +22,12 @@
     "build": "svelte-package --input src/lib --output dist --tsconfig ./tsconfig.json",
     "dev": "svelte-package --watch --input src/lib --output dist --tsconfig ./tsconfig.json",
     "typecheck": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-    "format": "prettier --plugin=prettier-plugin-svelte --write \"src/lib/**/*.{ts,svelte}\"",
-    "format:check": "prettier --plugin=prettier-plugin-svelte --check \"src/lib/**/*.{ts,svelte}\""
+    "format": "bunx @biomejs/biome format --html-formatter-enabled=true --write ./src/lib",
+    "format:check": "bunx @biomejs/biome format --html-formatter-enabled=true ./src/lib"
   },
   "dependencies": {
     "@shadergradient/core": "workspace:^",
+    "@shadergradient/three": "workspace:^",
     "camera-controls": "2.9.0"
   },
   "peerDependencies": {

@@ -5,6 +5,7 @@ import { chromiumLaunchOptions } from './tests/browser/chromium.mjs'
 const useDevServers = process.env.E2E_USE_DEV_SERVERS === '1'
 const scope = process.env.E2E_SCOPE ?? 'all'
 const nativeSpecs = /svelte-(?:features|lifecycle|mirrors)\.spec\.ts$/
+const nativeRetirementSpec = /svelte-retirement\.spec\.ts$/
 const legacySpecs = /(?:gradient|coverage)\.spec\.ts$/
 const demoStudioSpecs = /demo-studio\.spec\.ts$/
 const apps = [
@@ -95,13 +96,15 @@ if (scope !== 'legacy') {
   const manifestPath = process.env.E2E_NATIVE_MANIFEST
   if (!manifestPath)
     throw new Error(
-      'Native projects require the actual F26 prepared manifest from pnpm test:e2e'
+      'Native projects require the actual F26 prepared manifest from bun run test:e2e'
     )
   const prepared = JSON.parse(readFileSync(manifestPath, 'utf8'))
   if (
-    prepared.schemaVersion !== 1 ||
+    prepared.schemaVersion !== 2 ||
     prepared.manifestPath !== manifestPath ||
-    !prepared.candidate?.fingerprint
+    !prepared.candidate?.fingerprint ||
+    prepared.packages?.three?.name !== '@shadergradient/three' ||
+    !prepared.packages.three.sha256
   ) {
     throw new Error(
       'Native projects require the unchanged disk-backed preparation identity'
@@ -120,7 +123,7 @@ if (scope !== 'legacy') {
       throw new Error(`Missing actual prepared production ${id} consumer`)
     }
     return {
-      name: `packed-${kind}`,
+      name: `packed-${kind}${id.endsWith('-lower') ? '-lower' : ''}`,
       kind,
       mode: 'production' as const,
       baseURL: cell.baseURL,
@@ -131,7 +134,10 @@ if (scope !== 'legacy') {
         candidateFingerprint: prepared.candidate.fingerprint,
         coreSHA256: prepared.packages.core.sha256,
         nativeSHA256: prepared.packages.native.sha256,
+        threeSHA256: prepared.packages.three.sha256,
+        executionFingerprint: process.env.E2E_EXECUTION_FINGERPRINT,
         compiledSSREvidence: process.env.E2E_NATIVE_RUNTIME_REPORT,
+        retirement: cell.retirement,
       },
     }
   }
@@ -154,6 +160,8 @@ if (scope !== 'legacy') {
     },
     packed('plain-current', 'plain'),
     packed('kit-current', 'kit'),
+    packed('plain-lower', 'plain'),
+    packed('kit-lower', 'kit'),
   ]
   // Headless Firefox on the qualified Linux software backend has no WebGL2.
   // The supervisor records its *natural* capability/fallback separately, without
@@ -175,6 +183,8 @@ if (scope !== 'legacy') {
       nativeSvelte: true,
       integrationServer: endpoint.integrationServer,
       nativePacked: endpoint.packed,
+      nativeOriginalRetirement:
+        endpoint.kind === 'plain' ? endpoint.packed?.retirement : undefined,
       integrationReport: process.env.E2E_INTEGRATION_REPORT,
       nativeLifecycle: {
         kind: endpoint.kind,
@@ -188,7 +198,10 @@ if (scope !== 'legacy') {
     for (const browserName of ['chromium', 'firefox', 'webkit'] as const) {
       projects.push({
         name: `native-${endpoint.name}-${browserName}`,
-        testMatch: nativeSpecs,
+        testMatch:
+          endpoint.kind === 'plain' && endpoint.packed
+            ? [nativeSpecs, nativeRetirementSpec]
+            : nativeSpecs,
         testIgnore: legacySpecs,
         timeout: 90000,
         metadata,
@@ -231,6 +244,62 @@ if (scope !== 'legacy') {
       })
     }
   }
+  const hardwareEndpoint = process.env.E2E_NATIVE_HARDWARE_WS_ENDPOINT
+  if (hardwareEndpoint) {
+    const address = new URL(hardwareEndpoint)
+    if (
+      address.protocol !== 'ws:' ||
+      address.hostname !== '127.0.0.1' ||
+      address.port !== '19323' ||
+      address.pathname === '/'
+    )
+      throw new Error(
+        'Native hardware requires the owned Playwright 1.63 BrowserServer endpoint at ws://127.0.0.1:19323/<token>'
+      )
+    const hardwareProjects = projects.filter(
+      (project) =>
+        project.metadata?.nativeSvelte === true &&
+        project.use?.browserName === 'chromium'
+    )
+    for (const project of hardwareProjects) {
+      const { launchOptions: _launchOptions, ...use } = project.use!
+      projects.push({
+        ...project,
+        name: `${project.name}-hardware`,
+        metadata: { ...project.metadata, nativeHardware: true },
+        use: {
+          ...use,
+          connectOptions: { wsEndpoint: hardwareEndpoint, timeout: 30_000 },
+        },
+      })
+    }
+  }
+  if (!process.env.E2E_FRAMEWORK_OWNERSHIP_MANIFEST)
+    throw new Error(
+      'Packed ownership projects require the root-owned fixture manifest handoff'
+    )
+  for (const browserName of ['chromium', 'firefox', 'webkit'] as const)
+    projects.push({
+      name: `framework-ownership-${browserName}`,
+      testMatch: /framework-ownership\.spec\.ts$/,
+      timeout: 180000,
+      metadata: {
+        integrationServer: 'framework-ownership',
+        frameworkOwnership: true,
+        ownershipManifest: process.env.E2E_FRAMEWORK_OWNERSHIP_MANIFEST,
+        executionFingerprint: process.env.E2E_EXECUTION_FINGERPRINT,
+      },
+      use: {
+        browserName,
+        viewport: { width: 1280, height: 900 },
+        ...(browserName === 'chromium'
+          ? { launchOptions: chromiumLaunchOptions }
+          : {}),
+        ...(browserName === 'firefox'
+          ? { headless: false, launchOptions: firefoxLaunch }
+          : {}),
+      },
+    })
 }
 
 export default defineConfig({
@@ -256,6 +325,11 @@ export default defineConfig({
     integrationReport: process.env.E2E_INTEGRATION_REPORT,
     nativeManifest: process.env.E2E_NATIVE_MANIFEST,
     nativeInstalledSSREvidence: process.env.E2E_NATIVE_RUNTIME_REPORT,
+    executionFingerprint: process.env.E2E_EXECUTION_FINGERPRINT,
+    backendCapabilityModule: 'tests/browser/backend-capabilities.mjs',
+    backendPolicy:
+      'Standard Chromium launch unless E2E_CHROMIUM_VULKAN=1; existing explicit Firefox software WebGL compatibility. Adapter availability never selects or skips cases, and does not prove renderer readiness or physical hardware.',
+    nativeBrowserMembership: ['chromium', 'firefox', 'webkit'],
     chromiumLaunchOptions,
     qualificationLimits:
       'Actual engine/backend probes are retained by the supervisor. No native suite-level capability skips. F02 known 22 product failures + 24 unexercised editor/Next limits are not suppressed.',

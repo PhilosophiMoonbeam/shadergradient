@@ -1,7 +1,7 @@
 {
   "name": "@shadergradient/core",
   "version": "0.1.0",
-  "description": "Canonical framework-neutral ShaderGradient shaders, presets and constants",
+  "description": "Framework-neutral ShaderGradient assets, settings, time and Source protocol",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",

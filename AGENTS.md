@@ -8,6 +8,20 @@ Before Beads work, read `.agents/skills/beads/SKILL.md`, falling back to `~/.age
 
 `.beads/dolt/` is authoritative. `.beads/issues.jsonl` is export-only, never sync input; `bd import` is not routine. Sync uses `refs/dolt/data`, separately from code branches. Try default sync before third-party hosting. Consult [sync details](https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md) on demand.
 
+## JavaScript toolchain
+
+- Always use Bun/Bunx for project package operations: `bun install`, `bun run <script>`, and `bunx <tool>`.
+- Never invoke `npm` or `npx`, directly or through scripts, subprocesses, or subagents. Use Bun/Bunx instead of pnpm or Yarn for project commands too.
+- Translate commands from skills, upstream documentation, and historical handoffs to Bun/Bunx before executing them. Migrate incompatible active harnesses rather than silently falling back to another package manager.
+- Keep explicitly required Node.js consumer/SSR compatibility checks on the actual supported Node.js versions; Bun execution is not evidence of Node compatibility. Node is a test runtime here, not an exception permitting npm/npx or another package manager.
+
+## Formatting and linting
+
+- Use Biome first for formatting and linting. Run `bunx @biomejs/biome check <paths>` or a Bun-run project script; use `--write` only for intentional fixes.
+- Use another formatter/linter only for a concrete reason, such as unsupported syntax, a required check Biome cannot perform, or a demonstrated compatibility problem. State that reason; an existing Prettier/ESLint setup alone is not a reason to bypass Biome.
+- Respect project configuration and style, scope changes to the task, and avoid repository-wide reformatting.
+- Use Biome for Svelte when its installed version/configuration supports the files. If a justified Svelte fallback is needed, use the native package's compatible Prettier/plugin pairing; never mix the root legacy Prettier with the native Svelte plugin.
+
 ## Execution
 
 Conservative execution is the default. Do not commit, push, or sync Dolt remotes unless explicitly authorized by the user or an opted-in repository profile. Current user/orchestrator prohibitions override profile authority.

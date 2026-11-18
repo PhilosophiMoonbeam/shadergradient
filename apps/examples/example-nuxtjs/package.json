@@ -3,6 +3,10 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "trustedDependencies": ["esbuild", "unrs-resolver"],
+  "overrides": {
+    "@shadergradient/core": "file:./shadergradient-core.tgz"
+  },
   "engines": {
     "node": "^22.19.0 || ^24.11.0 || >=26.0.0"
   },
@@ -12,7 +16,7 @@
     "preview": "nuxt preview --port 3008",
     "postinstall": "nuxt prepare",
     "typecheck": "nuxt typecheck",
-    "lint": "eslint . --max-warnings 0"
+    "lint": "bunx @biomejs/biome check --html-formatter-enabled=true . && eslint . --max-warnings 0"
   },
   "dependencies": {
     "@shadergradient/vue": "file:shadergradient-vue-0.1.0.tgz",

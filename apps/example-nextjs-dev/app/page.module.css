@@ -93,7 +93,7 @@
   margin: 0;
 }
 
-.intro h1 span {
+.introAccent {
   color: #b9c6b6;
 }
 
@@ -165,11 +165,11 @@
   background: #7f7645;
 }
 
-.status[data-status='ready'] .statusDot {
+.status[data-status="ready"] .statusDot {
   background: #3c713e;
 }
 
-.status[data-status='error'] .statusDot {
+.status[data-status="error"] .statusDot {
   background: #a53c2d;
 }
 
@@ -305,6 +305,50 @@
   min-width: 0;
 }
 
+.backendControl {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+  color: #e7ece1;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.backendControl select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid #53634c;
+  border-radius: 6px;
+  background: #121a15;
+  color: #f2f5e9;
+  color-scheme: dark;
+  font: inherit;
+  cursor: pointer;
+}
+
+.backendControl select:hover {
+  border-color: #a9b9a5;
+}
+
+.rendererButton {
+  width: 100%;
+  min-height: 44px;
+  margin-bottom: 20px;
+  padding: 10px 12px;
+  border: 1px solid #53634c;
+  border-radius: 6px;
+  background: #26352a;
+  color: #d7efad;
+  font-size: 11px;
+}
+
+.rendererButton:hover {
+  background: #354533;
+}
+
 .controlLabel {
   display: flex;
   align-items: baseline;
@@ -323,6 +367,12 @@
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   font-weight: 400;
+}
+
+.segmented,
+.swatches {
+  min-width: 0;
+  margin: 0;
 }
 
 .segmented {
@@ -351,7 +401,7 @@
   border: 1px solid transparent;
 }
 
-.segmented button[aria-pressed='true'] {
+.segmented button[aria-pressed="true"] {
   color: #f2f5e9;
   background: #354533;
   border-color: #53634c;
@@ -368,6 +418,7 @@
   align-items: center;
   gap: 14px;
   padding: 3px;
+  border: 0;
 }
 
 .swatch {
@@ -383,7 +434,7 @@
   font-weight: 600;
 }
 
-.swatch[aria-pressed='true'] {
+.swatch[aria-pressed="true"] {
   outline: 2px solid var(--accent);
 }
 
@@ -586,7 +637,7 @@
   opacity: 0.5;
 }
 
-.studio :is(button, a, input):focus-visible {
+.studio :is(button, a, input, select):focus-visible {
   outline: 2px solid #d7efad;
   outline-offset: 4px;
 }

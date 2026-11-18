@@ -92,6 +92,12 @@ export function createCamera(input: CameraInput): CameraHandle {
     emitting = true
     try {
       callback(update)
+    } catch (cause) {
+      // camera-controls dispatches rest inside update(). Keep consumer failures
+      // outside the scheduler's graphics boundary and let controls finish.
+      queueMicrotask(() => {
+        throw cause
+      })
     } finally {
       emitting = false
     }
@@ -124,21 +130,24 @@ export function createCamera(input: CameraInput): CameraHandle {
 
   const stopEffects = $effect.root(() => {
     $effect(() => {
-      if (!lease.active) return
-      const previousCamera = untrack(input.getCamera)
-      untrack(() => input.setCamera(camera))
-      lifecycle.invalidate()
-      return () => {
-        if (input.getCamera() === camera) {
-          input.setCamera(previousCamera)
-          lifecycle.invalidate()
-        }
-      }
+      if (disposed || !lease.active) return
+      return untrack(() => {
+        const previousCamera = input.getCamera()
+        input.setCamera(camera)
+        lifecycle.invalidate()
+        return () =>
+          untrack(() => {
+            if (input.getCamera() !== camera) return
+            input.setCamera(previousCamera)
+            if (lease.active) lifecycle.invalidate()
+          })
+      })
     })
 
     $effect(() => {
       const fov = lifecycle.settings.fov
       const { width, height } = lifecycle.size
+      if (disposed || !lease.active) return
       const validFov = Number.isFinite(fov) && fov > 0 && fov < 180 ? fov : 45
       const aspect = width > 0 && height > 0 ? width / height : 1
       untrack(() => {
@@ -152,7 +161,7 @@ export function createCamera(input: CameraInput): CameraHandle {
 
     $effect(() => {
       const canvas = lifecycle.canvas
-      if (!canvas) return
+      if (disposed || !lease.active || !canvas) return
       let control: CameraControls
       try {
         CameraControls.install({
@@ -320,25 +329,29 @@ export function createCamera(input: CameraInput): CameraHandle {
     })
   })
 
-  const removeWork = lifecycle.registerWork('controls', {
-    active: () => moving && ownsCamera() && motionAllowed(),
-    tick(delta) {
-      const control = controls
-      if (!control || !ownsCamera() || !motionAllowed()) return
-      settled = false
-      const changed = control.update(delta)
-      if (settled || !changed) finish(control)
-      if (changed || settled) lifecycle.invalidate()
-    },
-  })
+  const removeWork = untrack(() =>
+    lifecycle.registerWork('controls', {
+      active: () => moving && ownsCamera() && motionAllowed(),
+      tick(delta) {
+        const control = controls
+        if (!control || !ownsCamera() || !motionAllowed()) return
+        settled = false
+        const changed = control.update(delta)
+        if (settled || !changed) finish(control)
+        if (changed || settled) lifecycle.invalidate()
+      },
+    })
+  )
 
   return {
     camera,
     dispose() {
       if (disposed) return
       disposed = true
-      removeWork()
-      stopEffects()
+      untrack(() => {
+        removeWork()
+        stopEffects()
+      })
     },
   }
 }

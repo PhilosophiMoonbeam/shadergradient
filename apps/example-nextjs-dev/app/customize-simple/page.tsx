@@ -1,9 +1,14 @@
 'use client'
 
-import { ShaderGradientCanvas } from '@shadergradient/react'
+import type { BackendPreference } from '@shadergradient/react/webgpu'
+import {
+  BackendControl,
+  ModernCanvas,
+  RendererControl,
+  type SceneObservation,
+} from '../ModernScene'
 import { useState } from 'react'
 import {
-  RendererControls,
   StudyGradient,
   StudyPreview,
   StudyRange,
@@ -20,9 +25,14 @@ export default function Page() {
   const [reflection, setReflection] = useState(0.1)
   const [grain, setGrain] = useState(false)
   const [lightType, setLightType] = useState<'3d' | 'env'>('env')
-  const [status, setStatus] = useState('Initializing renderer…')
-  const { playing, reduced, toggle, pausedTime, materialTime } =
-    useStudyMotion()
+  const [backend, setBackend] = useState<BackendPreference>('auto')
+  const [rendererLoaded, setRendererLoaded] = useState(true)
+  const [status, setStatus] = useState<SceneObservation>({
+    status: 'loading',
+    backend: null,
+    message: 'Initializing renderer…',
+  })
+  const { playing, reduced, toggle, seekTime, seek } = useStudyMotion()
   return (
     <StudyShell
       active='canvas'
@@ -32,29 +42,65 @@ export default function Page() {
     >
       <div className='studio-workspace'>
         <StudyPreview label='A surface in soft light' status={status}>
-          <ShaderGradientCanvas style={{ width: '100%', height: '100%' }}>
-            <StudyGradient
-              uTime={pausedTime}
-              animate={playing ? 'on' : 'off'}
-              range={rangeEnabled ? 'enabled' : 'disabled'}
-              rangeStart={rangeStart}
-              rangeEnd={rangeEnd}
-              reflection={reflection}
-              grain={grain ? 'on' : 'off'}
-              lightType={lightType}
-            />
-            <RendererControls
-              playing={playing}
+          {rendererLoaded ? (
+            <ModernCanvas
+              scenePaused={!playing}
+              key={backend}
+              backend={backend}
+              onObservation={setStatus}
               fov={fov}
-              density={pixelDensity}
-              report={setStatus}
-              materialTime={materialTime}
-            />
-          </ShaderGradientCanvas>
+              pixelDensity={pixelDensity}
+            >
+              <StudyGradient
+                uTime={seekTime}
+                animate={playing ? 'on' : 'off'}
+                range={rangeEnabled ? 'enabled' : 'disabled'}
+                rangeStart={rangeStart}
+                rangeEnd={rangeEnd}
+                reflection={reflection}
+                grain={grain ? 'on' : 'off'}
+                lightType={lightType}
+              />
+            </ModernCanvas>
+          ) : (
+            <div className='study-unloaded'>
+              <h3>Preview unloaded</h3>
+              <p>
+                Load the renderer to start a fresh preview with the same
+                controls.
+              </p>
+            </div>
+          )}
         </StudyPreview>
         <aside className='studio-controls' aria-label='Canvas controls'>
           <fieldset>
             <legend>Camera & drawing buffer</legend>
+            <BackendControl
+              value={backend}
+              onChange={(value) => {
+                setStatus({
+                  status: rendererLoaded ? 'loading' : 'unloaded',
+                  backend: null,
+                  message: rendererLoaded
+                    ? 'Initializing renderer…'
+                    : 'Preview unloaded',
+                })
+                setBackend(value)
+              }}
+            />
+            <RendererControl
+              loaded={rendererLoaded}
+              onChange={(loaded) => {
+                setRendererLoaded(loaded)
+                setStatus({
+                  status: loaded ? 'loading' : 'unloaded',
+                  backend: null,
+                  message: loaded
+                    ? 'Initializing renderer…'
+                    : 'Preview unloaded',
+                })
+              }}
+            />
             <StudyRange
               id='canvas-fov'
               label='Field of view'
@@ -84,6 +130,7 @@ export default function Page() {
               work; it is not a frame-rate measurement.
             </p>
             <button
+              type='button'
               className='studio-button-secondary'
               onClick={() => setFov(45)}
             >
@@ -131,6 +178,7 @@ export default function Page() {
             <legend>Motion window</legend>
             <div className='studio-actions'>
               <button
+                type='button'
                 className='studio-button'
                 aria-pressed={playing}
                 onClick={toggle}
@@ -138,6 +186,21 @@ export default function Page() {
                 {playing ? 'Pause motion' : 'Play motion'}
               </button>
             </div>
+            <StudyRange
+              id='canvas-seek'
+              label='Seek elapsed time'
+              value={seekTime}
+              min={0}
+              max={30}
+              step={0.1}
+              unit=' s'
+              onChange={seek}
+            />
+            <p className='studio-note'>
+              Seeking changes native elapsed time; pause and resume preserve its
+              phase. Range wrapping changes the sampled shader time, not the
+              elapsed clock.
+            </p>
             {reduced && (
               <p className='studio-note'>
                 Reduced motion is preferred. Play explicitly to animate.

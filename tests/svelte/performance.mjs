@@ -22,6 +22,9 @@ import { createGzip } from 'node:zlib'
 // F27 is intentionally independent of preparation and of Playwright's test runner.
 // Only public consumer APIs, public Three objects and passthrough browser probes
 // are used. The parent owns servers and all other GPU work must be stopped.
+// Current native plain/Kit callers use actual common-backend DTOs, synchronous
+// physical-output copies and passthrough GL/WebGPU resource observations. The Vue
+// root/composer remains an explicitly legacy descriptive comparator.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const require = createRequire(import.meta.url)
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
@@ -107,6 +110,9 @@ const report = {
     'Environment textures may be owned by unexposed PMREM targets: Texture.dispose balance alone is not a live-resource count. Texture calls and GL lifetime evidence are reported separately.',
     'Once listeners whose callbacks are not exposed have unknown automatic-removal status, separate from explicit registration/removal balances.',
     'Fixture diagnostic frame subscriptions and wrappers are measured overhead, not an invented SDK subscription count. Independent example trees are removed before profiling.',
+    'Native common-renderer observations and the existing legacy Vue root/composer comparator do not qualify all modern framework entries or hardware.',
+    'WebGPU submitted draws and explicit device/resource destruction are browser observations, not shader-variant labels, GPU completion, authoritative VRAM, or driver-leak absence.',
+    'Common renderer instance gates are not underlying-disposal counters. Exactly-once checks require the native fixture’s pre-owner public Three disposal observation; null is a missing gate, not zero.',
   ],
   cleanup: {},
 }
@@ -311,6 +317,16 @@ function installProbe() {
   const resourceIds = new WeakMap()
   const contexts = [] // WeakRefs only: no old Three/GL object is retained by the probe.
   const glRecords = new WeakMap()
+  const gpuDevices = []
+  let gpuUnobservedSubmissions = 0
+  const gpuDeviceIds = new WeakMap()
+  const rendererResources = new Map() // Numeric IDs and weak public renderer refs only.
+  const gpuQueueDevices = new WeakMap()
+  const gpuEncoders = new WeakMap()
+  const gpuPasses = new WeakMap()
+  const gpuCommandBuffers = new WeakMap()
+  const gpuResourceIds = new WeakMap()
+  const gpuResources = Object.create(null)
   const observerRecords = []
   const listenerRecords = []
   const listeners = new WeakMap()
@@ -332,6 +348,20 @@ function installProbe() {
       drawTraceScopes.set(value, id)
     }
     return id
+  }
+  function traceDraw(record, drawType, gradient) {
+    if (!drawTraceActive) return
+    if (drawTraceCount >= drawTraceCapacity) {
+      drawTraceOverflow++
+      return
+    }
+    const index = drawTraceCount++
+    drawTraceEpochs[index] = Date.now()
+    const offset = index * 4
+    drawTraceValues[offset] = record.id
+    drawTraceValues[offset + 1] = record.scopeId
+    drawTraceValues[offset + 2] = drawType
+    drawTraceValues[offset + 3] = gradient
   }
   const counters = {
     rafRequests: 0,
@@ -423,6 +453,178 @@ function installProbe() {
     }
     return result
   }
+  // Observe actual WebGPU allocations and submitted encoded draws. Availability,
+  // constructor names and requested settings never select the observed backend.
+  function gpuDevice(device) {
+    let record = gpuDeviceIds.get(device)
+    if (record) return record
+    if (gpuDevices.length >= 512) throw new Error('GPU device bound exceeded')
+    record = {
+      id: identity(device),
+      weak: new WeakRef(device),
+      canvas: null,
+      scope: 'other',
+      scopeId: scopeIdentity('other'),
+      draws: 0,
+      submissions: 0,
+      destroys: 0,
+      lost: false,
+      lossReason: null,
+      resources: Object.create(null),
+      adapter: device.adapterInfo
+        ? {
+            vendor: device.adapterInfo.vendor,
+            architecture: device.adapterInfo.architecture,
+            device: device.adapterInfo.device,
+            description: device.adapterInfo.description,
+          }
+        : null,
+    }
+    gpuDevices.push(record)
+    gpuDeviceIds.set(device, record)
+    gpuQueueDevices.set(device.queue, record)
+    device.lost.then(
+      (info) => {
+        record.lost = true
+        record.lossReason = info.reason
+      },
+      (error) => {
+        record.lossError = String(error)
+      }
+    )
+    return record
+  }
+  if (window.GPUDevice && window.GPUCanvasContext && window.GPUQueue) {
+    const configure = GPUCanvasContext.prototype.configure
+    GPUCanvasContext.prototype.configure = function (configuration) {
+      const result = Reflect.apply(configure, this, arguments)
+      const record = gpuDevice(configuration.device)
+      const canvas = this.canvas
+      if (record.canvas && record.canvas.deref() !== canvas)
+        record.activityUnobserved = true
+      record.canvas = new WeakRef(canvas)
+      record.scope = scope(canvas)
+      record.scopeId = scopeIdentity(record.scope)
+      return result
+    }
+    for (const [kind, Constructor] of [
+      ['Buffer', window.GPUBuffer],
+      ['Texture', window.GPUTexture],
+      ['QuerySet', window.GPUQuerySet],
+    ]) {
+      const create = GPUDevice.prototype[`create${kind}`]
+      const destroy = Constructor?.prototype.destroy
+      if (!create || !destroy) continue
+      GPUDevice.prototype[`create${kind}`] = function () {
+        const value = Reflect.apply(create, this, arguments)
+        const device = gpuDevice(this)
+        const record = { device, kind, destroys: 0 }
+        gpuResourceIds.set(value, record)
+        const totals = (gpuResources[kind] ??= {
+          created: 0,
+          destroyed: 0,
+          duplicateDestroys: 0,
+        })
+        totals.created++
+        device.resources[kind] = (device.resources[kind] ?? 0) + 1
+        return value
+      }
+      Constructor.prototype.destroy = function () {
+        const result = Reflect.apply(destroy, this, arguments)
+        const record = gpuResourceIds.get(this)
+        if (record) {
+          record.destroys++
+          if (record.destroys === 1) {
+            gpuResources[kind].destroyed++
+            record.device.resources[kind]--
+          } else gpuResources[kind].duplicateDestroys++
+        }
+        return result
+      }
+    }
+    const destroy = GPUDevice.prototype.destroy
+    GPUDevice.prototype.destroy = function () {
+      const result = Reflect.apply(destroy, this, arguments)
+      gpuDevice(this).destroys++
+      return result
+    }
+    const createEncoder = GPUDevice.prototype.createCommandEncoder
+    GPUDevice.prototype.createCommandEncoder = function () {
+      const encoder = Reflect.apply(createEncoder, this, arguments)
+      gpuEncoders.set(encoder, {
+        device: gpuDevice(this),
+        draws: new Uint32Array(4),
+      })
+      return encoder
+    }
+    const begin = GPUCommandEncoder.prototype.beginRenderPass
+    GPUCommandEncoder.prototype.beginRenderPass = function () {
+      const pass = Reflect.apply(begin, this, arguments)
+      gpuPasses.set(pass, gpuEncoders.get(this))
+      return pass
+    }
+    for (const [index, name] of [
+      'draw',
+      'drawIndexed',
+      'drawIndirect',
+      'drawIndexedIndirect',
+    ].entries()) {
+      const draw = GPURenderPassEncoder.prototype[name]
+      GPURenderPassEncoder.prototype[name] = function () {
+        const result = Reflect.apply(draw, this, arguments)
+        const encoder = gpuPasses.get(this)
+        if (encoder) encoder.draws[index]++
+        return result
+      }
+    }
+    const executeBundles = GPURenderPassEncoder.prototype.executeBundles
+    GPURenderPassEncoder.prototype.executeBundles = function () {
+      // Bundled draws are not silently counted as zero by this direct-draw probe.
+      const encoder = gpuPasses.get(this)
+      if (encoder && arguments[0]?.length !== 0)
+        encoder.bundlesUnobserved = true
+      return Reflect.apply(executeBundles, this, arguments)
+    }
+    const finish = GPUCommandEncoder.prototype.finish
+    GPUCommandEncoder.prototype.finish = function () {
+      const commands = Reflect.apply(finish, this, arguments)
+      gpuCommandBuffers.set(commands, gpuEncoders.get(this))
+      return commands
+    }
+    const submit = GPUQueue.prototype.submit
+    GPUQueue.prototype.submit = function (commands) {
+      const result = Reflect.apply(submit, this, arguments)
+      const device = gpuQueueDevices.get(this)
+      // Forward the original call/error unchanged. Never consume an iterable
+      // twice; inability to observe it is a failed evidence gate, not fake zero.
+      if (!device || !Array.isArray(commands)) {
+        gpuUnobservedSubmissions++
+        if (device) device.activityUnobserved = true
+        return result
+      }
+      const canvas = device.canvas?.deref()
+      if (canvas?.isConnected) {
+        device.scope = scope(canvas)
+        device.scopeId = scopeIdentity(device.scope)
+      }
+      device.submissions++
+      for (const commandsEntry of commands) {
+        const encoder = gpuCommandBuffers.get(commandsEntry)
+        if (!encoder || encoder.device !== device) {
+          device.activityUnobserved = true
+          continue
+        }
+        if (encoder.bundlesUnobserved) device.bundlesUnobserved = true
+        for (let index = 0; index < 4; index++) {
+          device.draws += encoder.draws[index]
+          if (drawTraceActive)
+            for (let draw = 0; draw < encoder.draws[index]; draw++)
+              traceDraw(device, index + 5, 0)
+        }
+      }
+      return result
+    }
+  }
   for (const prototype of [
     WebGLRenderingContext.prototype,
     WebGL2RenderingContext.prototype,
@@ -485,17 +687,7 @@ function installProbe() {
           record.gradientDraws++
           record.time = this.getUniform(program, entry.time)
         } else record.fullscreenDraws++
-        if (drawTraceActive) {
-          if (drawTraceCount < drawTraceCapacity) {
-            const index = drawTraceCount++
-            drawTraceEpochs[index] = Date.now()
-            const offset = index * 4
-            drawTraceValues[offset] = record.id
-            drawTraceValues[offset + 1] = record.scopeId
-            drawTraceValues[offset + 2] = drawType + 1
-            drawTraceValues[offset + 3] = entry?.time ? 1 : 0
-          } else drawTraceOverflow++
-        }
+        traceDraw(record, drawType + 1, entry?.time ? 1 : 0)
         if (
           rasterRequested &&
           this.getParameter(this.FRAMEBUFFER_BINDING) === null
@@ -628,6 +820,59 @@ function installProbe() {
     if (record) record.live = false
     return Reflect.apply(remove, this, arguments)
   }
+  let rasterCanvas, rasterContext
+  const screenOutputs = []
+  const screenOutputIds = new WeakMap()
+  function observeScreen(renderer) {
+    let record = screenOutputIds.get(renderer)
+    if (!record) {
+      if (screenOutputs.length >= 512)
+        throw new Error('Screen output metadata bound exceeded')
+      record = {
+        id: identity(renderer),
+        scope: scope(renderer.domElement),
+        outputs: 0,
+        raster: null,
+      }
+      screenOutputIds.set(renderer, record)
+      screenOutputs.push(record)
+    }
+    record.outputs++
+    if (!rasterRequested || sampling) return
+    rasterCanvas ??= document.createElement('canvas')
+    rasterCanvas.width = rasterCanvas.height = 8
+    rasterContext ??= rasterCanvas.getContext('2d', {
+      willReadFrequently: true,
+    })
+    if (!rasterContext)
+      throw new Error('Final screen copy requires a real 2D context')
+    rasterContext.clearRect(0, 0, 8, 8)
+    // Copy selected physical output synchronously, never retain a frame loan.
+    rasterContext.drawImage(renderer.domElement, 0, 0, 8, 8)
+    const pixels = rasterContext.getImageData(0, 0, 8, 8).data
+    let hash = 2166136261,
+      nonclear = 0,
+      nonzeroAlpha = 0
+    for (let offset = 0; offset < pixels.length; offset += 4) {
+      let differs = false
+      for (let channel = 0; channel < 4; channel++) {
+        hash = Math.imul(hash ^ pixels[offset + channel], 16777619) >>> 0
+        if (pixels[offset + channel] !== pixels[channel]) differs = true
+      }
+      if (differs) nonclear++
+      if (pixels[offset + 3] > 0) nonzeroAlpha++
+    }
+    record.raster = {
+      hash,
+      nonclear,
+      nonzeroAlpha,
+      width: renderer.domElement.width,
+      height: renderer.domElement.height,
+      output: record.outputs,
+      basis:
+        'synchronous selected screen canvas copy; nonclear counts spatially varying samples',
+    }
+  }
   function observeThree(value, kind, owner) {
     if (!value || threeIds.has(value)) return
     if (threeRecords.length >= 8192)
@@ -637,13 +882,17 @@ function installProbe() {
       uuid: value.uuid ?? null,
       kind,
       owner,
-      disposals: 0,
-      terminalDisposals: 0,
+      disposals:
+        kind === 'renderer' && value.isWebGPURenderer === true ? null : 0,
+      terminalDisposals:
+        kind === 'renderer' && value.isWebGPURenderer === true ? null : 0,
       resizeInvalidations: 0,
       resizeCalls: 0,
     }
     threeIds.set(value, record)
     threeRecords.push(record)
+    if (kind === 'renderer')
+      rendererResources.set(record.id, new WeakRef(value))
     let resizeDepth = 0
     if (kind === 'target' && typeof value.setSize === 'function') {
       const setSize = value.setSize
@@ -657,6 +906,9 @@ function installProbe() {
         }
       }
     }
+    // The common instance method is the owner's idempotent gate, not the
+    // underlying Three call. The fixture observes that method before ownership.
+    if (kind === 'renderer' && value.isWebGPURenderer === true) return
     const original = value.dispose
     if (typeof original === 'function')
       value.dispose = function () {
@@ -667,8 +919,13 @@ function installProbe() {
       }
   }
   const attached = new WeakSet()
+  function channelRefs(channel) {
+    return channel.startsWith('source:')
+      ? window.gradientFixture?.mirrors?.refs(channel.slice(7))
+      : window.gradientLifecycle?.refs()[channel]
+  }
   function attach(channel = 'native') {
-    const refs = window.gradientLifecycle?.refs()[channel]
+    const refs = channelRefs(channel)
     if (!refs) return false
     const { renderer, scene } = refs
     const scan = () => {
@@ -676,9 +933,9 @@ function installProbe() {
         if (!object.isMesh) return
         const owner =
           object.name === 'shadergradient-mesh'
-            ? channel === 'native'
-              ? 'native'
-              : 'external-native'
+            ? channel === 'host'
+              ? 'external-native'
+              : channel
             : 'host'
         observeThree(object.geometry, 'geometry', owner)
         for (const material of Array.isArray(object.material)
@@ -700,8 +957,16 @@ function installProbe() {
     renderer.setRenderTarget = function (target) {
       if (target) {
         observeThree(target, 'target', channel)
-        observeThree(target.texture, 'target-texture', channel)
-        threeIds.get(target.texture).releasedWithTarget = identity(target)
+        for (const texture of target.textures ?? [target.texture]) {
+          observeThree(texture, 'target-texture', channel)
+          if (texture)
+            threeIds.get(texture).releasedWithTarget = identity(target)
+        }
+        if (target.depthTexture) {
+          observeThree(target.depthTexture, 'target-texture', channel)
+          threeIds.get(target.depthTexture).releasedWithTarget =
+            identity(target)
+        }
       }
       return Reflect.apply(setTarget, this, arguments)
     }
@@ -709,20 +974,28 @@ function installProbe() {
       if (!sampling) scan()
       if (renderScene === scene) counters.sceneRenders++
       else counters.fullscreenRenders++
-      return Reflect.apply(render, this, arguments)
+      const result = Reflect.apply(render, this, arguments)
+      // A Source canvas is borrowed only by its public frame subscription.
+      // These refs observe resources/time, never pixels outside that loan.
+      if (!channel.startsWith('source:') && this.getRenderTarget() === null)
+        observeScreen(this)
+      return result
     }
     return true
   }
   function identities(channel = 'native') {
-    const refs = window.gradientLifecycle?.refs()[channel]
+    const refs = channelRefs(channel)
     if (!refs) return null
     const mesh = refs.scene.getObjectByName('shadergradient-mesh')
     const uniforms = mesh?.material?.userData
     const vectors = {}
+    const slots = {}
     if (uniforms)
       for (const [key, uniform] of Object.entries(uniforms)) {
         if (uniform?.value && typeof uniform.value === 'object')
           vectors[key] = identity(uniform.value)
+        if (uniform && typeof uniform === 'object' && 'value' in uniform)
+          slots[key] = identity(uniform)
       }
     return {
       renderer: identity(refs.renderer),
@@ -735,6 +1008,7 @@ function installProbe() {
       rotation: identity(mesh?.rotation),
       cameraPosition: identity(refs.camera().position),
       vectors,
+      slots,
     }
   }
   function snapshot() {
@@ -756,9 +1030,55 @@ function installProbe() {
         else effectiveResources[kind].live += count
       }
     }
+    const effectiveGPUResources = Object.fromEntries(
+      Object.entries(gpuResources).map(([kind, totals]) => {
+        let live = 0,
+          deviceReleased = 0,
+          collectedDeviceHandles = 0
+        for (const record of gpuDevices) {
+          const count = record.resources[kind] ?? 0
+          if (record.destroys > 0 || record.lost) deviceReleased += count
+          else if (!record.weak.deref()) collectedDeviceHandles += count
+          else live += count
+        }
+        return [
+          kind,
+          { ...totals, live, deviceReleased, collectedDeviceHandles },
+        ]
+      })
+    )
     return {
       counters: { ...counters },
       resources: effectiveResources,
+      gpuResources: effectiveGPUResources,
+      gpuUnobservedSubmissions,
+      gpuDevices: gpuDevices.map((record) => {
+        const canvas = record.canvas?.deref()
+        if (canvas?.isConnected) {
+          record.scope = scope(canvas)
+          record.scopeId = scopeIdentity(record.scope)
+        }
+        return {
+          id: record.id,
+          scope: record.scope,
+          scopeId: record.scopeId,
+          draws: record.draws,
+          submissions: record.submissions,
+          destroys: record.destroys,
+          lost: record.lost,
+          lossReason: record.lossReason,
+          lossError: record.lossError ?? null,
+          collected: !record.weak.deref(),
+          bundlesUnobserved: record.bundlesUnobserved === true,
+          activityUnobserved: record.activityUnobserved === true,
+          adapter: record.adapter,
+          backend: 'webgpu',
+        }
+      }),
+      screenOutputs: screenOutputs.map((record) => ({
+        ...record,
+        raster: record.raster && { ...record.raster },
+      })),
       contexts: contexts.map((record) => {
         const gl = record.weak.deref()
         if (gl?.canvas.isConnected) {
@@ -798,6 +1118,23 @@ function installProbe() {
       },
       three: threeRecords.map((record) => ({
         ...record,
+        rendererResourceState:
+          record.kind === 'renderer'
+            ? (() => {
+                const renderer = rendererResources.get(record.id)?.deref()
+                if (!renderer)
+                  return { collected: true, released: true, memory: null }
+                const memory = { ...renderer.info.memory }
+                return {
+                  collected: false,
+                  released:
+                    !renderer.domElement.isConnected &&
+                    Object.values(memory).length > 0 &&
+                    Object.values(memory).every((count) => count === 0),
+                  memory,
+                }
+              })()
+            : null,
         targetReleaseObserved: record.releasedWithTarget
           ? threeRecords.find(
               (target) => target.id === record.releasedWithTarget
@@ -805,20 +1142,43 @@ function installProbe() {
           : false,
       })),
       identities: identities(),
-      rendererInfo: Object.fromEntries(
-        ['native', 'host'].map((channel) => {
-          const renderer = window.gradientLifecycle?.refs()[channel]?.renderer
+      sourceObservations: Object.fromEntries(
+        ['A', 'B', 'C'].map((id) => {
+          const refs = channelRefs(`source:${id}`)
+          const value = refs?.scene.getObjectByName('shadergradient-mesh')
+            ?.material?.userData?.uTime?.value
           return [
-            channel,
-            renderer
+            id,
+            refs
               ? {
-                  memory: { ...renderer.info.memory },
-                  render: { ...renderer.info.render },
-                  programs: renderer.info.programs?.length ?? null,
+                  identities: identities(`source:${id}`),
+                  time: Number.isFinite(value) ? value : null,
                 }
               : null,
           ]
         })
+      ),
+      rendererInfo: Object.fromEntries(
+        ['native', 'host', 'source:A', 'source:B', 'source:C'].map(
+          (channel) => {
+            const renderer = channelRefs(channel)?.renderer
+            return [
+              channel,
+              renderer
+                ? {
+                    memory: { ...renderer.info.memory },
+                    render: { ...renderer.info.render },
+                    family:
+                      renderer.isWebGPURenderer === true ? 'common' : 'classic',
+                    programs:
+                      renderer.info.programs?.length ??
+                      renderer.info.memory.programs ??
+                      null,
+                  }
+                : null,
+            ]
+          }
+        )
       ),
     }
   }
@@ -840,7 +1200,12 @@ function installProbe() {
         count: drawTraceCount,
         overflow: drawTraceOverflow,
         epochMs: Array.from(drawTraceEpochs.subarray(0, drawTraceCount)),
-        columns: ['contextId', 'scopeId', 'drawType', 'gradient'],
+        columns: [
+          'contextOrDeviceId',
+          'scopeId',
+          'drawType',
+          'legacyGLTimeUniform',
+        ],
         values: Array.from(drawTraceValues.subarray(0, drawTraceCount * 4)),
         scopes: Array.from(drawTraceScopes, ([scope, id]) => ({ id, scope })),
         drawTypes: [
@@ -848,8 +1213,13 @@ function installProbe() {
           'drawElements',
           'drawArraysInstanced',
           'drawElementsInstanced',
+          'gpu.draw',
+          'gpu.drawIndexed',
+          'gpu.drawIndirect',
+          'gpu.drawIndexedIndirect',
         ],
-        gradientBasis: 'current GL program has a uTime uniform',
+        gradientBasis:
+          'legacy GL uTime presence is comparator-only metadata, not a native node shader identity; native activity uses actual scoped GL draws or submitted WebGPU draws',
       }
     },
     raster(value) {
@@ -902,6 +1272,10 @@ async function mirrorCall(page, method, ...args) {
       { id, visible: observation.views[id].config.visible }
     )
   }
+  await page.evaluate(() => {
+    for (const id of ['A', 'B', 'C'])
+      window.__nativePerformance.attach(`source:${id}`)
+  })
   return observation
 }
 async function probe(page) {
@@ -912,7 +1286,7 @@ async function fixture(page) {
 }
 function drawDelta(window, scope) {
   const selected = (snapshot) =>
-    snapshot.probe.contexts
+    [...snapshot.probe.contexts, ...snapshot.probe.gpuDevices]
       .filter((record) => record.scope === scope)
       .reduce((sum, record) => sum + record.draws, 0)
   return selected(window.last) - selected(window.first)
@@ -941,7 +1315,7 @@ async function settle(page, milliseconds = 5000) {
   await page.waitForFunction(
     () => {
       const state = window.__nativePerformance.snapshot()
-      const signature = state.contexts.reduce(
+      const signature = [...state.contexts, ...state.gpuDevices].reduce(
         (sum, item) => sum + item.draws,
         0
       )
@@ -977,8 +1351,10 @@ async function idle(page, name) {
   )
   check(
     `${name}: time stops`,
-    window.first.fixture.scene?.meshes[0]?.time ===
-      window.last.fixture.scene?.meshes[0]?.time,
+    Number.isFinite(window.first.fixture.scene?.meshes[0]?.time) &&
+      Number.isFinite(window.last.fixture.scene?.meshes[0]?.time) &&
+      window.first.fixture.scene.meshes[0].time ===
+        window.last.fixture.scene.meshes[0].time,
     [
       window.first.fixture.scene?.meshes[0]?.time,
       window.last.fixture.scene?.meshes[0]?.time,
@@ -1001,20 +1377,27 @@ async function redraw(page, name, operation) {
   const after = await fixture(page)
   const afterProbe = await probe(page)
   await page.evaluate(() => window.__nativePerformance.raster(false))
-  const latest = afterProbe.contexts.findLast(
-    (entry) => entry.scope === 'main' && !entry.lost
+  const latest = afterProbe.screenOutputs.findLast(
+    (entry) => entry.scope === 'main'
   )
-  const previous = beforeProbe.contexts.findLast(
+  const previous = beforeProbe.screenOutputs.find(
     (entry) => entry.id === latest?.id
+  )
+  const actualDraws = drawDelta(
+    { first: { probe: beforeProbe }, last: { probe: afterProbe } },
+    'main'
   )
   check(
     `${name}: actual completed nonclear screen draw`,
     !!latest?.raster &&
-      latest.raster.linked &&
-      latest.raster.draw > (previous?.draws ?? 0) &&
+      latest.raster.output > (previous?.outputs ?? 0) &&
       latest.raster.nonclear > 0 &&
-      latest.raster.error === 0,
-    latest?.raster,
+      latest.raster.nonzeroAlpha > 0 &&
+      actualDraws > 0 &&
+      after.rendererState?.status === 'ready' &&
+      after.canvas?.backend === after.rendererState.backend &&
+      after.errors.length === before.errors.length,
+    { raster: latest?.raster, actualDraws, rendererState: after.rendererState },
     'F09/F12/F13 explicit invalidation'
   )
   report.scenarios.push({
@@ -1033,7 +1416,8 @@ function profileComparison(label) {
   const paired = /^(native|vue)-grain-(off|on)$/.exec(label)
   return paired
     ? {
-        scope: 'paired active allocation workload',
+        scope:
+          'paired workload: current native common renderer versus existing legacy Vue root/composer; not all-modern-framework qualification',
         pairId: `mint-480x320-dpr1-3d-grain-${paired[2]}`,
         consumer: paired[1],
         lightType: '3d',
@@ -1052,6 +1436,7 @@ async function allocationObservationSnapshot(page) {
   return page.evaluate(() => ({
     capturedAtEpochMs: Date.now(),
     probe: window.__nativePerformance.snapshot(),
+    mirrors: window.gradientFixture?.mirrors?.snapshot?.() ?? null,
     canvasCount: document.querySelectorAll('canvas').length,
     fixture: window.gradientFixture?.snapshot?.() ?? {
       events: { ...window.gradientFixture?.events },
@@ -1587,10 +1972,14 @@ async function allocationProfile(page, cdp, label, scope, inventory) {
       ? 'mirror-source-main'
       : 'main'
     const isVue = label.startsWith('vue-')
-    const targetContexts = window.first.probe.contexts.filter(
+    const targetContexts = [
+      ...window.first.probe.contexts,
+      ...window.first.probe.gpuDevices,
+    ].filter(
       (entry) =>
         !entry.lost &&
         !entry.collected &&
+        !entry.destroys &&
         (isVue || entry.scope === targetScope)
     )
     const targetIds = new Set(targetContexts.map((entry) => entry.id))
@@ -1602,19 +1991,20 @@ async function allocationProfile(page, cdp, label, scope, inventory) {
     const strictStopEpochMs = timing.stopRequestEpochMs - clockMarginMs
     const actualSamplingActivity = {
       scope: isVue ? 'paired Vue 3d single-context workload' : targetScope,
-      contextIds: [...targetIds],
+      contextOrDeviceIds: [...targetIds],
       scopeIds: [...targetScopes],
       clockMarginMs,
       strictStartEpochMs,
       strictStopEpochMs,
       draws: 0,
-      gradientDraws: 0,
-      fullscreenDraws: 0,
-      drawTypeCounts: [0, 0, 0, 0],
-      firstGradientDrawEpochMs: null,
-      lastGradientDrawEpochMs: null,
-      basis:
-        'Actual passthrough GL draws with a uTime uniform, strictly inside start ACK + margin to stop REQUEST - margin; not RAF callbacks or broad snapshot deltas.',
+      legacyGLTimeUniformDraws: 0,
+      otherDraws: 0,
+      drawTypeCounts: new Array(trace.drawTypes.length).fill(0),
+      firstDrawEpochMs: null,
+      lastDrawEpochMs: null,
+      basis: isVue
+        ? 'Legacy comparator passthrough GL draws with a uTime uniform strictly inside start ACK + margin to stop REQUEST - margin; no native shader claim.'
+        : 'Actual scoped GL draws or encoded WebGPU draws passed to GPUQueue.submit strictly inside start ACK + margin to stop REQUEST - margin; paired with real selected final-output observations, never requested shader metadata or RAF callbacks.',
     }
     for (let index = 0; index < trace.count; index++) {
       const epoch = trace.epochMs[index]
@@ -1628,15 +2018,62 @@ async function allocationProfile(page, cdp, label, scope, inventory) {
         continue
       actualSamplingActivity.draws++
       actualSamplingActivity.drawTypeCounts[trace.values[offset + 2] - 1]++
-      if (trace.values[offset + 3] === 1) {
-        actualSamplingActivity.gradientDraws++
-        actualSamplingActivity.firstGradientDrawEpochMs ??= epoch
-        actualSamplingActivity.lastGradientDrawEpochMs = epoch
-      } else actualSamplingActivity.fullscreenDraws++
+      actualSamplingActivity.firstDrawEpochMs ??= epoch
+      actualSamplingActivity.lastDrawEpochMs = epoch
+      if (trace.values[offset + 3] === 1)
+        actualSamplingActivity.legacyGLTimeUniformDraws++
+      else actualSamplingActivity.otherDraws++
     }
     const drawTraceRaw = await save(`${label}.draw-trace.json`, trace)
+    const nativeFirst = label.includes('mirrors')
+      ? window.first.mirrors?.sources.A
+      : window.first.fixture
+    const nativeLast = label.includes('mirrors')
+      ? window.last.mirrors?.sources.A
+      : window.last.fixture
+    const completedOutput = isVue
+      ? null
+      : label.includes('mirrors')
+      ? {
+          first: nativeFirst?.frames,
+          last: nativeLast?.frames,
+          stableProducer:
+            nativeFirst?.lastFrame?.producerIdentity > 0 &&
+            nativeFirst.lastFrame.producerIdentity ===
+              nativeLast?.lastFrame?.producerIdentity &&
+            nativeFirst.handleIdentity === nativeLast?.handleIdentity &&
+            nativeFirst.lastFrame.rendererIdentity ===
+              nativeLast?.lastFrame?.rendererIdentity,
+          backend: nativeLast?.lastFrame?.backend,
+          ready: nativeLast?.state.status === 'ready',
+        }
+      : {
+          first: nativeFirst.counters.completedFrames,
+          last: nativeLast.counters.completedFrames,
+          stableProducer:
+            nativeFirst.canvas?.rendererIdentity > 0 &&
+            nativeFirst.canvas.rendererIdentity ===
+              nativeLast.canvas?.rendererIdentity,
+          backend: nativeLast.canvas?.backend,
+          ready: nativeLast.rendererState?.status === 'ready',
+        }
+    const relevantDraws = isVue
+      ? actualSamplingActivity.legacyGLTimeUniformDraws
+      : actualSamplingActivity.draws
     const activityValid =
-      trace.overflow === 0 && actualSamplingActivity.gradientDraws > 0
+      trace.overflow === 0 &&
+      relevantDraws > 0 &&
+      targetContexts.length === 1 &&
+      window.first.probe.gpuUnobservedSubmissions === 0 &&
+      window.last.probe.gpuUnobservedSubmissions === 0 &&
+      targetContexts.every(
+        (entry) => !entry.bundlesUnobserved && !entry.activityUnobserved
+      ) &&
+      (isVue ||
+        (completedOutput.stableProducer &&
+          completedOutput.ready &&
+          ['webgpu', 'webgl2'].includes(completedOutput.backend) &&
+          completedOutput.last > completedOutput.first))
     const drawTrace = {
       raw: drawTraceRaw,
       capacity: trace.capacity,
@@ -1653,9 +2090,10 @@ async function allocationProfile(page, cdp, label, scope, inventory) {
       sourceActivity,
       drawTrace,
       actualSamplingActivity,
+      completedOutput,
     })
     check(
-      `${label}: bounded trace proves actual in-window gradient draws`,
+      `${label}: bounded trace proves actual in-window selected workload draws`,
       activityValid,
       { ...drawTrace, ...actualSamplingActivity },
       'F27 exact sampled-window GPU activity'
@@ -1931,7 +2369,7 @@ async function allocationProfile(page, cdp, label, scope, inventory) {
         'Steady-state Poisson sampled allocated bytes including collected objects, after the separately recorded fixed metadata-preparation cost; no startup claim. Native source readiness is distinct from mandatory owning-source adjudication. The legacy comparator offers descriptive totals, includes every unknown byte, and has no allocation-ownership/avoidability certificate; absent callers remain UNKNOWN. No direct-causal-caller, allocation-count, universal-zero, necessity, or root-exemption claim.',
     })
     if (label.startsWith('native-')) {
-      const relevantGradientDraws = actualSamplingActivity.gradientDraws
+      const relevantGradientDraws = actualSamplingActivity.draws
       check(
         `${label}: actual hot path sampled during rendering`,
         activityValid && relevantGradientDraws > 0,
@@ -1958,7 +2396,9 @@ async function allocationProfile(page, cdp, label, scope, inventory) {
             ? 'sampled source/caller evidence is invalid or insufficient for this declared measurement role'
             : trace.overflow
             ? 'bounded GPU draw trace overflowed'
-            : 'no relevant gradient draw strictly inside the sampling interval'
+            : relevantDraws === 0
+            ? 'no relevant scoped draw strictly inside the sampling interval'
+            : 'selected final output, stable producer identity, or fully observed backend activity was not established'
         }`
       )
   } catch (error) {
@@ -2077,17 +2517,21 @@ function frameAttribution(frame) {
   const originalURL = frame.url ?? ''
   const generatedURL = frame.generated?.url ?? originalURL
   const membership = frame.sourceProvenance?.packageMatches ?? []
-  if (membership.some((match) => match.artifact === 'native'))
+  if (
+    membership.some((match) =>
+      /^@shadergradient\/(?:svelte|core|three)$/.test(match.package)
+    )
+  )
     return {
       category: 'SDK',
       basis:
-        'mapped source-content SHA-256 matches prepared native package bytes',
+        'mapped source-content SHA-256 matches prepared native adapter/Core/Three-kernel package bytes',
       membership,
     }
   const nativePath =
-    /(?:\/packages\/shadergradient-svelte\/(?:src|dist)\/|\/(?:node_modules\/)?@shadergradient\/svelte\/|\/shadergradient-svelte\/(?:src|dist)\/)/
+    /(?:\/packages\/shadergradient-(?:svelte|core|three)\/(?:src|dist)\/|\/(?:node_modules\/)?@shadergradient\/(?:svelte|core|three)\/|\/shadergradient-(?:svelte|core|three)\/(?:src|dist)\/)/
   const thirdPartyPath =
-    /\/node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?(?:three|svelte|camera-controls|@threlte\/[^/]+)\//
+    /\/node_modules\/(?:\.(?:bun|pnpm)\/[^/]+\/node_modules\/)?(?:three|svelte|camera-controls|@threlte\/[^/]+)\//
   const optimizedDependency =
     /\/node_modules\/\.vite\/deps\/(?:three[._-]|svelte[._-]|@threlte_|camera-controls[._-])/
   if (nativePath.test(originalURL))
@@ -3058,6 +3502,18 @@ async function mirrorWindow(page, name, resizeAllowance = 0, duration = 400) {
       copies,
       'F15/F16 visibility'
     )
+  check(
+    `${name}: unrelated Source handles remain idle`,
+    ['B', 'C'].every(
+      (id) => before.sources[id].frames === after.sources[id].frames
+    ),
+    ['B', 'C'].map((id) => ({
+      id,
+      before: before.sources[id],
+      after: after.sources[id],
+    })),
+    'F15 handle isolation'
+  )
   assertUnrelatedIdle(window, name)
   report.scenarios.push({
     name,
@@ -3265,6 +3721,7 @@ async function captureHeapSnapshot(cdp, label) {
 async function resourceCycle(native, measured, index) {
   const { page, cdp } = native
   const start = await probe(page)
+  const startFixture = await fixture(page)
   const mirrorStart = await mirrorCall(page, 'snapshot')
   await nativeCall(page, 'update', {
     ...workload,
@@ -3281,6 +3738,7 @@ async function resourceCycle(native, measured, index) {
   )
   await nativeCall(page, 'lifecycle.requestFrame')
   const mounted = await probe(page)
+  const mountedFixture = await fixture(page)
   const geometryIds = mounted.three
     .filter(
       (r) =>
@@ -3298,6 +3756,40 @@ async function resourceCycle(native, measured, index) {
     )
     .map((r) => r.id)
   await nativeCall(page, 'lifecycle.setMounted', false)
+  await page.waitForFunction(
+    (before) => {
+      const state = window.gradientFixture.snapshot()
+      const count = state.counters.rendererDisposals
+      const settled = state.counters.rendererDisposalSettlements
+      return (
+        count === null ||
+        settled === null ||
+        (Number.isFinite(before.disposals) &&
+          Number.isFinite(before.settlements) &&
+          count > before.disposals &&
+          settled > before.settlements &&
+          state.canvas === null)
+      )
+    },
+    {
+      disposals: startFixture.counters.rendererDisposals,
+      settlements: startFixture.counters.rendererDisposalSettlements,
+    },
+    { timeout: 15000 }
+  )
+  const unmountedFixture = await fixture(page)
+  const rendererDisposals =
+    Number.isFinite(startFixture.counters.rendererDisposals) &&
+    Number.isFinite(unmountedFixture.counters.rendererDisposals)
+      ? unmountedFixture.counters.rendererDisposals -
+        startFixture.counters.rendererDisposals
+      : null
+  const rendererDisposalSettlements =
+    Number.isFinite(startFixture.counters.rendererDisposalSettlements) &&
+    Number.isFinite(unmountedFixture.counters.rendererDisposalSettlements)
+      ? unmountedFixture.counters.rendererDisposalSettlements -
+        startFixture.counters.rendererDisposalSettlements
+      : null
   for (const id of ['square', 'wide', 'tall'])
     await mirrorCall(page, 'configureView', id, {
       mounted: true,
@@ -3356,14 +3848,35 @@ async function resourceCycle(native, measured, index) {
   await settle(page)
   const end = await probe(page)
   const mirrors = await mirrorCall(page, 'snapshot')
-  const resources = end.three.filter((r) =>
-    [...geometryIds, ...rendererIds].includes(r.id)
-  )
+  const resources = end.three.filter((r) => geometryIds.includes(r.id))
   check(
-    `cycle ${index}: scoped geometry/renderer once`,
-    resources.length > 0 && resources.every((r) => r.disposals === 1),
+    `cycle ${index}: scoped geometry once`,
+    geometryIds.length === 1 &&
+      resources.length === 1 &&
+      resources.every((r) => r.disposals === 1),
     resources,
     'F12/F14 resource ownership'
+  )
+  check(
+    `cycle ${index}: actual underlying owned renderer once`,
+    rendererIds.length === 1 &&
+      rendererDisposals === 1 &&
+      rendererDisposalSettlements === 1 &&
+      startFixture.counters.rendererDisposalErrors === 0 &&
+      unmountedFixture.counters.rendererDisposalErrors === 0,
+    {
+      rendererIds,
+      before: startFixture.counters.rendererDisposals,
+      after: unmountedFixture.counters.rendererDisposals,
+      rendererDisposals,
+      rendererDisposalSettlements,
+      disposalErrors: unmountedFixture.counters.rendererDisposalErrors,
+      basis:
+        rendererDisposals === null
+          ? 'MISSING GATE: no pre-owner actual public Three disposal observation; instance gate calls do not substitute'
+          : 'native fixture pre-owner public Three prototype observation, scoped to the one freshly mounted main renderer',
+    },
+    'F12 Canvas underlying renderer ownership'
   )
   const materialRecords = end.three.filter(
     (r) =>
@@ -3400,7 +3913,10 @@ async function resourceCycle(native, measured, index) {
     mirrors.sources.A.demand.visibleViews === 0 &&
       mirrors.sources.A.demand.pendingFrames === 0 &&
       mirrors.instrumentation.viewWrappers === 0 &&
-      mirrors.instrumentation.pendingRequests === 0,
+      mirrors.instrumentation.pendingRequests === 0 &&
+      mirrors.sources.A.rendererIdentity === null &&
+      mirrors.sources.A.state.status === 'absent' &&
+      mirrors.sources.A.handleIdentity === mirrorStart.sources.A.handleIdentity,
     {
       demand: mirrors.sources.A.demand,
       instrumentation: mirrors.instrumentation,
@@ -3410,15 +3926,26 @@ async function resourceCycle(native, measured, index) {
   const scopedContexts = end.contexts.filter(
     (entry) => entry.scope === 'main' || entry.scope === 'mirror-source-main'
   )
+  const scopedDevices = end.gpuDevices.filter(
+    (entry) => entry.scope === 'main' || entry.scope === 'mirror-source-main'
+  )
+  const observedOwnedBackends = [...scopedContexts, ...scopedDevices]
   check(
-    `cycle ${index}: no observed live owned context`,
-    scopedContexts.every((entry) => entry.lost || entry.collected),
-    scopedContexts.map(({ id, scope, lost, collected }) => ({
-      id,
-      scope,
-      lost,
-      collected,
-    })),
+    `cycle ${index}: no observed live owned context/device`,
+    observedOwnedBackends.length > 0 &&
+      scopedContexts.every((entry) => entry.lost || entry.collected) &&
+      scopedDevices.every(
+        (entry) =>
+          entry.destroys === 1 &&
+          !entry.lossError &&
+          !entry.bundlesUnobserved &&
+          !entry.activityUnobserved
+      ) &&
+      end.gpuUnobservedSubmissions === 0 &&
+      end.three
+        .filter((entry) => rendererIds.includes(entry.id))
+        .every((entry) => entry.rendererResourceState.released),
+    { contexts: scopedContexts, devices: scopedDevices },
     'F12/F15 renderer/context ownership'
   )
   const window = await observationWindow(page, 120)
@@ -3431,6 +3958,11 @@ async function resourceCycle(native, measured, index) {
     measured,
     postForcedGC: !measured || index % 10 === 0,
     resources: end.resources,
+    gpuResources: end.gpuResources,
+    gpuDevices: end.gpuDevices,
+    rendererDisposals,
+    rendererDisposalSettlements,
+    mountedRendererState: mountedFixture.rendererState,
     observers: end.observers,
     listeners: end.listeners,
     mountedRendererInfo: mounted.rendererInfo,
@@ -3439,8 +3971,9 @@ async function resourceCycle(native, measured, index) {
       .filter(
         (r) =>
           r.kind !== 'texture' &&
-          r.terminalDisposals === 0 &&
-          !r.targetReleaseObserved
+          r.terminalDisposals !== 1 &&
+          !r.targetReleaseObserved &&
+          !r.rendererResourceState?.released
       )
       .map((r) => ({ id: r.id, kind: r.kind, owner: r.owner })),
     textureCalls: end.three.filter(
@@ -3459,6 +3992,23 @@ async function resourceCycle(native, measured, index) {
     mirrorFrame: mirrorMounted.sources.A.lastFrame,
     heap,
   }
+  check(
+    `cycle ${index}: zero retained owned native state`,
+    record.threeLive.filter(
+      (entry) => entry.owner === 'native' || entry.owner.startsWith('source:')
+    ).length === 0 &&
+      mirrors.sources.A.demand.visibleViews === 0 &&
+      mirrors.sources.A.demand.pendingFrames === 0 &&
+      mirrors.instrumentation.viewWrappers === 0 &&
+      mirrors.instrumentation.pendingRequests === 0 &&
+      unmountedFixture.canvas === null,
+    {
+      threeLive: record.threeLive,
+      source: mirrors.sources.A,
+      subscriptions: mirrors.instrumentation,
+    },
+    'F12/F15/F16 retained ownership state'
+  )
   if (measured) report.cycles.push(record)
   else report.warmup = record
   return record
@@ -3583,7 +4133,7 @@ try {
     ),
     currentHarness: hash(await readFile(fileURLToPath(import.meta.url))),
     currentRootManifest: hash(await readFile(join(root, 'package.json'))),
-    currentLock: hash(await readFile(join(root, 'pnpm-lock.yaml'))),
+    currentLock: hash(await readFile(join(root, 'bun.lock'))),
     node: process.version,
     platform: process.platform,
     arch: process.arch,
@@ -3621,7 +4171,7 @@ try {
     hdrComparisonScope:
       'Real delivered-byte identity and separate paused observations; Vue HDR decoding is not established by HTTP status, and no paired active-HDR allocation profile is collected.',
     pipelineDifference:
-      'Native Threlte selected grain render path versus existing Vue/Tres composer path; compare counts and output behavior, not identical internals or absolute milliseconds.',
+      'Current native Threlte/common-node selected grain path versus existing legacy Vue-root/Tres composer; descriptive counts/output comparison, not matching internals, all-modern-framework performance, or hardware qualification.',
   }
   if (report.interruption)
     throw new Error(
@@ -3697,7 +4247,21 @@ try {
       baseline.canvas?.cssHeight === 320 &&
       baseline.canvas?.bufferWidth === 480 &&
       baseline.canvas?.bufferHeight === 320 &&
-      baseline.canvas?.dpr === 1,
+      baseline.canvas?.dpr === 1 &&
+      baseline.canvas.rendererFamily === 'common' &&
+      ['webgpu', 'webgl2'].includes(baseline.canvas.backend) &&
+      baseline.rendererState?.status === 'ready' &&
+      baseline.rendererState.backend === baseline.canvas.backend &&
+      (baseline.canvas.backend === 'webgpu'
+        ? baseline.canvas.contextIdentity === null &&
+          baseline.canvas.contextLost === null
+        : baseline.canvas.contextIdentity > 0 &&
+          baseline.canvas.contextLost === false) &&
+      baseline.scene?.meshes.length === 1 &&
+      baseline.scene.meshes[0].materialFamily === 'node' &&
+      baseline.scene.meshes[0].vertexCount > 0 &&
+      baseline.scene.meshes[0].timeSlotIdentity > 0 &&
+      Number.isFinite(baseline.scene.meshes[0].time),
     baseline.canvas,
     'F19 fixture workload'
   )
@@ -3793,8 +4357,10 @@ try {
     )
     check(
       `grain ${grain}: time advances`,
-      active.last.fixture.scene?.meshes[0]?.time !==
-        active.first.fixture.scene?.meshes[0]?.time,
+      Number.isFinite(active.last.fixture.scene?.meshes[0]?.time) &&
+        Number.isFinite(active.first.fixture.scene?.meshes[0]?.time) &&
+        active.last.fixture.scene.meshes[0].time !==
+          active.first.fixture.scene.meshes[0].time,
       [
         active.first.fixture.scene?.meshes[0]?.time,
         active.last.fixture.scene?.meshes[0]?.time,
@@ -3823,8 +4389,30 @@ try {
   )
   check(
     'non-topology object/uniform/vector identities stable',
-    JSON.stringify(stable.beforeProbe.identities) ===
-      JSON.stringify(stable.afterProbe.identities),
+    !!stable.beforeProbe.identities &&
+      !!stable.afterProbe.identities &&
+      [
+        'renderer',
+        'scene',
+        'camera',
+        'geometry',
+        'material',
+        'uniforms',
+        'position',
+        'rotation',
+        'cameraPosition',
+      ].every(
+        (key) =>
+          stable.beforeProbe.identities[key] > 0 &&
+          stable.beforeProbe.identities[key] ===
+            stable.afterProbe.identities[key]
+      ) &&
+      stable.beforeProbe.identities.slots.uTime > 0 &&
+      stable.before.scene?.meshes[0]?.timeSlotIdentity > 0 &&
+      stable.before.scene.meshes[0].timeSlotIdentity ===
+        stable.after.scene?.meshes[0]?.timeSlotIdentity &&
+      JSON.stringify(stable.beforeProbe.identities) ===
+        JSON.stringify(stable.afterProbe.identities),
     [stable.beforeProbe.identities, stable.afterProbe.identities],
     'F09/F12 stable hot objects'
   )
@@ -3934,10 +4522,16 @@ try {
   check(
     'paused source frames cease',
     mirrorPaused.before.sources.A.frames ===
-      mirrorPaused.after.sources.A.frames,
+      mirrorPaused.after.sources.A.frames &&
+      Number.isFinite(
+        mirrorPaused.window.first.probe.sourceObservations.A?.time
+      ) &&
+      mirrorPaused.window.first.probe.sourceObservations.A.time ===
+        mirrorPaused.window.last.probe.sourceObservations.A?.time,
     [mirrorPaused.before.sources.A.frames, mirrorPaused.after.sources.A.frames],
     'F15 source scheduling'
   )
+  const resizeProbeBefore = await probe(page)
   const resizeBefore = await mirrorCall(page, 'snapshot')
   await mirrorCall(page, 'configureView', 'wide', { width: 312, height: 112 })
   await page.waitForFunction(
@@ -3946,6 +4540,37 @@ try {
     resizeBefore.views.wide.copies
   )
   const resizeAfter = await mirrorCall(page, 'snapshot')
+  const resizeProbeAfter = await probe(page)
+  const resizedFrame = resizeAfter.sources.A.lastFrame
+  check(
+    'paused resize gets fresh synchronous completed output without recreating producer',
+    resizeAfter.sources.A.frames > resizeBefore.sources.A.frames &&
+      resizedFrame.sequence > resizeBefore.sources.A.lastFrame.sequence &&
+      resizedFrame.producerIdentity ===
+        resizeBefore.sources.A.lastFrame.producerIdentity &&
+      resizedFrame.rendererIdentity ===
+        resizeBefore.sources.A.lastFrame.rendererIdentity &&
+      resizeAfter.sources.A.handleIdentity ===
+        resizeBefore.sources.A.handleIdentity &&
+      Number.isFinite(resizeProbeBefore.sourceObservations.A?.time) &&
+      resizeProbeBefore.sourceObservations.A.time ===
+        resizeProbeAfter.sourceObservations.A?.time &&
+      JSON.stringify(resizeProbeBefore.sourceObservations.A.identities) ===
+        JSON.stringify(resizeProbeAfter.sourceObservations.A?.identities) &&
+      drawDelta(
+        {
+          first: { probe: resizeProbeBefore },
+          last: { probe: resizeProbeAfter },
+        },
+        'mirror-source-main'
+      ) > 0 &&
+      resizeAfter.views.wide.pixels?.nonzeroAlpha > 0 &&
+      resizeAfter.views.wide.lastCopy?.source === 'A' &&
+      resizeAfter.views.wide.lastCopy.generation === resizedFrame.generation &&
+      resizeAfter.views.wide.error === null,
+    { before: resizeBefore, after: resizeAfter },
+    'F15/F16 fresh paused frame and synchronous copy'
+  )
   const actualResizes = Number(
     resizeBefore.views.wide.buffer?.width !==
       resizeAfter.views.wide.buffer?.width ||
@@ -4016,25 +4641,47 @@ try {
   )
   await settle(page)
   const hidden = await mirrorWindow(page, 'all views hidden')
+  const hiddenOwnedBackends = [
+    ...hidden.window.last.probe.contexts,
+    ...hidden.window.last.probe.gpuDevices,
+  ].filter((entry) => entry.scope === 'mirror-source-main')
   check(
     'last hidden view releases source GPU',
     hidden.after.sources.A.demand.pendingFrames === 0 &&
-      hidden.after.contexts.live === 0,
-    { contexts: hidden.after.contexts, demand: hidden.after.sources.A.demand },
+      hidden.after.sources.A.rendererIdentity === null &&
+      hidden.after.sources.A.state.status === 'absent' &&
+      hiddenOwnedBackends.length > 0 &&
+      hiddenOwnedBackends.every(
+        (entry) => entry.lost || entry.collected || entry.destroys === 1
+      ),
+    { source: hidden.after.sources.A, probe: hidden.window.last.probe },
     'F15/F16 GPU demand release'
   )
   const hiddenBefore = await mirrorCall(page, 'snapshot')
   await mirrorCall(page, 'requestFrame', 'A')
+  await settle(page)
   const hiddenAfter = await mirrorCall(page, 'snapshot')
+  const hiddenAfterProbe = await probe(page)
+  const hiddenAfterBackends = [
+    ...hiddenAfterProbe.contexts,
+    ...hiddenAfterProbe.gpuDevices,
+  ].filter((entry) => entry.scope === 'mirror-source-main')
   check(
     'hidden one-shot completes then releases',
     hiddenAfter.sources.A.frames > hiddenBefore.sources.A.frames &&
       hiddenAfter.sources.A.demand.pendingFrames === 0 &&
-      hiddenAfter.contexts.live === 0,
+      hiddenAfter.sources.A.rendererIdentity === null &&
+      hiddenAfter.sources.A.state.status === 'absent' &&
+      hiddenAfter.sources.A.handleIdentity ===
+        hiddenBefore.sources.A.handleIdentity &&
+      hiddenAfterBackends.length > 0 &&
+      hiddenAfterBackends.every(
+        (entry) => entry.lost || entry.collected || entry.destroys === 1
+      ),
     {
       before: hiddenBefore.sources.A,
       after: hiddenAfter.sources.A,
-      contexts: hiddenAfter.contexts,
+      contextsAndDevices: hiddenAfterBackends,
     },
     'F15 hidden one-shot'
   )
@@ -4127,6 +4774,24 @@ try {
       ),
       { warm: warm.resources, current: cycle.resources },
       'F12/F14 scoped GL release'
+    )
+    check(
+      `cycle ${cycle.index}: WebGPU live resource plateau and no repeated destruction growth`,
+      Object.entries(cycle.gpuResources).every(
+        ([kind, counts]) =>
+          counts.live <= (warm.gpuResources[kind]?.live ?? 0) &&
+          counts.duplicateDestroys <=
+            (warm.gpuResources[kind]?.duplicateDestroys ?? 0)
+      ) &&
+        cycle.gpuDevices.every(
+          (device) => device.destroys <= 1 && !device.lossError
+        ),
+      {
+        warm: warm.gpuResources,
+        current: cycle.gpuResources,
+        devices: cycle.gpuDevices,
+      },
+      'F12/F14/F15 actual browser WebGPU resource plateau'
     )
     check(
       `cycle ${cycle.index}: observer target plateau`,
@@ -4325,7 +4990,7 @@ try {
     'F27 heap-retainer evidence'
   )
   check(
-    'six complete paired allocation profiles collected',
+    'six complete allocation profiles collected: four paired legacy-comparator and two native-only',
     report.profiles.length === 6 &&
       report.profiles.every((profile) => profile.raw && profile.sourceSites),
     report.profiles.map(({ label, raw, sourceSites, status }) => ({

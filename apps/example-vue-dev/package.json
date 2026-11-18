@@ -3,17 +3,22 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "dev": "vite --port 3005",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
-    "lint": "eslint . --max-warnings 0"
+    "lint": "bunx @biomejs/biome check --html-formatter-enabled=true . && eslint . --max-warnings 0"
   },
   "dependencies": {
+    "@shadergradient/core": "workspace:*",
+    "@shadergradient/three": "workspace:*",
     "@shadergradient/vue": "workspace:*",
-    "@tresjs/core": "^5.9.0",
-    "three": "^0.186.0",
-    "vue": "^3.5.42"
+    "@tresjs/core": "5.10.1",
+    "three": "0.186.1",
+    "vue": "3.5.45"
   },
   "devDependencies": {
     "@nuxt/eslint-config": "^1.17.0",

@@ -1,6 +1,7 @@
 <script lang="ts">
   import '../../../demo-studio.css'
-  import { demoSearchParams, patchDemoSearchParams } from '../../../demo-query'
+  import { patchDemoSearchParams } from '../../../demo-query'
+  import { resolveGradientSettings } from '@shadergradient/core'
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { Canvas } from '@threlte/core'
   import {
@@ -11,12 +12,15 @@
     createGradientSource,
     presets,
     type GradientError,
+    type CanvasOptions,
+    type RendererState,
     type GradientSettingsInput,
     type GradientSourceHandle,
     type PresetName,
   } from '@shadergradient/svelte'
   import type { PageData } from './$types'
   import SceneProbe from '../lib/SceneProbe.svelte'
+  import ManagedCanvas from '../lib/ManagedCanvas.svelte'
   import HostScene from '../lib/HostScene.svelte'
   import GlassStudyScene from '../lib/GlassStudyScene.svelte'
   import { createFixtureObserver } from '../lib/fixture'
@@ -27,6 +31,13 @@
   } from '../lib/fixture-types'
   import BindingRegression from '../lib/BindingRegression.svelte'
   import { bindingMode, type BindingMode } from '../lib/binding-probe'
+  import SourceProbe from '../lib/SourceProbe.svelte'
+  import {
+    isCommonRenderer,
+    selectedBackend,
+    webglContext,
+    type SourceSceneReference,
+  } from '../lib/renderer-observation'
   let selectedBindingMode = $state<BindingMode | null>(null)
   // Explicit handles belong to this component/request, never a module registry.
   type MirrorSourceId = 'A' | 'B' | 'C'
@@ -41,13 +52,7 @@
     height: number
     pixelDensity: number
     maxDimension: number
-    canvas: {
-      fov?: number
-      envBasePath?: string
-      respectReducedMotion?: boolean
-      preserveDrawingBuffer?: boolean
-      powerPreference?: WebGLPowerPreference
-    }
+    canvas: Omit<CanvasOptions, 'active' | 'pixelDensity'>
   }
   interface MirrorViewConfig {
     mounted: boolean
@@ -193,36 +198,73 @@
       },
     ])
   ) as Record<MirrorViewId, MirrorViewRecord>
+  interface MirrorFrameObservation {
+    sequence: number
+    generation: number
+    width: number
+    height: number
+    rendererIdentity: number | null
+    canvasIdentity: number | null
+    backend: 'webgpu' | 'webgl2' | null
+    contextIdentity: number | null
+    preserveDrawingBuffer: boolean | null
+  }
   const mirrorFrameRecords = Object.fromEntries(
     mirrorSourceIds.map((id) => [
       id,
-      {
-        frames: 0,
-        lastFrame: null as null | {
-          sequence: number
-          generation: number
-          width: number
-          height: number
-          contextIdentity: number | null
-          preserveDrawingBuffer: boolean | null
-        },
-      },
+      { frames: 0, lastFrame: null as MirrorFrameObservation | null },
     ])
   ) as Record<
     MirrorSourceId,
-    {
-      frames: number
-      lastFrame: null | {
-        sequence: number
-        generation: number
-        width: number
-        height: number
-        contextIdentity: number | null
-        preserveDrawingBuffer: boolean | null
-      }
-    }
+    { frames: number; lastFrame: MirrorFrameObservation | null }
   >
-  // Identities are weak; only the latest context per handle is retained for loss proof.
+  // Live refs belong to mounted public Threlte children, never completed-frame loans.
+  const mirrorRenderers: Partial<
+    Record<
+      MirrorTreeId,
+      {
+        source: MirrorSourceId
+        refs: SourceSceneReference
+      }
+    >
+  > = {}
+  const mirrorObjectIdentities = new WeakMap<object, number>()
+  let nextMirrorIdentity = 1
+  function mirrorIdentity(object: object) {
+    let id = mirrorObjectIdentities.get(object)
+    if (id === undefined) {
+      id = nextMirrorIdentity++
+      mirrorObjectIdentities.set(object, id)
+    }
+    return id
+  }
+  function mirrorRenderer(id: MirrorSourceId) {
+    for (const tree of mirrorTreeIds) {
+      const entry = mirrorRenderers[tree]
+      if (entry?.source === id) return entry.refs.renderer
+    }
+    return undefined
+  }
+  function connectMirrorScene(
+    tree: MirrorTreeId,
+    source: MirrorSourceId,
+    refs: SourceSceneReference
+  ) {
+    const entry = { source, refs }
+    mirrorRenderers[tree] = entry
+    const context = webglContext(refs.renderer)
+    if (context) {
+      if (!mirrorContexts.has(context))
+        mirrorContexts.set(context, ++mirrorObservedContexts)
+      mirrorLatestContexts[source] = context
+    }
+    return () => {
+      if (mirrorRenderers[tree] !== entry) return
+      delete mirrorRenderers[tree]
+      if (mirrorLatestContexts[source] === context)
+        delete mirrorLatestContexts[source]
+    }
+  }
   const mirrorContexts = new WeakMap<WebGL2RenderingContext, number>()
   let mirrorObservedContexts = 0
   const mirrorLatestContexts: Partial<
@@ -326,6 +368,16 @@
             state: mirrorState(id),
             demand: mirrorHandles[id].demand,
             ...mirrorFrameRecords[id],
+            renderer: (() => {
+              const renderer = mirrorRenderer(id)
+              if (!renderer) return null
+              return {
+                identity: mirrorIdentity(renderer),
+                canvasIdentity: mirrorIdentity(renderer.domElement),
+                backend: selectedBackend(renderer) ?? null,
+                family: isCommonRenderer(renderer) ? 'common' : 'classic',
+              }
+            })(),
             contextIdentity: mirrorLatestContexts[id]
               ? (mirrorContexts.get(mirrorLatestContexts[id]!) ?? null)
               : null,
@@ -355,6 +407,8 @@
         })
       ),
       contexts: {
+        scope:
+          'currently mounted WebGL2 contexts only; WebGPU is not a WebGL context',
         observed: mirrorObservedContexts,
         live: entries.filter((entry) => !entry.lost).length,
         lost: entries.filter((entry) => entry.lost).length,
@@ -428,6 +482,16 @@
     },
     context(id: MirrorSourceId) {
       return mirrorLatestContexts[id] ?? null
+    },
+    renderer(id: MirrorSourceId) {
+      return mirrorRenderer(id) ?? null
+    },
+    refs(id: MirrorSourceId) {
+      for (const tree of mirrorTreeIds) {
+        const entry = mirrorRenderers[tree]
+        if (entry?.source === id) return entry.refs
+      }
+      return null
     },
     requestFrame(
       id: MirrorSourceId
@@ -542,7 +606,7 @@
         if (!(image instanceof HTMLCanvasElement)) return
         let source: MirrorSourceId | undefined
         for (const candidate of mirrorSourceIds) {
-          if (mirrorLatestContexts[candidate]?.canvas === image) {
+          if (mirrorRenderer(candidate)?.domElement === image) {
             source = candidate
             break
           }
@@ -697,25 +761,23 @@
         mirrorHandles[id].subscribeFrames((frame, token) => {
           const record = mirrorFrameRecords[id]
           record.frames += 1
-          // This canvas already rendered WebGL2; asking for its existing context
-          // observes identity, and never constructs another canvas or renderer.
-          const previous = mirrorLatestContexts[id]
-          const context =
-            previous?.canvas === frame.canvas
-              ? previous
-              : frame.canvas.getContext('webgl2')
-          let contextIdentity: number | null = null
-          if (context) {
-            if (!mirrorContexts.has(context))
-              mirrorContexts.set(context, ++mirrorObservedContexts)
-            contextIdentity = mirrorContexts.get(context)!
-            mirrorLatestContexts[id] = context
-          }
+          const renderer = mirrorRenderer(id)
+          const matchingRenderer =
+            renderer?.domElement === frame.canvas ? renderer : undefined
+          const context = matchingRenderer
+            ? webglContext(matchingRenderer)
+            : undefined
+          const contextIdentity = context
+            ? (mirrorContexts.get(context) ?? null)
+            : null
           record.lastFrame ??= {
             sequence: 0,
             generation: 0,
             width: 0,
             height: 0,
+            rendererIdentity: null,
+            canvasIdentity: null,
+            backend: null,
             contextIdentity: null,
             preserveDrawingBuffer: null,
           }
@@ -724,10 +786,17 @@
           last.generation = token.generation
           last.width = frame.width
           last.height = frame.height
-          if (last.contextIdentity !== contextIdentity) {
-            last.preserveDrawingBuffer =
-              context?.getContextAttributes()?.preserveDrawingBuffer ?? null
-          }
+          last.rendererIdentity = matchingRenderer
+            ? mirrorIdentity(matchingRenderer)
+            : null
+          last.canvasIdentity = matchingRenderer
+            ? mirrorIdentity(matchingRenderer.domElement)
+            : null
+          last.backend = matchingRenderer
+            ? (selectedBackend(matchingRenderer) ?? null)
+            : null
+          last.preserveDrawingBuffer =
+            context?.getContextAttributes()?.preserveDrawingBuffer ?? null
           last.contextIdentity = contextIdentity
         })
       )
@@ -749,48 +818,15 @@
       mirrorHandles[id].dispose()
       delete mirrorLatestContexts[id]
     }
+    for (const tree of mirrorTreeIds) delete mirrorRenderers[tree]
   })
 
   let { data }: { data: PageData } = $props()
   let settings = $state.raw<GradientSettingsInput>(
     untrack(() => ({ ...data.initialSettings }))
   )
-  // Display only the controls this page exposes; the SDK remains the settings authority.
-  let controlSettings = $derived.by(() => {
-    const values = { ...presets.halo.props, ...settings }
-    if (settings.control !== 'query') return values
-    const query = demoSearchParams(settings.urlString)
-    for (const key of [
-      'shader',
-      'type',
-      'animate',
-      'grain',
-      'lightType',
-      'envPreset',
-    ] as const) {
-      const value = query.get(key)
-      const choices = {
-        shader: ['defaults', 'positionMix', 'cosmic', 'glass'],
-        type: ['plane', 'sphere', 'waterPlane'],
-        animate: ['on', 'off'],
-        grain: ['on', 'off'],
-        lightType: ['3d', 'env'],
-        envPreset: ['city', 'dawn', 'lobby'],
-      }
-      if (value && choices[key].includes(value))
-        Object.assign(values, { [key]: value })
-    }
-    for (const key of ['color1', 'color2', 'color3'] as const) {
-      const value = query.get(key)
-      if (value && /^#[\da-f]{6}$/i.test(value)) values[key] = value
-    }
-    for (const key of ['uStrength', 'uSpeed', 'uTime', 'brightness'] as const) {
-      const value = query.get(key)
-      if (value?.trim() && Number.isFinite(Number(value)))
-        values[key] = Number(value)
-    }
-    return values
-  })
+  // Core resolves the same validated layers for SSR, controls and requested observations.
+  let controlSettings = $derived(resolveGradientSettings(settings))
   let presetSelection = $derived(
     settings.control === 'query'
       ? ''
@@ -814,9 +850,15 @@
   let secondMounted = $state(true)
   let uiError = $state('')
   let nativeError = $state('')
+  let rendererState = $state.raw<RendererState>({
+    status: 'deferred',
+    generation: 0,
+  })
   const observer = createFixtureObserver({
     mounted: () => mounted,
     wrapper: () => wrapper,
+    settings: () => settings,
+    externalSettings: () => external.gradients,
     respectReducedMotion: () => canvasConfig.respectReducedMotion ?? true,
     lazyLoad: () => canvasConfig.lazyLoad ?? true,
     density: () =>
@@ -831,9 +873,13 @@
         ? canvasConfig.fov!
         : 45,
   })
+  onDestroy(() => observer.dispose())
   function reportNativeError(error: GradientError) {
     nativeError = `${error.code}: ${error.message}`
-    observer.error(error)
+  }
+  function reportRendererState(state: RendererState) {
+    rendererState = state
+    if (state.status === 'initializing') nativeError = ''
   }
   $effect(() => {
     settings = { ...data.initialSettings }
@@ -978,13 +1024,50 @@
       })
     )
   }
+  async function revealManagedPreview() {
+    mounted = true
+    placedVisible = true
+    await tick()
+    wrapper?.scrollIntoView({ block: 'center', behavior: 'instant' })
+  }
+  async function demonstrateEnvironmentFailure() {
+    nativeError = ''
+    // Apply both real inputs before revealing; an offscreen lazy Canvas makes no HDR request.
+    canvasConfig = { ...canvasConfig, envBasePath: '/missing-fixture-hdr/' }
+    settings = {
+      ...settings,
+      lightType: 'env',
+      ...(settings.control === 'query'
+        ? {
+            urlString: patchDemoSearchParams(settings.urlString, {
+              lightType: 'env',
+            }),
+          }
+        : {}),
+    }
+    await revealManagedPreview()
+  }
+  async function restoreAmbientLighting() {
+    nativeError = ''
+    settings = {
+      ...settings,
+      lightType: '3d',
+      ...(settings.control === 'query'
+        ? {
+            urlString: patchDemoSearchParams(settings.urlString, {
+              lightType: '3d',
+            }),
+          }
+        : {}),
+    }
+    await revealManagedPreview()
+  }
   onMount(() => {
     selectedBindingMode = bindingMode(window.location.search)
     clientMounted = true
     window.gradientFixture = fixture
     return () => {
       mounted = false
-      observer.dispose()
       if (window.gradientFixture === fixture) delete window.gradientFixture
     }
   })
@@ -1073,24 +1156,28 @@
               data-testid="managed-placement"
             >
               {#if mounted}
-                <ShaderGradientCanvas
+                <ManagedCanvas
                   {...canvasConfig}
+                  {observer}
                   class="managed-gradient"
                   style="width:100%;height:100%"
                   aria-hidden={false}
                   role="img"
                   aria-label="Interactive shader gradient"
                   onError={reportNativeError}
+                  onRendererState={reportRendererState}
                 >
-                  <SceneProbe {observer} />
-                  {#if controlSettings.shader === 'glass'}
-                    <GlassStudyScene />
-                  {/if}
-                  <ShaderGradient
-                    {...settings}
-                    onCameraUpdate={observer.cameraUpdate}
-                    onError={reportNativeError}
-                  />
+                  {#snippet children(canvas)}
+                    <SceneProbe {observer} lifetime={canvas.token} />
+                    {#if controlSettings.shader === 'glass'}
+                      <GlassStudyScene />
+                    {/if}
+                    <ShaderGradient
+                      {...settings}
+                      onCameraUpdate={canvas.cameraUpdate}
+                      onError={canvas.error}
+                    />
+                  {/snippet}
                   {#snippet fallback(state)}
                     <div
                       class="fallback"
@@ -1112,7 +1199,7 @@
                       >
                     </div>
                   {/snippet}
-                </ShaderGradientCanvas>
+                </ManagedCanvas>
               {:else}
                 <div class="empty-scene">
                   <strong>Light, switched off.</strong>
@@ -1126,10 +1213,31 @@
               <span>Drag to orbit · scroll or pinch to zoom</span>
               <span>Motion respects your browser preference</span>
             </div>
+            <p class="studio-note" data-testid="native-renderer-state">
+              Renderer: {rendererState.status}
+              {#if rendererState.backend}
+                · selected {rendererState.backend}{/if}
+            </p>
           </div>
           <aside class="studio-controls" aria-label="Managed gradient controls">
             <fieldset>
               <legend>Choose a starting point</legend>
+              <label class="studio-field">
+                Backend preference
+                <select
+                  aria-label="Backend preference"
+                  value={canvasConfig.backend ?? 'auto'}
+                  onchange={(event) =>
+                    apply(
+                      fixture.configureCanvas({
+                        backend: event.currentTarget.value as 'auto' | 'webgl2',
+                      })
+                    )}
+                >
+                  <option value="auto">Auto · WebGPU / common WebGL2</option>
+                  <option value="webgl2">Force common WebGL2</option>
+                </select>
+              </label>
               <label class="studio-field"
                 >Preset
                 <select
@@ -1199,6 +1307,7 @@
                         'Third color',
                       ][index]}
                       type="color"
+                      defaultValue={controlSettings[key as 'color1']}
                       value={controlSettings[key as 'color1']}
                       oninput={(event) =>
                         apply(
@@ -1294,7 +1403,10 @@
                 </select>
               </label>
             </fieldset>
-            <button class="studio-button-secondary" onclick={loadGlassStudy}
+            <button
+              type="button"
+              class="studio-button-secondary"
+              onclick={loadGlassStudy}
               >Load glass study</button
             >
             {#if controlSettings.shader === 'glass'}
@@ -1316,11 +1428,13 @@
         </div>
         <div class="studio-actions lifecycle-actions">
           <button
+            type="button"
             class="studio-button-secondary"
             onclick={() => apply(fixture.lifecycle.setMounted(!mounted))}
             >{mounted ? 'Unmount' : 'Mount'} managed scene</button
           >
           <button
+            type="button"
             class="studio-button-secondary"
             onclick={() => apply(fixture.lifecycle.setVisible(!placedVisible))}
             >{placedVisible
@@ -1328,6 +1442,7 @@
               : 'Bring scene back'}</button
           >
           <button
+            type="button"
             class="studio-button-secondary"
             onclick={() => apply(fixture.lifecycle.requestFrame())}
             >Request a completed frame</button
@@ -1393,10 +1508,12 @@
               >Independent color <input
                 aria-label="Independent color"
                 type="color"
+                defaultValue="#36bfa8"
                 bind:value={secondColor}
               /></label
             >
             <button
+              type="button"
               class="studio-button-secondary"
               data-testid="independent-canvases-toggle"
               aria-pressed={secondMounted}
@@ -1449,6 +1566,7 @@
         </div>
         <div class="studio-actions">
           <button
+            type="button"
             class="studio-button"
             onclick={() =>
               apply(
@@ -1476,11 +1594,13 @@
               )}>Mount two external gradients</button
           >
           <button
+            type="button"
             class="studio-button-secondary"
             onclick={() => apply(fixture.externalHost.clear())}
             >Clear external gradients, retain host</button
           >
           <button
+            type="button"
             class="studio-button-secondary"
             onclick={() =>
               apply(
@@ -1537,24 +1657,23 @@
           </div>
         </div>
         <p class="studio-copy">
-          Fallbacks preserve useful content when WebGL is unavailable. This
-          button deliberately points the native environment loader at a
-          nonexistent local asset directory, so its real typed error can be
-          observed without replacing the page.
+          Fallbacks preserve useful content when no rendering backend is
+          available. The failure action reveals the managed preview and points
+          its real HDR loader at a nonexistent local asset directory. The page
+          stays server rendered; neither a missing asset nor initialization is
+          called success.
         </p>
         <div class="studio-actions">
           <button
+            type="button"
             class="studio-button-secondary"
-            onclick={() =>
-              apply(
-                fixture
-                  .configureCanvas({ envBasePath: '/missing-fixture-hdr/' })
-                  .then(() => setControl({ lightType: 'env' }))
-              )}>Demonstrate HDR asset failure</button
+            onclick={() => apply(demonstrateEnvironmentFailure())}
+            >Demonstrate HDR asset failure</button
           >
           <button
+            type="button"
             class="studio-button-secondary"
-            onclick={() => apply(setControl({ lightType: '3d' }))}
+            onclick={() => apply(restoreAmbientLighting())}
             >Return to ambient lighting</button
           >
         </div>
@@ -1566,9 +1685,13 @@
             {nativeError}
           </p>{/if}
         <p>
-          Resource counters observe only attached resources; unobservable pass,
-          target and mirror-copy metrics are reported as null, never assumed
-          zero. They do not certify GPU-memory release.
+          Resource counters observe attached disposal events and classic
+          renderer calls. Development fixtures observe main-owned common
+          disposal calls, settlements and errors only for publicly attributed
+          initialized roots. Unattributed initialization/cancellation makes
+          those counts unknown for that fixture lifetime. Pass, target and
+          mirror-copy metrics remain null. None of these counts certify
+          GPU-memory release.
         </p>
       </section>
       <section
@@ -1592,6 +1715,7 @@
         </p>
         <div class="studio-actions mirror-actions">
           <button
+            type="button"
             class="studio-button"
             data-testid="mirror-toggle-source"
             onclick={() =>
@@ -1602,6 +1726,7 @@
             {mirrorTrees.main.mounted ? 'Remove' : 'Add late'} mirror producer
           </button>
           <button
+            type="button"
             onclick={() =>
               mirrorApi.configureSource('main', {
                 gradient: {
@@ -1614,25 +1739,28 @@
             source
           </button>
           <button
+            type="button"
             onclick={() => {
               for (const id of ['square', 'wide', 'tall'] as MirrorViewId[])
                 void mirrorApi.configureView(id, { visible: false })
             }}>Move main mirrors offscreen</button
           >
           <button
+            type="button"
             onclick={() => {
               for (const id of ['square', 'wide', 'tall'] as MirrorViewId[])
                 void mirrorApi.configureView(id, { visible: true })
             }}>Return main mirrors</button
           >
           <button
+            type="button"
             disabled={!mirrorTrees.main.mounted}
             onclick={() => mirrorApi.setDuplicate(!mirrorDuplicate)}
           >
             {mirrorDuplicate ? 'Remove' : 'Attempt'} duplicate producer
           </button>
         </div>
-        <div
+        <section
           class="mirror-views"
           aria-label="Live Source and View aspect-ratio study"
         >
@@ -1649,6 +1777,7 @@
                   source={mirrorHandles[config.source]}
                   pixelDensity={config.pixelDensity}
                   maxDimension={config.maxDimension}
+                  aria-hidden={false}
                   style="width:100%;height:100%"
                   onError={recordMirrorError}
                 >
@@ -1664,7 +1793,7 @@
               </div>
             {/if}
           {/each}
-        </div>
+        </section>
         <p class="mirror-status studio-note" data-testid="mirror-source-status">
           {#each mirrorSourceIds as id (id)}
             {@const state = mirrorHandles[id].state}
@@ -1693,7 +1822,14 @@
                 pixelDensity={config.pixelDensity}
                 maxDimension={config.maxDimension}
                 onError={recordMirrorError}
-              />
+              >
+                {#if mirrorFixtureEnabled}
+                  <SourceProbe
+                    connect={(refs) =>
+                      connectMirrorScene(tree, config.source, refs)}
+                  />
+                {/if}
+              </ShaderGradientSource>
               {#snippet failed(error)}
                 <p role="alert">
                   Mirror {tree} producer: {mirrorError(
@@ -1741,6 +1877,22 @@
                       })}
                   /> Mounted</label
                 >
+                <label>
+                  Mirror {tree} backend preference
+                  <select
+                    value={config.canvas.backend ?? 'auto'}
+                    onchange={(event) =>
+                      mirrorApi.configureSource(tree, {
+                        canvas: {
+                          backend: event.currentTarget.value as
+                            'auto' | 'webgl2',
+                        },
+                      })}
+                  >
+                    <option value="auto">Auto</option>
+                    <option value="webgl2">Common WebGL2</option>
+                  </select>
+                </label>
                 <label
                   >Mirror {tree} producer handle
                   <select
@@ -1782,6 +1934,7 @@
                 <label
                   >Mirror {tree} color<input
                     type="color"
+                    defaultValue={config.gradient.color1}
                     value={config.gradient.color1}
                     oninput={(event) =>
                       mirrorApi.configureSource(tree, {
@@ -1918,8 +2071,8 @@
         <p>
           Frame, copy and pixel observations are pull-only development fixtures,
           not per-frame UI. Unobservable GPU allocation/disposal metrics stay
-          null; observed WebGL identities and actual context-loss status are not
-          GPU-memory certificates.
+          null; actual selected backends, renderer/canvas identities and
+          WebGL-only context-loss observations are not GPU-memory certificates.
         </p>
       </section>
       <footer class="studio-footer">

@@ -1,0 +1,433 @@
+@import "../../demo-studio.css";
+
+/* The root also carries demo-studio: reuse its palette, type and input rules.
+   Native adapters own every render surface and its numeric dimensions. */
+.lab-shell {
+  width: min(100%, 1720px);
+  margin: 0 auto;
+  padding: 0 36px;
+}
+
+.lab-shell
+  :is(
+    .lab-heading,
+    .lab-actions,
+    .lab-controls,
+    .lab-control-group,
+    .lab-control,
+    .lab-workbench,
+    .lab-grid,
+    .lab-card,
+    .lab-card-header,
+    .lab-metrics
+  ) {
+  min-width: 0;
+}
+
+.lab-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 24px 36px;
+  padding: 36px 0 28px;
+  border-bottom: 1px solid var(--studio-line);
+}
+
+.lab-heading {
+  flex: 1 1 400px;
+}
+
+.lab-eyebrow {
+  margin: 0 0 12px;
+  color: var(--studio-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.13em;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+
+.lab-lede {
+  max-width: 660px;
+  margin: 18px 0 0;
+  color: var(--studio-muted);
+  font-size: 14px;
+  line-height: 1.8;
+}
+
+.lab-output-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-top: 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.lab-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.lab-actions > :is(button, a) {
+  flex: 0 1 auto;
+}
+
+.lab-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  align-items: start;
+  gap: 24px;
+  margin: 24px 0;
+  padding: 24px;
+  border: 1px solid var(--studio-line);
+  border-radius: 12px;
+  background: var(--studio-surface);
+}
+
+.lab-control-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+  align-content: start;
+  align-items: start;
+  gap: 14px;
+}
+
+.lab-control-group > :is(legend, .lab-note, .lab-actions) {
+  grid-column: 1 / -1;
+}
+
+.lab-control-wide,
+.lab-controls > .lab-note {
+  grid-column: 1 / -1;
+}
+
+.lab-control-group legend {
+  margin-bottom: 12px;
+}
+
+.lab-control {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--studio-fg);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.lab-control > :is(span, label) {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.lab-control :is(small, output) {
+  color: var(--studio-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lab-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  color: var(--studio-fg);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.lab-workbench {
+  display: grid;
+  gap: 18px;
+  scroll-margin-top: 20px;
+}
+
+.lab-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+  gap: 18px;
+}
+
+.lab-card {
+  overflow: hidden;
+  border: 1px solid var(--studio-line);
+  border-radius: 12px;
+  background: var(--studio-surface);
+}
+
+.lab-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 18px;
+  border-bottom: 1px solid var(--studio-line);
+}
+
+.lab-card-header :is(h2, h3, p) {
+  margin: 0;
+}
+
+.lab-card-header h2 {
+  font-size: 23px;
+}
+
+/* Scroll the fixed logical raster, never fit/shrink the native canvas to a card.
+   The controller supplies the region's accessible label and keyboard tab stop. */
+.lab-canvas-scroll {
+  min-width: 0;
+  max-width: 100%;
+  overflow: auto;
+  overscroll-behavior-inline: contain;
+  padding: 12px;
+  background: #111a14;
+  scrollbar-color: #819076 #111a14;
+  scrollbar-gutter: stable;
+}
+
+.lab-canvas-host {
+  display: block;
+  width: max-content;
+  min-height: 160px;
+}
+
+.lab-shell :is(.lab-canvas-scroll, .lab-workbench):focus-visible {
+  outline: 3px solid var(--studio-accent);
+  outline-offset: -4px;
+}
+
+.lab-status {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  margin: 0;
+  padding: 5px 10px;
+  border: 1px solid #8a7954;
+  border-radius: 7px;
+  background: #302b1e;
+  color: #f4dfac;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+:is(.lab-status, .lab-summary)[data-status="pending"],
+.lab-card[data-status="pending"] .lab-status {
+  border-color: #8a7954;
+  background: #302b1e;
+  color: #f4dfac;
+}
+
+:is(.lab-status, .lab-summary)[data-status="ready"],
+.lab-card[data-status="ready"] .lab-status {
+  border-color: #71865d;
+  background: #263222;
+  color: var(--studio-accent);
+}
+
+:is(.lab-status, .lab-summary)[data-status="error"],
+.lab-card[data-status="error"] .lab-status {
+  border-color: #a66c64;
+  background: #351f22;
+  color: #ffd1c9;
+}
+
+:is(.lab-status, .lab-summary)[data-status="retired"],
+.lab-card[data-status="retired"] .lab-status {
+  border-color: #66716a;
+  background: #202823;
+  color: #c7cfca;
+}
+
+.lab-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
+  margin: 0;
+  padding: 18px;
+  border-top: 1px solid var(--studio-line);
+  font-variant-numeric: tabular-nums;
+}
+
+.lab-metrics > div {
+  min-width: 0;
+}
+
+.lab-metrics dt {
+  color: var(--studio-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.lab-metrics dd {
+  margin: 4px 0 0;
+  color: var(--studio-fg);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.lab-note,
+.lab-summary,
+.lab-error {
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid #596a50;
+  border-radius: 8px;
+  background: #223020;
+  color: #d8e5cf;
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+.lab-summary {
+  border-color: var(--studio-line);
+  background: var(--studio-surface);
+  color: var(--studio-fg);
+}
+
+.lab-error {
+  border-color: #a66c64;
+  background: #351f22;
+  color: #ffd1c9;
+  white-space: pre-wrap;
+}
+
+.lab-card > :is(.lab-note, .lab-error) {
+  margin: 16px 18px;
+}
+
+.lab-control-group .lab-note {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--studio-muted);
+  font-size: 12px;
+}
+
+.lab-shell
+  :is(
+    .lab-lede,
+    .lab-control,
+    .lab-toggle,
+    .lab-status,
+    .lab-metrics,
+    .lab-note,
+    .lab-summary,
+    .lab-error,
+    .lab-footer
+  ) {
+  overflow-wrap: anywhere;
+}
+
+.lab-shell :is(pre, code, samp) {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lab-shell pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lab-shell [hidden] {
+  display: none !important;
+}
+
+.lab-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  margin-top: 32px;
+  padding: 22px 0 30px;
+  border-top: 1px solid var(--studio-line);
+  color: var(--studio-muted);
+  font-size: 12px;
+}
+
+.lab-footer p {
+  margin: 0;
+}
+
+.lab-loading {
+  max-width: 720px;
+  margin: 48px auto;
+  padding: 24px;
+  color: #f0f2e9;
+  font:
+    15px / 1.8 Arial,
+    Helvetica,
+    sans-serif;
+}
+
+#app:not(:empty) + .lab-loading {
+  display: none;
+}
+
+@media (max-width: 1100px) {
+  .lab-shell {
+    padding: 0 24px;
+  }
+
+  .lab-grid {
+    gap: 12px;
+  }
+
+  .lab-card-header,
+  .lab-metrics {
+    padding: 15px;
+  }
+}
+
+@media (max-width: 900px) {
+  .lab-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+
+  .lab-header {
+    align-items: start;
+    padding-top: 28px;
+  }
+
+  .lab-heading {
+    flex-basis: 100%;
+  }
+}
+
+@media (max-width: 480px) {
+  .lab-shell {
+    padding: 0 16px;
+  }
+
+  .lab-header {
+    gap: 20px;
+    padding-bottom: 24px;
+  }
+
+  .lab-controls {
+    gap: 24px;
+    padding: 20px 18px;
+  }
+
+  .lab-actions {
+    width: 100%;
+  }
+
+  .lab-actions > button {
+    flex: 1 1 auto;
+  }
+
+  .lab-canvas-scroll {
+    padding: 8px;
+  }
+}

@@ -26,21 +26,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version: 24.x
-          cache: pnpm
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            apps/examples/example-vite-vue/pnpm-lock.yaml
-            apps/examples/example-nuxtjs/pnpm-lock.yaml
-            apps/examples/example-vite-svelte/pnpm-lock.yaml
-            apps/examples/example-sveltekit/pnpm-lock.yaml
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
 
       - name: Install frozen workspace dependencies
-        run: pnpm install --frozen-lockfile
+        run: bun install --frozen-lockfile --linker isolated
 
       - name: Provision Linux isolation and software GL prerequisites
         run: |
@@ -54,28 +56,28 @@ jobs:
 
       - name: Get installed Playwright version
         id: playwright-version
-        run: node -p "'version=' + require('@playwright/test/package.json').version" >> "$GITHUB_OUTPUT"
+        run: bun -p "'version=' + require('@playwright/test/package.json').version" >> "$GITHUB_OUTPUT"
 
       - name: Cache all three browser engines
         id: playwright-cache
         uses: actions/cache@v4
         with:
           path: /home/runner/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-chromium-firefox-webkit-${{ steps.playwright-version.outputs.version }}-${{ hashFiles('pnpm-lock.yaml', 'apps/examples/example-vite-vue/pnpm-lock.yaml', 'apps/examples/example-nuxtjs/pnpm-lock.yaml', 'apps/examples/example-vite-svelte/pnpm-lock.yaml', 'apps/examples/example-sveltekit/pnpm-lock.yaml') }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-chromium-firefox-webkit-${{ steps.playwright-version.outputs.version }}-${{ hashFiles('bun.lock', 'apps/examples/example-vite-vue/bun.lock', 'apps/examples/example-nuxtjs/bun.lock', 'apps/examples/example-vite-svelte/bun.lock', 'apps/examples/example-sveltekit/bun.lock') }}
 
       # System packages are required even when browser binaries hit the cache.
       - name: Install all browser system dependencies
-        run: pnpm exec playwright install-deps chromium firefox webkit
+        run: bun run playwright install-deps chromium firefox webkit
 
       - name: Install all browser binaries on cold cache
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: pnpm exec playwright install chromium firefox webkit
+        run: bun run playwright install chromium firefox webkit
 
       - name: Run single integrated preparation and browser matrix
         # The qualified 820x1180 CSS / DSF1.5 Firefox touch viewport needs an
         # adequate screen. xvfb-run supplies the real DISPLAY; never pin :197.
         # test:e2e already prepares/contracts/types/verifies fresh packages once.
-        run: xvfb-run -a -s '-screen 0 2560x2160x24 -nolisten tcp' pnpm test:e2e
+        run: xvfb-run -a -s '-screen 0 2560x2160x24 -nolisten tcp' bun run test:e2e
 
       - name: Upload engine/consumer reports and failure evidence
         if: always()

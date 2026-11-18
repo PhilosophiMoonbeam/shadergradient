@@ -34,21 +34,23 @@ jobs:
           ref: pages
           path: pages
 
-      - uses: pnpm/action-setup@v2
-        name: Install pnpm
-        id: pnpm-install
+      - uses: actions/setup-node@v4
         with:
-          version: 10.2.1
-          run_install: false
+          node-version: 24.x
+
+      - uses: oven-sh/setup-bun@v2
+        name: Install Bun
+        with:
+          bun-version: 1.4.4
 
       - name: Generate Pages
         run: |
           cd main
-          pnpm install --no-frozen-lockfile
-          pnpm --filter=@shadergradient/core build
-          pnpm --filter=@shadergradient/react release:framer
+          bun install --frozen-lockfile --linker isolated
+          bun run --filter @shadergradient/core build
+          bun run --filter @shadergradient/react release:framer
           cp -rf packages/shadergradient/release/* $GITHUB_WORKSPACE/pages/
-          pnpm --filter=ui release
+          bun run --filter ui release
           cp -rf packages/ui/release/* $GITHUB_WORKSPACE/pages/
       - name: Commit & Push
         run: |

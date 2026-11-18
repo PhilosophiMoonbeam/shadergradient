@@ -39,10 +39,10 @@
     "url-loader": "^4.1.1"
   },
   "scripts": {
-    "lint": "next lint --fix --dir app",
+    "lint": "bunx @biomejs/biome check ./app && next lint --fix --dir app",
     "build": "next build",
     "analyze": "ANALYZE=true next build",
     "start": "next start",
-    "prettier": "npx prettier --list-different \"./src/**/*.{ts,tsx,md}\" \"./app/**/*.{ts,tsx,md}\"\""
+    "format:check": "bunx @biomejs/biome format ./src ./app"
   }
 }

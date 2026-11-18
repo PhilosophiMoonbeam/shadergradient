@@ -8,34 +8,49 @@
   "sideEffects": false,
   "license": "MIT",
   "files": [
-    "dist"
+    "dist",
+    "dist-webgpu"
   ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./webgpu": {
+      "types": "./dist-webgpu/index.d.ts",
+      "import": "./dist-webgpu/index.js"
     }
   },
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
-    "lint": "eslint . --max-warnings 0",
+    "lint": "bunx @biomejs/biome check --html-formatter-enabled=true . && eslint . --max-warnings 0",
     "typecheck": "tsc --noEmit"
   },
+  "engines": {
+    "node": ">=22"
+  },
   "peerDependencies": {
-    "@tresjs/core": "^5.0.0",
+    "@shadergradient/three": "workspace:^",
+    "@tresjs/core": "^5.10.1",
     "three": ">=0.180.0",
-    "vue": "^3.5.0"
+    "vue": "^3.5.22"
+  },
+  "peerDependenciesMeta": {
+    "@shadergradient/three": {
+      "optional": true
+    }
   },
   "devDependencies": {
+    "@shadergradient/three": "workspace:^",
     "@nuxt/eslint-config": "^1.17.0",
     "eslint": "^10.4.0",
-    "@tresjs/core": "^5.9.0",
+    "@tresjs/core": "^5.10.1",
     "@types/three": "^0.186.0",
-    "three": "^0.186.0",
+    "three": "0.186.1",
     "tsup": "^8.2.4",
     "typescript": "5.7.3",
-    "vue": "^3.5.0"
+    "vue": "3.5.45"
   },
   "dependencies": {
     "@shadergradient/core": "workspace:^",

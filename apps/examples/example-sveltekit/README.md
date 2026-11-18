@@ -1,161 +1,110 @@
-# Independent SvelteKit starter
+# Native SvelteKit shader studio
 
-A normal SSR SvelteKit **3.1.0** application consuming the real native
-`ShaderGradientCanvas` and `ShaderGradient` public exports. The starter is private.
-The new core/native **0.1.0 packages are not assumed to be published**: their
-manifest entries deliberately name local packed artifacts, not registry releases.
-No Kit APIs are required by the native library.
+An ordinary server-rendered SvelteKit 3.1 application with the public native
+Svelte 5 / Threlte 8 ShaderGradient SDK. It does not use React/Vue, disable SSR,
+borrow repository code, or create a browser renderer on the server.
 
-## Requirements and package boundary
+## Independent packages
 
-- Node **>=22.17.0** and pnpm **10.12.4**.
-- Svelte **5.57.3**, Threlte **8.6.1**, Three **0.186.1**.
-- Vite **8.2.1**, vite-plugin-svelte **7.3.0**, TypeScript **6.0.3**,
-  adapter-node **6.0.0**, and the other exact starter-local development dependencies
-  in `package.json`. No root-hoisted toolchain is needed.
-- Both `shadergradient-core-0.1.0.tgz` and
-  `shadergradient-svelte-0.1.0.tgz` must be beside `package.json` when installing.
+Bun 1.4.4 and Node ^22.19.0 || ^24.11.0 || >=26.0.0 are required. The app supports Svelte
+5.40–5.57.3 with Threlte 8.6.1 and Three 0.186.1 (types 0.186.0). Kit, adapter-node,
+Vite, TypeScript and check tools are app-local pinned dependencies.
 
-The local `pnpm-workspace.yaml` establishes an independent one-package workspace,
-permits the `esbuild` install script, and overrides **every** transitive
-`@shadergradient/core` reference with the local core tarball. This matters because
-packing native translates its `workspace:^` dependency to a normal version range;
-without the override pnpm could try an unpublished registry version. The tarballs
-are copied package contents, never workspace links or checkout aliases.
-`.npmrc` enforces the Node engine and peer compatibility.
+The public Core, Three engine and native Svelte 0.1.0 package names are ordinary
+manifest dependencies, **not a claim that these prereleases are published**.
+Before publication the integration owner builds/packs all three genuine packages
+and supplies exact public-name tarball overrides in a temporary consumer overlay,
+including all transitive Core/engine references. No file/absolute/workspace source
+specifier belongs in this app manifest. The owner generates the local lock from
+those actual artifacts, never hand-authored integrities or a stale earlier pack.
 
-## Pack, copy, and independently install
+The [portable three-package handoff](../README.md#prepare-portable-public-package-consumers),
+with `FRAMEWORK=kit`, stages this exact app and its own toolchain. Keep all three
+relative artifact files and the manager-generated local lock with the copied
+workspace. The canonical original-starter gate is separate from the lower/current
+peer matrix and does not substitute that matrix's tools/configuration.
 
-These commands are for the repository integration owner or a developer with an
-already installed ShaderGradient source checkout. Building and packing the
-packages is an upstream artifact-production step, not a runtime dependency of the
-copied application. Do not run a publishing/release command.
-
-From the repository root, in a POSIX shell:
+Use the harness-prepared copy outside the checkout, excluding installed/generated
+content and stale tarballs. Carry its root manifest overrides and actual `bun.lock`;
+historical pnpm policy files do not establish Bun peer/engine enforcement.
+Proceed only with verified local artifacts, or after actual registry publication:
 
 ```sh
-# Use the installed repository toolchain to produce current real package output.
-pnpm --filter @shadergradient/core build
-pnpm --filter @shadergradient/svelte build
-
-REPO="$PWD"
-ARTIFACTS="$(mktemp -d /var/tmp/shadergradient-kit-artifacts.XXXXXX)"
-STARTER="$(mktemp -d /var/tmp/shadergradient-kit-starter.XXXXXX)"
-EXAMPLE="$REPO/apps/examples/example-sveltekit"
-
-pnpm --dir "$REPO/packages/shadergradient-core" pack --pack-destination "$ARTIFACTS"
-pnpm --dir "$REPO/packages/shadergradient-svelte" pack --pack-destination "$ARTIFACTS"
-
-# Copy source/config explicitly: do not copy a checkout's node_modules or $app.
-cp -R "$EXAMPLE/package.json" "$EXAMPLE/pnpm-workspace.yaml" \
-  "$EXAMPLE/.npmrc" "$EXAMPLE/.gitignore" "$EXAMPLE/vite.config.js" \
-  "$EXAMPLE/tsconfig.json" "$EXAMPLE/src" "$EXAMPLE/README.md" "$STARTER/"
-cp "$ARTIFACTS/shadergradient-core-0.1.0.tgz" \
-  "$ARTIFACTS/shadergradient-svelte-0.1.0.tgz" "$STARTER/"
-if [ -f "$EXAMPLE/pnpm-lock.yaml" ]; then
-  cp "$EXAMPLE/pnpm-lock.yaml" "$STARTER/"
-fi
-
-cd "$STARTER"
-# Required for new/repacked artifacts: record their actual integrity and graph.
-# No hand-authored lockfile and no invented tarball checksums.
-pnpm install --lockfile-only --no-frozen-lockfile
-pnpm install --frozen-lockfile
-pnpm check
-pnpm build
-pnpm preview --host 127.0.0.1 --port 3113
+bun install --linker isolated
+bun install --linker isolated --frozen-lockfile
+bun run check
+bun run build
+bun run preview --host 127.0.0.1 --port 3113
+# Production adapter-node server after build (start explicitly invokes Node):
+HOST=127.0.0.1 PORT=3113 bun run start
 ```
 
-Keep the generated `pnpm-lock.yaml` with this exact artifact pair for repeatable
-installs; the integration owner also generates the starter-local checked-in lock.
-If distributing an unchanged already-qualified lock plus its identical tarballs,
-use `pnpm install --frozen-lockfile` directly. Repacking either tarball requires
-regenerating the lock from those actual bytes before the next frozen install.
-Tarballs, installed dependencies, generated `$app` types, caches and build output
-are not source files and must not be committed.
+Use `bun run dev` for development; retain the generated lock for frozen installs.
+Kit 3 config is inline in vite.config.js; check runs Kit sync before
+svelte-check and build produces both client and server. Public dedupe selects one
+Svelte/Threlte/Three context; no workspace-only alias is present. Never copy
+node_modules, generated $app types, .svelte-kit or build output from another app.
+The commands here are acceptance procedures, not exercised verification claims.
 
-Choose `/var/tmp` (not another directory under the checkout or a home directory
-that inherits a shared `node_modules`) for the independent qualification copy.
-Do not set `NODE_PATH`, add private aliases, enable root hoisting, or replace the
-file dependencies with workspace links. Once copied and installed, this starter
-needs no checkout files. Remove the temporary copy/artifacts when finished.
+## Useful SSR and navigation
 
-## Development and production
++page.server.ts returns each request's own validated preset, full query, title and
+escaped bounded request label. No module-scoped mutable request data or Source
+registry exists. Text, request diagnostics, all controls, and a dimensioned static
+palette arrive as server HTML. Canvas owns the deferred client scene boundary.
+The request key remounts a fresh component when Kit navigates to another query;
+/away contains no scene, exercising retirement and fresh mounting on return.
 
-```sh
-pnpm dev       # http://127.0.0.1:3113
-pnpm check     # Kit sync, then strict svelte-check
-pnpm build     # client + SSR build and adapter-node output
-pnpm preview   # preview the production build, not a deployment server
+Compare concurrently:
 
-# Production adapter-node server after pnpm build:
-HOST=127.0.0.1 PORT=3113 pnpm start
-```
+- /?preset=halo&request=alpha
+- /?preset=mint&request=beta&shader=cosmic&type=sphere&animate=off&backend=webgl2
 
-`start` runs `node build`; keep `build/`, `package.json` and the installed production
-dependencies together. Adapter-node does not automatically read `.env` in
-production. Configure your production host/reverse proxy according to the
-[adapter-node documentation](https://svelte.dev/docs/kit/adapter-node).
+The data-request-label and data-request-preset attributes identify the response.
+SSR must have useful content and zero canvas/HDR activity; hydration uses the same
+request-local settings. Ordinary navigation remains enabled.
 
-Kit 3 configuration is inline in `vite.config.js` via
-`sveltekit({ adapter: adapter() })`, with the Threlte SSR compilation setting.
-There is deliberately no legacy `svelte.config.js`. `tsconfig.json` extends
-`$app/tsconfig`; `svelte-kit sync` generates this app's own `node_modules/$app`.
-Never copy generated types or a `.svelte-kit` directory from another app.
+## Studio controls
 
-## What the example does
+All ten full Core presets and all twelve shader/shape variants are available.
+Palette, deformation, transform, camera/FOV/DPR, ambient/HDR lighting, reflection,
+grain and axes controls edit the actual public SDK props. The query editor invokes
+Core's public resolver; query values override props and invalid values retain the
+previous layer. Encode color hashes as %23.
 
-- The server renders useful headings, request settings, links, controls and a
-  dimensioned static color fallback. Normal SSR remains enabled; no server canvas
-  or browser scene is needed. The native Canvas supplies its client mount boundary.
-- The live wrapper has explicit nonzero dimensions (420px high, bounded for the
-  viewport, minimum 260px), a labelled artwork role and an SSR-stable fallback
-  snippet covering deferred/loading/unsupported/error states.
-- The labelled preset selector uses all ten public presets. Canvas-specific FOV
-  and DPR are applied to Canvas; the preset's visual/time fields go to Gradient
-  (legacy tool metadata is ignored by the native settings resolver).
-- The keyboard-accessible pause button changes `animate` without remounting the
-  scene. Canvas keeps its default reduced-motion support; enabled animation is
-  not a promise to override the user's OS preference.
-- Typed `onError` callbacks surface actual native failures in an alert, retaining
-  readable content and the static fallback when rendering cannot proceed. An
-  explicit recreate button gives the failed scene a fresh Canvas lifetime.
-  Environment errors can retain ambient-lit output and are not labelled success.
-  The alert preserves the last reported error across preset edits: a different
-  preset can reuse the same failed HDR parameters without retrying. Only explicit
-  recreation clears that historical report and begins a fresh scene attempt.
-- `/away` has no scene. Ordinary Kit links exercise route teardown and a fresh
-  Canvas on return. Pause/preset interaction state is component-local, not persisted.
+Auto is WebGPU-first; explicit common WebGL2 uses the same native common pipeline.
+The status shows the observed initialized backend, native RendererState and final
+output readiness, never a requested preference presented as success. Original
+errors remain visible, including HDR failures. Remote HDR assets must be reachable
+or supplied through a real public asset base path in your application.
 
-The default Halo uses ambient lighting, so its initial scene needs no HDR fetch.
-Presets that select environment lighting use the native remote HDR manifest only
-in the browser. A production self-host can pass `envBasePath` to Canvas; HDR files
-are not duplicated into this starter.
+Pause prevents temporal work but not explicit edit/resize invalidation. Seek,
+loop and range controls use native Core semantics, with reduced motion respected
+by default. The explicit Source/two-Views option uses label-only factory options,
+Source dimension/settings props, one producer, and no independent mirror ticker.
+Recreate intentionally gives the scene a new native lifecycle; preset edits do not.
 
-## Request isolation and qualification scenarios
+## Observation and retirement
 
-Open or request these **concurrently**:
+The component's client-only window.packedGradientStarter exposes observe() and
+idempotent async unmount(). It removes Canvas/Source and resolves only after every
+actual native Canvas retirement acknowledgment, including retired/replaced
+surfaces. Canvas alone disposes its owned renderer. Cleanup errors reject their
+original typed object, remain non-disposed, and do not overwrite successor ready
+state. Terminal metadata remains reachable after application/route removal.
 
-- `http://127.0.0.1:3113/?preset=halo&request=alpha`
-- `http://127.0.0.1:3113/?preset=mint&request=beta`
+An app-local initialized scene probe uses public Svelte getAllContexts, public
+Engine lifecycle types, and public Threlte useThrelte. Actual per-renderer
+render/renderAsync calls are counted by forwarding originals with unchanged
+this/arguments/result and restoring exact owned descriptors. Actual
+scene/default-framebuffer versus fullscreen output discriminates direct/grain;
+only the synchronous selected completed lifecycle receipt plus actual environment
+ready/disabled qualifies final-ready. No borrowed frame canvas is retained.
+Pipeline instance count and raw elapsed time remain null when not observable.
+`finalFrame.resolvedTime` instead reads the actual material `uTime` after Core
+projection, before shader `uSpeed` multiplication—not the input setting.
 
-`+page.server.ts` reads each request's URL and returns that request's preset,
-title and label. It does not mutate the imported preset data, a module store,
-server-global settings or a handle registry. Both SSR text and `data-request-label`
-/ `data-request-preset` attributes distinguish the responses. The component uses
-its own reactive selection and pause state. Unknown presets use Halo; request
-labels are trimmed to 80 characters and rendered as escaped text.
-
-The integration gate should use the **production adapter-node server** in the
-copied-out directory to inspect both responses before JavaScript (useful fallback,
-zero `<canvas>`, no SSR HDR fetch), then hydrate and inspect real WebGL pixels,
-absence of hydration/page errors, keyboard preset/pause controls, and
-away/back context teardown/remount. It should inspect installed package resolution
-to establish there are no checkout paths. Source/View export qualification belongs
-to the final package-consumer gate, not to a substitute implementation here.
-These are acceptance procedures, not claims that this source has already passed
-them.
-
-References: [SSR state isolation](https://svelte.dev/docs/kit/state-management),
-[generated Kit types](https://svelte.dev/docs/kit/types),
-[native Svelte packaging](https://svelte.dev/docs/kit/packaging).
+The integration owner independently qualifies builds, plain SSR, useful Kit SSR,
+hydration/request isolation, all variants, both backends, paused edits/resizes,
+Source copying, original failures and aggregate teardown outside the checkout.
+No such checks were run by the edit-only implementation worker.

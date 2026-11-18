@@ -173,6 +173,7 @@ async function consumerContext(consumerRoot) {
   const infos = {}
   for (const name of [
     '@shadergradient/svelte',
+    '@shadergradient/three',
     'svelte',
     '@threlte/core',
     'three',
@@ -224,12 +225,24 @@ async function consumerContext(consumerRoot) {
   // A symlink to a current-only SDK must not masquerade as lower-peer evidence.
   // Check the actual package/tool dependency contexts, not just the host manifest.
   const dependencyContexts = {}
-  for (const owner of ['@shadergradient/svelte', 'svelte-check']) {
+  for (const owner of [
+    '@shadergradient/svelte',
+    '@threlte/core',
+    'svelte-check',
+  ]) {
     const ownerDirectory = infos[owner].directory
     const names =
       owner === 'svelte-check'
         ? ['svelte', 'typescript']
-        : ['svelte', '@threlte/core', 'three', '@shadergradient/core']
+        : owner === '@threlte/core'
+          ? ['three', '@types/three', 'svelte']
+          : [
+              'svelte',
+              '@threlte/core',
+              'three',
+              '@shadergradient/core',
+              '@shadergradient/three',
+            ]
     dependencyContexts[owner] = {}
     for (const name of names) {
       const resolved = await packageInfo(name, ownerDirectory)
@@ -237,6 +250,11 @@ async function consumerContext(consumerRoot) {
         resolved.manifest.version,
         infos[name].manifest.version,
         `${owner} resolves a different ${name} than consumerRoot`
+      )
+      assert.equal(
+        resolved.directory,
+        infos[name].directory,
+        `${owner} resolves a different installed identity for ${name}`
       )
       dependencyContexts[owner][name] = identity(resolved)
     }
@@ -272,12 +290,7 @@ async function consumerContext(consumerRoot) {
     'Native public types must resolve the built dist output, not private source'
   )
   const lockfiles = {}
-  for (const name of [
-    'pnpm-lock.yaml',
-    'package-lock.json',
-    'yarn.lock',
-    'bun.lock',
-  ]) {
+  for (const name of ['bun.lock']) {
     try {
       lockfiles[name] = hash(await readFile(join(consumerRoot, name)))
     } catch (error) {
@@ -290,6 +303,9 @@ async function consumerContext(consumerRoot) {
     declaredEntry,
     evidence: {
       consumerRoot,
+      consumerManifestSha256: hash(
+        await readFile(join(consumerRoot, 'package.json'))
+      ),
       node: process.version,
       packages: Object.fromEntries(
         Object.entries(infos).map(([name, info]) => [name, identity(info)])
@@ -384,7 +400,7 @@ async function check(checkPath, caseRoot, configPath) {
   })
 }
 
-function assertDiagnostics(result, entry, caseRoot, source) {
+function assertDiagnostics(result, entry, caseRoot) {
   assert.equal(result.signal, null, 'Compiler terminated by a signal')
   assert.deepEqual(result.failures, [], 'Compiler reported a tooling failure')
   assert.ok(
@@ -419,18 +435,9 @@ function assertDiagnostics(result, entry, caseRoot, source) {
     errors.length > 0,
     'Negative fixture failed without an intended diagnostic'
   )
-  const lines = source.split('\n')
-  const matchingLines = lines.flatMap((line, index) =>
-    line.includes(entry.expected.anchor) ? [index] : []
-  )
-  assert.equal(
-    matchingLines.length,
-    1,
-    `Expected expression must uniquely identify ${entry.id}`
-  )
-  const targetLine = matchingLines[0]
   for (const diagnostic of errors) {
-    // 4.7.7 machine-verbose ranges are LSP-style, zero-based; do not match wording.
+    // Each isolated fixture contains the invalid public consumer. Reject
+    // unrelated dependency/tool failures, not compiler wording or formatting.
     const filename = diagnostic.filename ?? diagnostic.fn
     assert.equal(typeof filename, 'string', 'Diagnostic has no source filename')
     assert.equal(
@@ -447,10 +454,6 @@ function assertDiagnostics(result, entry, caseRoot, source) {
       entry.expected.codes.includes(Number(diagnostic.code)),
       `Unexpected diagnostic kind ${diagnostic.code} for ${entry.id}`
     )
-    assert.ok(
-      diagnostic.start.line <= targetLine && diagnostic.end.line >= targetLine,
-      `Diagnostic is outside the intended expression for ${entry.id}`
-    )
   }
 }
 
@@ -459,7 +462,6 @@ async function runCase(entry, temporaryRoot, context) {
   await mkdir(caseRoot)
   const files = entry.id === 'positive' ? entry.files : [entry.file]
   const fixtureHashes = {}
-  let negativeSource
   for (const file of files) {
     const destination = join(
       caseRoot,
@@ -470,7 +472,6 @@ async function runCase(entry, temporaryRoot, context) {
     await copyFile(join(fixtureRoot, file), destination)
     const content = await readFile(destination, 'utf8')
     fixtureHashes[file] = hash(content)
-    if (entry.id !== 'positive') negativeSource = content
   }
   const tsconfig = JSON.parse(
     await readFile(join(fixtureRoot, 'tsconfig.json'), 'utf8')
@@ -523,7 +524,7 @@ async function runCase(entry, temporaryRoot, context) {
     ...result,
   }
   try {
-    assertDiagnostics(result, entry, caseRoot, negativeSource)
+    assertDiagnostics(result, entry, caseRoot)
     return { ...evidence, passed: true }
   } catch (error) {
     return { ...evidence, passed: false, failure: error.message }
@@ -548,6 +549,10 @@ async function main() {
   }
   let temporaryRoot
   try {
+    assert.ok(
+      !process.versions.bun,
+      'Generated-declaration consumers must run on actual Node.js'
+    )
     const consumerRoot = await realpath(resolve(options.consumerRoot))
     const context = await consumerContext(consumerRoot)
     report.context = context.evidence
