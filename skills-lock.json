@@ -21,15 +21,24 @@
     },
     "threejs": {
       "source": "PhilosophiMoonbeam/threejs-skills",
+      "commit": "53ef855fe7d83c6f502d62288ed35af349b539d3",
       "sourceType": "github",
       "skillPath": "skills/threejs/SKILL.md",
       "computedHash": "f8bfe9bde13d51a3b4268f07fe738957462b038693bf61f7d7d69e37e3d5978c"
     },
     "threlte": {
       "source": "kjanat/skills",
+      "commit": "37d81569639ab5dbb66cb8dbd6be1431db24d779",
       "sourceType": "github",
       "skillPath": "skills/threlte/SKILL.md",
       "computedHash": "b9ea013a7a64373434c78936e7e51d26b70b09a774ee051a4fe4bfca1704eefe"
+    },
+    "vue-kit": {
+      "source": "PhilosophiMoonbeam/vue-kit-skills",
+      "commit": "01f35023972382e4e9c0158360c5d1f3e3851699",
+      "sourceType": "github",
+      "skillPath": "skills/vue-kit/SKILL.md",
+      "computedHash": "001b69ca6edd43f969a5417bf55a1e15cabbe48ef69524e5dd433b5f60dad1e6"
     }
   }
 }
