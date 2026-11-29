@@ -1,12 +1,10 @@
 # Agent Instructions
 
-## Beads
+<!-- beads-integration:start -->
+## Planning Work - Beads bootstrap
 
-Use `bd` for all project task tracking and `bd remember` for persistent project knowledge. Do not create Markdown task or memory files.
-
-Before Beads work, read `.agents/skills/beads/SKILL.md`, falling back to `~/.agents/skills/beads/SKILL.md`. Run `bd prime` when workflow or session-close context is missing or stale.
-
-`.beads/dolt/` is authoritative. `.beads/issues.jsonl` is export-only, never sync input; `bd import` is not routine. Sync uses `refs/dolt/data`, separately from code branches. Try default sync before third-party hosting. Consult [sync details](https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md) on demand.
+Use `bd` for all project task tracking, not TodoWrite, TaskCreate, or Markdown TODO lists. Read your available `beads` skill. Run `bd prime` when Beads context is missing or stale. Keep persistent project knowledge in Beads with `bd remember`, not `MEMORY.md` or ad hoc memory files.
+<!-- beads-integration:end -->
 
 ## JavaScript toolchain
 
