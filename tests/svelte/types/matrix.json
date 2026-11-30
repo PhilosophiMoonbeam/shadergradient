@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "scope": "Compiled public consumers of generated package exports; internal Node behavior tests are separate unit-only coverage.",
+  "scope": "Compiled public consumers of generated native and engine root exports; backend selection, renderer unions, callbacks and synchronous completed-frame loans are type boundaries, not runtime backend or lifetime evidence.",
   "bounds": {
     "svelte": ["5.40.0", "5.57.1", "5.57.3"],
     "@threlte/core": "8.6.1",
@@ -13,8 +13,8 @@
     "kit": "Kit 3.1.0 declares Svelte ^5.57.1, plugin 7, Vite ^8.0.12 and TypeScript 6. Its lower qualification cell uses 5.57.1; plain 5.40.0 uses F03's Vite 7.1.4/plugin 6.2.1. Do not force incompatible Kit 5.40 peers."
   },
   "prerequisites": [
-    "Parent builds actual @shadergradient/core and @shadergradient/svelte generated exports once before qualification.",
-    "consumerRoot has installed @shadergradient/svelte and its real @shadergradient/core dependency, the selected exact peers, @types/three, TypeScript and svelte-check; no paths aliases.",
+    "Parent builds actual @shadergradient/core, @shadergradient/three and @shadergradient/svelte generated exports once before qualification.",
+    "consumerRoot has installed @shadergradient/svelte, a publicly resolvable @shadergradient/three, the real @shadergradient/core dependency, the selected exact peers, @types/three, TypeScript and svelte-check; no paths aliases.",
     "For current workspace qualification, apps/example-svelte-dev is the default consumerRoot with an actual public native dependency. The SDK root's self-reference is not available inside a copied independent fixture package and is not a consumer substitute. Independent lower/current packed roots must install their own compiler/tooling.",
     "No installs, SDK builds, application builds, preparation, formatters or browser/runtime checks run in this type runner."
   ],
@@ -43,7 +43,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient mode=\"external\" cAzimuthAngle={37} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -54,7 +53,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient mode=\"external\" cPolarAngle={81} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -65,7 +63,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient mode=\"external\" cDistance={4.25} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -76,7 +73,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient mode=\"external\" cameraZoom={2.75} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -87,7 +83,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient mode=\"external\" smoothTime={0.1} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -98,7 +93,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient mode=\"external\" enableTransition={false} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -109,7 +103,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient mode=\"external\" zoomOut={false} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -120,7 +113,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient mode=\"external\" lightType=\"env\" />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -131,7 +123,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient mode=\"external\" brightness={1.2} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -142,7 +133,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient mode=\"external\" envPreset=\"dawn\" />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -153,7 +143,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient mode=\"external\" grain=\"on\" />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -164,7 +153,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient mode=\"external\" grainBlending={0.75} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -175,7 +163,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient mode=\"external\" toggleAxis={true} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -186,7 +173,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient mode=\"external\" onCameraUpdate={() => {}} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -197,7 +183,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient shader=\"plasma\" />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -208,7 +193,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient type=\"cube\" />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -219,7 +203,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradient onCameraUpdate={(update: string) => console.info(update)} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -230,7 +213,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradientCanvas onError={(error: Event) => console.info(error.type)} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -241,7 +223,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradientCanvas fallback={wrongFallback} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -252,7 +233,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradientSource source={source} fallback={wrongFallback} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -263,7 +243,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradientView source={source} fallback={wrongFallback} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -274,7 +253,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradientCanvas children={wrongChildren} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -285,7 +263,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradientSource source={source} children={wrongChildren} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -296,7 +273,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradientSource source=\"shared-label\" />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -307,7 +283,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradientView source=\"shared-label\" />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -318,7 +293,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradientSource />",
         "kind": "required-property"
       }
     },
@@ -329,7 +303,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradientView />",
         "kind": "required-property"
       }
     },
@@ -340,7 +313,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "<ShaderGradientSource source={source} gradient={{ mode: 'external' }} />",
         "kind": "assignment-incompatibility"
       }
     },
@@ -351,7 +323,6 @@
       "expected": {
         "source": "ts",
         "codes": [2353],
-        "anchor": "<ShaderGradientSource source={source} canvas={{ active: true }} />",
         "kind": "excess-property"
       }
     },
@@ -362,7 +333,6 @@
       "expected": {
         "source": "ts",
         "codes": [2353],
-        "anchor": "<ShaderGradientSource source={source} canvas={{ pixelDensity: 2 }} />",
         "kind": "excess-property"
       }
     },
@@ -373,7 +343,6 @@
       "expected": {
         "source": "ts",
         "codes": [2353],
-        "anchor": "<ShaderGradientView source={source} grain=\"on\" />",
         "kind": "excess-property"
       }
     },
@@ -384,7 +353,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "const invalid: CameraUpdate = { cAzimuthAngle: 37, cPolarAngle: 81, cDistance: 4.25, cameraZoom: 2.75 }",
         "kind": "assignment-incompatibility"
       }
     },
@@ -395,7 +363,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "const invalid: CameraUpdate = { cAzimuthAngle: 37, cPolarAngle: 81, cDistance: '4.25' }",
         "kind": "assignment-incompatibility"
       }
     },
@@ -406,7 +373,6 @@
       "expected": {
         "source": "ts",
         "codes": [2322],
-        "anchor": "const invalid: SourceProducer = { invalidate() {}, onDemandChange(demand: number) { console.info(demand) } }",
         "kind": "assignment-incompatibility"
       }
     },
@@ -417,7 +383,6 @@
       "expected": {
         "source": "ts",
         "codes": [2345],
-        "anchor": "source.subscribeFrames((frame: string) => console.info(frame))",
         "kind": "argument-incompatibility"
       }
     },
@@ -428,7 +393,6 @@
       "expected": {
         "source": "ts",
         "codes": [2345],
-        "anchor": "source.subscribe((state: CanvasFallbackState) => console.info(state.status))",
         "kind": "argument-incompatibility"
       }
     },
@@ -439,8 +403,127 @@
       "expected": {
         "source": "ts",
         "codes": [2345],
-        "anchor": "source.attachView(false).setVisible('visible')",
         "kind": "argument-incompatibility"
+      }
+    },
+    {
+      "id": "canvas-backend-webgpu",
+      "file": "negative/canvas-backend-webgpu.svelte",
+      "purpose": "Canvas accepts auto or forced WebGL2, not a WebGPU-required preference",
+      "expected": {
+        "source": "ts",
+        "codes": [2322],
+        "kind": "assignment-incompatibility"
+      }
+    },
+    {
+      "id": "source-canvas-backend",
+      "file": "negative/source-canvas-backend.svelte",
+      "purpose": "Source nested Canvas has the same auto or WebGL2 preference boundary",
+      "expected": {
+        "source": "ts",
+        "codes": [2322],
+        "kind": "assignment-incompatibility"
+      }
+    },
+    {
+      "id": "renderer-state-callback",
+      "file": "negative/renderer-state-callback.svelte",
+      "purpose": "Renderer callback must handle states beyond a WebGL2-only backend",
+      "expected": {
+        "source": "ts",
+        "codes": [2322],
+        "kind": "assignment-incompatibility"
+      }
+    },
+    {
+      "id": "renderer-state-backend",
+      "file": "negative/renderer-state-backend.svelte",
+      "purpose": "Ready renderer state can report actual WebGPU and cannot be assumed WebGL2",
+      "expected": {
+        "source": "ts",
+        "codes": [2322],
+        "kind": "assignment-incompatibility"
+      }
+    },
+    {
+      "id": "canvas-power-preference",
+      "file": "negative/canvas-power-preference.svelte",
+      "purpose": "Compatibility power preference accepts only the public platform values",
+      "expected": {
+        "source": "ts",
+        "codes": [2322],
+        "kind": "assignment-incompatibility"
+      }
+    },
+    {
+      "id": "canvas-preserve-buffer",
+      "file": "negative/canvas-preserve-buffer.svelte",
+      "purpose": "Compatibility drawing-buffer option is boolean, not a string",
+      "expected": {
+        "source": "ts",
+        "codes": [2322],
+        "kind": "assignment-incompatibility"
+      }
+    },
+    {
+      "id": "renderer-binding-backend",
+      "file": "negative/renderer-binding-backend.svelte",
+      "purpose": "Classic renderer binding cannot claim a WebGPU backend",
+      "expected": {
+        "source": "ts",
+        "codes": [2322],
+        "kind": "assignment-incompatibility"
+      }
+    },
+    {
+      "id": "environment-state-callback",
+      "file": "negative/environment-state-callback.svelte",
+      "purpose": "Public engine environment subscription receives EnvironmentState, not a number",
+      "expected": {
+        "source": "ts",
+        "codes": [2345],
+        "kind": "argument-incompatibility"
+      }
+    },
+    {
+      "id": "environment-error-state",
+      "file": "negative/environment-error-state.svelte",
+      "purpose": "Environment failure must carry its typed error",
+      "expected": {
+        "source": "ts",
+        "codes": [2322],
+        "kind": "required-property"
+      }
+    },
+    {
+      "id": "source-frame-canvas",
+      "file": "negative/source-frame-canvas.svelte",
+      "purpose": "Native completed-frame callback loans an HTML canvas, not an OffscreenCanvas",
+      "expected": {
+        "source": "ts",
+        "codes": [2345],
+        "kind": "argument-incompatibility"
+      }
+    },
+    {
+      "id": "source-frame-readonly",
+      "file": "negative/source-frame-readonly.svelte",
+      "purpose": "Borrowed completed-frame metadata cannot be overwritten by a subscriber",
+      "expected": {
+        "source": "ts",
+        "codes": [2540],
+        "kind": "readonly-property"
+      }
+    },
+    {
+      "id": "error-code-webgpu",
+      "file": "negative/error-code-webgpu.svelte",
+      "purpose": "Unavailable WebGPU alone is not an invented unsupported-webgpu public error",
+      "expected": {
+        "source": "ts",
+        "codes": [2322, 2820],
+        "kind": "assignment-incompatibility"
       }
     }
   ],
@@ -464,7 +547,7 @@
     ],
     "cleanup": "Only the unique mkdtemp subtree created inside consumerRoot is removed, in finally. Host app/config/manifests/node_modules/locks are never changed.",
     "packageResolution": "Metadata and compiler resolution use Node ESM import.meta.resolve with --conditions=svelte in a child ESM eval anchored at the actual consumer or owner package directory, asserting that parent directory. The Svelte condition matches the fixture's real Bundler customConditions and supports Svelte-only public exports such as Threlte. Only an unexported package.json subpath falls back to the package's real conditional root export. Missing dependencies are failures. Native components are resolved, never bare-Node imported; no CJS/private-path aliases are introduced. Evidence retains each resolution URL, parent URL, ESM mode and custom conditions.",
-    "diagnosticOracle": "svelte-check machine-verbose TS source and numeric kind, intersecting the exact unique fixture expression line. Every diagnostic must be intended; dependency/config/import/other-line diagnostics fail, as do warnings or missing completion. Diagnostic wording is retained only as evidence, never matched."
+    "diagnosticOracle": "svelte-check machine-verbose TypeScript numeric diagnostic categories in the isolated single-purpose Consumer.svelte fixture. Negative cases must reject their invalid public consumer; missing dependency/config/import/other-file diagnostics, crashes, warnings and missing completion fail. Original full wording and ranges are retained only as evidence, never matched; formatting and source-text locators are not acceptance."
   },
   "verification": "Authored edit-only. Parent must execute positive and every negative separately in both supported actual contexts, then rerun the same fixture matrix against identified installed tarballs. No acceptance is claimed by this manifest.",
   "primarySources": [

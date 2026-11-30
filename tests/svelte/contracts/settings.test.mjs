@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-// UNIT ONLY: exercise the actual SDK build's internal pure module. These paths
-// are not supported package subpaths, public exports, or packed-consumer proof.
-// Parent orchestration builds core/native once before running these tests.
+// Pure-domain behavior through Core's public API, not rendered scheduler proof.
 import {
   resolveExternalSettings,
   resolveGradientSettings,
-} from '../../../packages/shadergradient-svelte/dist/settings.js'
+} from '@shadergradient/core'
 
 const query = (urlString, explicit = {}) =>
   resolveGradientSettings({ ...explicit, control: 'query', urlString })

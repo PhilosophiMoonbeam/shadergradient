@@ -1,23 +1,29 @@
 <script lang="ts">
   import { useStage, useThrelte } from '@threlte/core'
   import { untrack } from 'svelte'
-  import { BufferGeometry, Material, Mesh, Texture, Vector2 } from 'three'
+  import { BufferGeometry, Material, Mesh, Texture } from 'three'
   import type { Object3D } from 'three'
-  import type { FixtureController, SceneProbe } from './fixture'
+  import type { GradientRenderer } from '@shadergradient/three'
+  import {
+    isCommonRenderer,
+    rendererContextLost,
+    type FixtureController,
+    type SceneProbe,
+  } from './fixture'
 
   let {
     controller,
     channel,
   }: { controller: FixtureController; channel: 'main' | 'external' } = $props()
-  const threlte = useThrelte()
+  const threlte = useThrelte<GradientRenderer>()
   const renderer = threlte.renderer
   const scene = threlte.scene
   const counts = untrack(() => controller.counters)
   const observed = new WeakSet<object>()
   const cleanup = new Set<() => void>()
-  const size = new Vector2()
   let renderSerial = 0
   let publishedSerial = 0
+  let renderDepth = 0
   let lost = false
   let disposed = false
   const probe: SceneProbe = {
@@ -72,26 +78,31 @@
     return originalAdd.apply(this, objects)
   }
   scene.add = instrumentedAdd
-  // Installed before the Gradient sibling constructs/attaches measured resources.
-  // Replacements are caught before their first draw; no arrays/snapshots in frames.
+  // Observe real public submissions, including the grain pipeline's final quad.
+  // An offscreen pass, nested scene pass, or thrown render is not completed output.
   const originalRender = renderer.render
   const instrumentedRender: typeof renderer.render = function (
-    this: typeof renderer,
+    this: GradientRenderer,
     renderScene,
     camera
   ) {
     scan()
-    originalRender.call(this, renderScene, camera)
-    counts.rendererCalls += 1
-    if (!this.getContext().isContextLost()) renderSerial += 1
+    const finalTarget = renderDepth === 0 && this.getRenderTarget() === null
+    renderDepth += 1
+    try {
+      const result = originalRender.call(this, renderScene, camera)
+      counts.rendererCalls += 1
+      if (finalTarget && rendererContextLost(this) !== true) renderSerial += 1
+      return result
+    } finally {
+      renderDepth -= 1
+    }
   }
   renderer.render = instrumentedRender
-  const originalDispose = renderer.dispose
-  const originalForceLoss = renderer.forceContextLoss
   function contextLost() {
     if (lost) return
     lost = true
-    counts.contextLosses += 1
+    if (channel === 'external') counts.contextLosses += 1
     controller.notify()
   }
   function contextRestored() {
@@ -100,70 +111,73 @@
   }
   renderer.domElement.addEventListener('webglcontextlost', contextLost)
   renderer.domElement.addEventListener('webglcontextrestored', contextRestored)
-  const instrumentedForceLoss: typeof renderer.forceContextLoss = function (
-    this: typeof renderer
-  ) {
-    originalForceLoss.call(this)
-    if (this.getContext().isContextLost()) contextLost()
-  }
-  renderer.forceContextLoss = instrumentedForceLoss
-  // Exact Threlte8.6.1 renderer context calls renderer.dispose() dynamically in
-  // its cleanup (not a constructor-time captured bound function). Keep this
-  // instance wrapper through framework teardown; restore it only after that call.
-  const instrumentedDispose: typeof renderer.dispose = function (
-    this: typeof renderer
-  ) {
-    counts.rendererDisposals += 1
-    try {
-      originalDispose.call(this)
-    } finally {
-      disposed = true
-      if (this.dispose === instrumentedDispose) this.dispose = originalDispose
-      queueMicrotask(() => {
-        for (const remove of cleanup) remove()
-        cleanup.clear()
-        this.domElement.removeEventListener('webglcontextlost', contextLost)
-        this.domElement.removeEventListener(
-          'webglcontextrestored',
-          contextRestored
-        )
-        if (this.forceContextLoss === instrumentedForceLoss)
-          this.forceContextLoss = originalForceLoss
-      })
-      controller.notify()
+  // The fixture's early public-prototype observer sees the owned common
+  // renderer's underlying disposal; never wrap its later instance gate here.
+  if (!isCommonRenderer(renderer)) {
+    const classic = renderer
+    const originalDispose = classic.dispose
+    const instrumentedDispose: typeof classic.dispose = function (
+      this: typeof classic
+    ) {
+      counts.classicRendererDisposals += 1
+      try {
+        return originalDispose.call(this)
+      } finally {
+        disposed = true
+        if (this.dispose === instrumentedDispose) this.dispose = originalDispose
+        queueMicrotask(() => {
+          for (const remove of cleanup) remove()
+          cleanup.clear()
+        })
+        controller.notify()
+      }
     }
+    classic.dispose = instrumentedDispose
   }
-  renderer.dispose = instrumentedDispose
   const release = untrack(() => controller.attach(channel, probe))
   const stage = useStage(Symbol('fixture-completed-output'), {
     after: threlte.renderStage,
   })
-  const task = stage.createTask(Symbol('fixture-completed-output'), () => {
+  stage.createTask(Symbol('fixture-completed-output'), () => {
     if (
       disposed ||
+      lost ||
       publishedSerial === renderSerial ||
-      renderer.getContext().isContextLost() ||
+      rendererContextLost(renderer) === true ||
       !controller.frameEligible(channel)
     )
       return
+    if (
+      renderer.domElement.width <= 0 ||
+      renderer.domElement.height <= 0 ||
+      threlte.size.current.width <= 0 ||
+      threlte.size.current.height <= 0
+    )
+      return
     publishedSerial = renderSerial
-    renderer.getSize(size)
-    probe.width = size.x
-    probe.height = size.y
+    probe.width = threlte.size.current.width
+    probe.height = threlte.size.current.height
     probe.bufferWidth = renderer.domElement.width
     probe.bufferHeight = renderer.domElement.height
     probe.dpr = renderer.getPixelRatio()
     probe.frames += 1
     counts.completedFrames += 1
-    if (channel === 'main') controller.setFallback(null)
     controller.notify()
   })
   $effect.pre(() => () => {
-    stage.removeTask(task)
+    disposed = true
+    threlte.scheduler.removeStage(stage)
     release()
     if (scene.add === instrumentedAdd) scene.add = originalAdd
     if (renderer.render === instrumentedRender) renderer.render = originalRender
-    // Resource listeners survive sibling teardown and remove themselves on each
-    // real disposal; final renderer cleanup releases remaining borrowed refs.
+    renderer.domElement.removeEventListener('webglcontextlost', contextLost)
+    renderer.domElement.removeEventListener(
+      'webglcontextrestored',
+      contextRestored
+    )
+    queueMicrotask(() => {
+      for (const remove of cleanup) remove()
+      cleanup.clear()
+    })
   })
 </script>

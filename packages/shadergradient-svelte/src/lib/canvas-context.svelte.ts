@@ -143,6 +143,9 @@ class Lifecycle implements CanvasLifecycleContext {
           void self.measuredDpr
         return input.settings().pixelDensity
       },
+      get portableTransmission() {
+        return input.settings().portableTransmission
+      },
       get fov() {
         return input.settings().fov
       },

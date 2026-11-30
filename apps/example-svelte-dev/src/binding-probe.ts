@@ -1,5 +1,11 @@
-import type { GradientError } from '@shadergradient/svelte'
-import type { WebGLRenderer } from 'three'
+import type {
+  CameraUpdate,
+  GradientError,
+  RendererBackend,
+  RendererState,
+} from '@shadergradient/svelte'
+import type { GradientRenderer } from '@shadergradient/three'
+import { isCommonRenderer, rendererBackend } from './fixture'
 
 export type BindingMode = 'initialization' | 'render-path'
 export interface BindingSnapshot {
@@ -7,33 +13,61 @@ export interface BindingSnapshot {
   phase: 'loading' | 'initial-failure' | 'ready'
   failures: number
   rendererId: string | null
-  rendererDisposals: Record<string, number>
+  /** Common renderer retirement is Canvas-owned and not measured by this wrapper. */
+  rendererDisposals: Record<string, number | null>
+  rendererDisposalCalls: Record<string, number>
   hostAutoRender: boolean | null
+  backend: RendererBackend | null
+  rendererState: RendererState | null
 }
 export interface BindingFrame {
   sceneRenders: number
+  defaultRenders: number
+  defaultSceneRenders: number
+  offscreenSceneRenders: number
   width: number
   height: number
+}
+export interface BindingHostScene {
+  sceneUuid: string
+  cameraUuid: string
+  originalCameraUuid: string | null
+  siblingUuid: string | null
+  gradientUuid: string | null
+  contextLost: boolean | null
+  rendersOutsideStage: number
 }
 export interface BindingProbe {
   snapshot(): BindingSnapshot
   recoverInitialization(): Promise<void>
   setHostAutoRender(value: boolean): Promise<void>
-  frame(): Promise<BindingFrame>
+  frame(switchAutoRender?: boolean): Promise<BindingFrame>
   removeGradient(): Promise<void>
+  removeHost(): Promise<void>
+  host(): {
+    scene: BindingHostScene | null
+    loopStarts: number
+    loopStops: number
+    disposeSettled: number
+  }
+  armCameraRest(listener: (update: CameraUpdate) => void): () => void
+  cameraUpdates(): CameraUpdate[]
+  moveCamera(azimuth: number): Promise<void>
 }
 export interface BindingScene {
-  renderer: WebGLRenderer
+  renderer: GradientRenderer
   autoRender(): boolean
   setAutoRender(value: boolean): void
-  frame(): Promise<BindingFrame>
+  frame(switchAutoRender?: boolean): Promise<BindingFrame>
+  inspectHost(): BindingHostScene
 }
 
 export interface BindingController {
-  identity(renderer: WebGLRenderer): string
+  identity(renderer: GradientRenderer): string
   snapshot(): BindingSnapshot
   error(error: GradientError): void
-  disposed(renderer: WebGLRenderer): void
+  disposed(renderer: GradientRenderer): void
+  rendererState(state: RendererState): void
   attach(scene: BindingScene): () => void
   completed(scene: BindingScene): void
   scene(): BindingScene
@@ -46,26 +80,29 @@ export function bindingMode(search: string): BindingMode | null {
   return mode === 'initialization' || mode === 'render-path' ? mode : null
 }
 export function createBindingController(mode: BindingMode): BindingController {
-  const identities = new WeakMap<WebGLRenderer, string>()
-  const failedRenderers = new WeakSet<WebGLRenderer>()
-  const rendererDisposals: Record<string, number> = {}
+  const identities = new WeakMap<GradientRenderer, string>()
+  const failedRenderers = new WeakSet<GradientRenderer>()
+  const rendererDisposals: Record<string, number | null> = {}
+  const rendererDisposalCalls: Record<string, number> = {}
   let nextIdentity = 0
   let current: BindingScene | undefined
   let lastRendererId: string | null = null
   let phase: BindingSnapshot['phase'] = 'loading'
   let failures = 0
+  let rendererState: RendererState | null = null
   const attachments = new Set<{
     previous: string | null
     resolve(scene: BindingScene): void
     reject(error: Error): void
   }>()
 
-  function identity(renderer: WebGLRenderer) {
+  function identity(renderer: GradientRenderer) {
     let id = identities.get(renderer)
     if (!id) {
       id = `binding-renderer-${++nextIdentity}`
       identities.set(renderer, id)
-      rendererDisposals[id] = 0
+      rendererDisposals[id] = isCommonRenderer(renderer) ? null : 0
+      rendererDisposalCalls[id] = 0
     }
     return id
   }
@@ -79,7 +116,10 @@ export function createBindingController(mode: BindingMode): BindingController {
         failures,
         rendererId: lastRendererId,
         rendererDisposals: { ...rendererDisposals },
+        rendererDisposalCalls: { ...rendererDisposalCalls },
         hostAutoRender: current?.autoRender() ?? null,
+        backend: current ? rendererBackend(current.renderer) : null,
+        rendererState,
       }
     },
     error(error: GradientError) {
@@ -90,8 +130,19 @@ export function createBindingController(mode: BindingMode): BindingController {
         waiter.reject(new Error(error.message, { cause: error }))
       attachments.clear()
     },
-    disposed(renderer: WebGLRenderer) {
-      rendererDisposals[identity(renderer)] += 1
+    rendererState(state: RendererState) {
+      rendererState = state
+      if (
+        state.status === 'lost' ||
+        state.status === 'error' ||
+        state.status === 'unsupported'
+      )
+        phase = 'initial-failure'
+    },
+    disposed(renderer: GradientRenderer) {
+      const id = identity(renderer)
+      rendererDisposalCalls[id] += 1
+      if (rendererDisposals[id] !== null) rendererDisposals[id] += 1
       if (current?.renderer === renderer) current = undefined
     },
     attach(scene: BindingScene) {
@@ -107,7 +158,11 @@ export function createBindingController(mode: BindingMode): BindingController {
       }
     },
     completed(scene: BindingScene) {
-      if (current === scene && !failedRenderers.has(scene.renderer))
+      if (
+        current === scene &&
+        !failedRenderers.has(scene.renderer) &&
+        (mode !== 'initialization' || rendererState?.status === 'ready')
+      )
         phase = 'ready'
     },
     scene() {

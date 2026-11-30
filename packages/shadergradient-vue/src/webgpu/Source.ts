@@ -834,6 +834,7 @@ export const ShaderGradientSource = /*#__PURE__*/ defineComponent({
                   fov: options?.fov,
                   envBasePath: options?.envBasePath,
                   respectReducedMotion: options?.respectReducedMotion,
+                  portableTransmission: options?.portableTransmission,
                   threshold: options?.threshold,
                   rootMargin: options?.rootMargin,
                   active: session.active.value,

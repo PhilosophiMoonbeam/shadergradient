@@ -573,6 +573,7 @@ function createClassicRuntime(THREE, OrbitControls, metadata) {
     })
     native.renderer = id(renderer)
     const gl = renderer.getContext()
+    let renderDepth = 0
     for (const method of ['dispose', 'forceContextLoss', 'render']) {
       const descriptor = Object.getOwnPropertyDescriptor(renderer, method)
       if (!descriptor?.value)
@@ -663,12 +664,21 @@ function createClassicRuntime(THREE, OrbitControls, metadata) {
       (original) =>
         function (...args) {
           native.renderCalls++
+          const hostRenderer = this === renderer
           if (controlDepth) scheduler.controlEntries++
-          else if (activeDispatch) activeDispatch.nativeEntries++
-          else if (scheduler.enabled) scheduler.outsideDispatchEntries++
+          else if (activeDispatch) {
+            // A synchronous offscreen pass belongs to its enclosing render.
+            if (
+              !hostRenderer ||
+              renderDepth === 0 ||
+              renderer.getRenderTarget() === null
+            )
+              activeDispatch.nativeEntries++
+          } else if (scheduler.enabled) scheduler.outsideDispatchEntries++
           else scheduler.startupEntries++
           const before = native.glDraws,
             beforeGradientDraws = native.gradientDraws
+          const previousMesh = activeMesh
           try {
             if (scene && args[0] === scene) {
               inventory()
@@ -677,6 +687,8 @@ function createClassicRuntime(THREE, OrbitControls, metadata) {
           } catch (error) {
             report(error, 'native render entry observation')
           }
+          activeMesh = null
+          if (hostRenderer) renderDepth++
           try {
             const value = Reflect.apply(original, this, args)
             native.renderReturns++
@@ -732,7 +744,8 @@ function createClassicRuntime(THREE, OrbitControls, metadata) {
             native.lastThrowError = id(error)
             throw error
           } finally {
-            activeMesh = null
+            if (hostRenderer) renderDepth--
+            activeMesh = previousMesh
           }
         },
       'host-renderer.render'
@@ -772,7 +785,8 @@ function createClassicRuntime(THREE, OrbitControls, metadata) {
     if (!dispatch) return
     dispatch.sequenceAfter = native.screenReturns
     dispatch.foreignCallsAfter = foreign?.calls ?? 0
-    if (dispatch.nativeEntries !== 1) scheduler.multipleEntryDispatches++
+    // A framework tick can close without rendering this root.
+    if (dispatch.nativeEntries > 1) scheduler.multipleEntryDispatches++
     scheduler.latest = dispatch
     activeDispatch = null
   }

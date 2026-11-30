@@ -8,16 +8,13 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type MutableRefObject,
 } from 'react'
-import { ShaderGradient } from '@shadergradient/react'
-import { useFrame, useThree } from '@react-three/fiber'
-import type { Mesh, PerspectiveCamera } from 'three'
+import { ShaderGradient } from '@shadergradient/react/webgpu'
+import type { SceneObservation } from '../ModernScene'
 import '../../../demo-studio.css'
 import './study.css'
 
-// SDK materials are rebuilt on a scene-prop render; lens-only edits must not
-// re-render the gradient and replace its paused material.
+// Native SDK props synchronize stable materials and uniforms without a new clock.
 export const StudyGradient = memo(ShaderGradient)
 
 export class StudyBoundary extends Component<
@@ -48,14 +45,12 @@ export function useStudyMotion() {
   const [playing, setPlaying] = useState(false)
   const [reduced, setReduced] = useState(false)
   const overridden = useRef(false)
-  const materialTime = useRef(0)
-  const [pausedTime, setPausedTime] = useState(0)
+  const [seekTime, seek] = useState(0)
   useEffect(() => {
     const preference = window.matchMedia('(prefers-reduced-motion: reduce)')
     const sync = () => {
       setReduced(preference.matches)
       if (!overridden.current) {
-        setPausedTime(materialTime.current)
         setPlaying(!preference.matches)
       }
     }
@@ -66,150 +61,13 @@ export function useStudyMotion() {
   return {
     playing,
     reduced,
-    materialTime,
-    pausedTime,
+    seekTime,
+    seek,
     toggle: () => {
       overridden.current = true
-      setPausedTime(materialTime.current)
       setPlaying((value) => !value)
     },
   }
-}
-
-export function RendererControls({
-  playing,
-  fov = 45,
-  density = 1,
-  report,
-  materialTime,
-}: {
-  playing: boolean
-  fov?: number
-  density?: number
-  report: (message: string) => void
-  materialTime: MutableRefObject<number>
-}) {
-  const { camera, gl, scene, get, setDpr, setFrameloop, invalidate } =
-    useThree()
-  const gradient = useRef<Mesh | null>(null)
-  const observed = useRef(false)
-  const requestedObservationFrame = useRef(false)
-  const failed = useRef(false)
-  const cameraMatrices = useRef<Float64Array | null>(null)
-  if (cameraMatrices.current === null)
-    cameraMatrices.current = new Float64Array(32)
-  const settledFrames = useRef(0)
-  // SDK Canvas configuration may restore its default lens, DPR and frame mode
-  // on an outer React commit. Reassert the selected settings against actual
-  // Fiber state each commit, guarding writes to avoid store-notification loops.
-  useEffect(() => {
-    const current = get()
-    const perspective = current.camera as PerspectiveCamera
-    if (perspective.isPerspectiveCamera && perspective.fov !== fov) {
-      perspective.fov = fov
-      perspective.updateProjectionMatrix()
-    }
-    if (current.viewport.dpr !== density) setDpr(density)
-    const mode = playing ? 'always' : 'demand'
-    if (current.frameloop !== mode) setFrameloop(mode)
-    settledFrames.current = 0
-    invalidate()
-  })
-  useEffect(() => {
-    const canvas = gl.domElement
-    let dragging = false
-    const wake = () => {
-      settledFrames.current = 0
-      invalidate()
-    }
-    const down = () => {
-      dragging = true
-      wake()
-    }
-    const move = () => {
-      if (dragging) wake()
-    }
-    const up = () => {
-      if (dragging) {
-        dragging = false
-        wake()
-      }
-    }
-    canvas.addEventListener('pointerdown', down, true)
-    canvas.addEventListener('wheel', wake, { passive: true, capture: true })
-    window.addEventListener('pointermove', move, true)
-    window.addEventListener('pointerup', up, true)
-    window.addEventListener('pointercancel', up, true)
-    return () => {
-      canvas.removeEventListener('pointerdown', down, true)
-      canvas.removeEventListener('wheel', wake, true)
-      window.removeEventListener('pointermove', move, true)
-      window.removeEventListener('pointerup', up, true)
-      window.removeEventListener('pointercancel', up, true)
-    }
-  }, [gl, invalidate])
-  useEffect(() => {
-    const canvas = gl.domElement
-    const lost = (event: Event) => {
-      event.preventDefault()
-      failed.current = true
-      report('Graphics context lost. Reload to restore this preview.')
-    }
-    const previous = gl.debug.onShaderError
-    gl.debug.onShaderError = (...args) => {
-      failed.current = true
-      report(
-        'Shader compilation failed. Check the browser console for graphics diagnostics.'
-      )
-      previous?.(...args)
-    }
-    canvas.addEventListener('webglcontextlost', lost)
-    return () => {
-      canvas.removeEventListener('webglcontextlost', lost)
-      gl.debug.onShaderError = previous
-    }
-  }, [gl, report])
-  useFrame(() => {
-    if (!playing) {
-      // Camera-controls updates inside Fiber. Keep that same scheduler awake
-      // until both the view and projection have stopped moving for two frames.
-      camera.updateMatrixWorld()
-      const cached = cameraMatrices.current!
-      const world = camera.matrixWorld.elements
-      const projection = camera.projectionMatrix.elements
-      let moved = false
-      for (let index = 0; index < 16; index++) {
-        if (
-          Math.abs(cached[index] - world[index]) > 1e-8 ||
-          Math.abs(cached[index + 16] - projection[index]) > 1e-8
-        )
-          moved = true
-        cached[index] = world[index]
-        cached[index + 16] = projection[index]
-      }
-      settledFrames.current = moved ? 0 : settledFrames.current + 1
-      if (settledFrames.current < 2) invalidate()
-    }
-    if (!gradient.current)
-      gradient.current = scene.getObjectByName(
-        'shadergradient-mesh'
-      ) as Mesh | null
-    const material = gradient.current?.material
-    if (material && !Array.isArray(material)) {
-      const time = material.userData.uTime?.value
-      if (typeof time === 'number' && Number.isFinite(time))
-        materialTime.current = time
-    }
-    if (!failed.current && !observed.current && gl.info.render.calls > 0) {
-      observed.current = true
-      report('Scene draw observed')
-    }
-    if (!observed.current && !requestedObservationFrame.current) {
-      requestedObservationFrame.current = true
-      invalidate()
-    }
-  })
-  return null
 }
 
 export function StudyPreview({
@@ -219,21 +77,21 @@ export function StudyPreview({
 }: {
   children: ReactNode
   label: string
-  status: string
+  status: SceneObservation
 }) {
-  const error = /failed|lost/i.test(status)
+  const error = status.status === 'error'
   return (
     <section className='studio-panel' aria-label={label}>
       <header className='studio-panel-header'>
         <div>
-          <span className='studio-eyebrow'>Live WebGL study</span>
+          <span className='studio-eyebrow'>Native renderer study</span>
           <h2>{label}</h2>
         </div>
         <span
           className={`study-status${error ? ' studio-error' : ''}`}
           role={error ? 'alert' : 'status'}
         >
-          {status}
+          {status.message}
         </span>
       </header>
       <div className='studio-preview study-preview'>

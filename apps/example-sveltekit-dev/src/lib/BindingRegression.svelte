@@ -91,6 +91,7 @@
         respectReducedMotion={false}
         style="width:100%;height:100%;"
         onError={controller.error}
+        onRendererState={controller.rendererState}
       >
         {#snippet fallback(state)}
           <p data-testid="binding-fallback">{state.status}</p>

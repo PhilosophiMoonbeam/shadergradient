@@ -9,7 +9,9 @@
   "author": "ruucm",
   "files": [
     "dist/**",
-    "dist-webgpu/**"
+    "dist-webgpu/**",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES"
   ],
   "exports": {
     ".": {
@@ -38,7 +40,9 @@
     "@react-three/fiber": "^8.0.0 || ^9.0.4"
   },
   "peerDependenciesMeta": {
-    "@shadergradient/three": { "optional": true }
+    "@shadergradient/three": {
+      "optional": true
+    }
   },
   "dependencies": {
     "@shadergradient/core": "workspace:^",

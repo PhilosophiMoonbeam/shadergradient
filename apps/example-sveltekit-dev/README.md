@@ -1,15 +1,19 @@
 # Native SvelteKit workspace consumer
 
-This app consumes the public workspace `@shadergradient/svelte` and `@shadergradient/core` packages. It uses SvelteKit 3.1.0, Svelte 5.57.3, Threlte 8.6.1 and Three 0.186.1. Node **22.17 or newer** is required; the scoped toolchain does not change legacy consumers.
+This app consumes the public workspace `@shadergradient/svelte`, `@shadergradient/core` and `@shadergradient/three` packages. It uses SvelteKit 3.1.0, Svelte 5.57.3, Threlte 8.6.1 and Three 0.186.1.
 
-From the repository root, after installing workspace dependencies and building core/native packages:
+From the repository root, use the [supported Node versions](../../package.json) and Bun 1.4.4 or newer:
 
 ```sh
-pnpm --filter example-sveltekit-dev dev
-pnpm --filter example-sveltekit-dev check
-pnpm --filter example-sveltekit-dev build
-pnpm --filter example-sveltekit-dev preview --host 127.0.0.1 --port 3111
-HOST=127.0.0.1 PORT=3111 ORIGIN=http://127.0.0.1:3111 pnpm --filter example-sveltekit-dev serve
+bun install --frozen-lockfile
+bun run --filter @shadergradient/core build
+bun run --filter @shadergradient/three build
+bun run --filter @shadergradient/svelte build
+bun run --filter example-sveltekit-dev dev --host 127.0.0.1
+bun run --filter example-sveltekit-dev check
+bun run --filter example-sveltekit-dev build
+bun run --filter example-sveltekit-dev preview --host 127.0.0.1 --port 3111
+HOST=127.0.0.1 PORT=3111 ORIGIN=http://127.0.0.1:3111 bun run --filter example-sveltekit-dev serve
 ```
 
 `serve`/`start` run the actual adapter-node production output. `preview` is Vite's local production preview, not the deployment server. Kit configuration is inline in `vite.config.ts`; `svelte-kit sync` generates this app's own `node_modules/$app` for the `$app/tsconfig` base.

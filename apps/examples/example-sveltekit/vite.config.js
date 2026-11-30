@@ -4,5 +4,6 @@ import { defineConfig } from 'vite'
 
 export default defineConfig({
   plugins: [sveltekit({ adapter: adapter() })],
+  resolve: { dedupe: ['svelte', 'three', '@threlte/core'] },
   ssr: { noExternal: ['@threlte/core'] },
 })

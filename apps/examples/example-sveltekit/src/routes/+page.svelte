@@ -20,7 +20,7 @@
     <p>
       This is an ordinary server-rendered SvelteKit page. The text, request
       configuration, controls and gradient fallback arrive as HTML; only the
-      WebGL scene waits for browser mount.
+      native scene waits for browser mount.
     </p>
     <p data-request-label={data.requestLabel} data-request-preset={data.preset}>
       Request <strong>{data.requestLabel}</strong> starts with
@@ -29,7 +29,13 @@
     </p>
   </header>
 
-  <GradientDemo initialPreset={data.preset} requestLabel={data.requestLabel} />
+  {#key `${data.requestLabel}:${data.preset}:${data.query}`}
+    <GradientDemo
+      initialPreset={data.preset}
+      initialQuery={data.query}
+      requestLabel={data.requestLabel}
+    />
+  {/key}
 
   <nav aria-label="Starter demonstrations">
     <a

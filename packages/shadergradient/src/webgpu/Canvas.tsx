@@ -197,6 +197,9 @@ function createSession(options: SessionOptions): CanvasSession {
     get respectReducedMotion() {
       return options.read().respectReducedMotion ?? true
     },
+    get portableTransmission() {
+      return options.read().portableTransmission ?? false
+    },
   }
 
   function notifyError(error: GradientError): void {
@@ -640,6 +643,7 @@ function CanvasImpl(props: ShaderGradientCanvasProps) {
     pointerEvents = 'none',
     envBasePath,
     respectReducedMotion = true,
+    portableTransmission = false,
     active,
     lazyLoad = true,
     threshold = 0,
@@ -903,9 +907,13 @@ function CanvasImpl(props: ShaderGradientCanvasProps) {
     session.current?.activityChanged()
   }, [active, respectReducedMotion])
   useEffect(() => {
-    if (latest.current.envBasePath !== envBasePath) return
+    if (
+      latest.current.envBasePath !== envBasePath ||
+      (latest.current.portableTransmission ?? false) !== portableTransmission
+    )
+      return
     session.current?.invalidate()
-  }, [envBasePath])
+  }, [envBasePath, portableTransmission])
   // A stable bridge reads live enclosing contexts; render through it on each DOM commit.
   useEffect(() => {
     session.current?.renderScene()

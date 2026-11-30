@@ -33,6 +33,9 @@ export default function LoopDemo() {
   const [rangeStart, setRangeStart] = useState(0)
   const [rangeEnd, setRangeEnd] = useState(10)
   const [grain, setGrain] = useState(true)
+  const [waterExposure, setWaterExposure] = useState<'midtone' | 'original'>(
+    'midtone'
+  )
   const [backend, setBackend] = useState<BackendPreference>('auto')
   const [rendererLoaded, setRendererLoaded] = useState(true)
   const [status, setStatus] = useState<SceneObservation>({
@@ -42,6 +45,7 @@ export default function LoopDemo() {
   })
   const { playing, reduced, toggle, seekTime, seek } = useStudyMotion()
   const circularSampling = shader === 'defaults' || shader === 'glass'
+  const cosmicWater = shader === 'cosmic' && type === 'waterPlane'
   const sphereRipple =
     type === 'sphere' && (shader === 'defaults' || shader === 'positionMix')
 
@@ -68,6 +72,7 @@ export default function LoopDemo() {
           {rendererLoaded ? (
             <ModernCanvas
               scenePaused={!playing}
+              inspectWaterLighting={cosmicWater}
               key={backend}
               backend={backend}
               onObservation={setStatus}
@@ -103,7 +108,9 @@ export default function LoopDemo() {
                 uTime={seekTime}
                 reflection={shader === 'glass' ? 0.85 : 0.1}
                 lightType={shader === 'glass' ? 'env' : '3d'}
-                brightness={1.2}
+                brightness={
+                  cosmicWater && waterExposure === 'midtone' ? 0.4 : 1.2
+                }
                 envPreset='city'
               />
               {shader === 'glass' && (
@@ -189,6 +196,30 @@ export default function LoopDemo() {
                 <option value='glass'>Glass</option>
               </select>
             </div>
+            {cosmicWater && (
+              <div className='studio-field'>
+                <label htmlFor='time-water-exposure'>Water exposure</label>
+                <select
+                  id='time-water-exposure'
+                  value={waterExposure}
+                  onChange={(event) =>
+                    setWaterExposure(
+                      event.target.value === 'original' ? 'original' : 'midtone'
+                    )
+                  }
+                >
+                  <option value='midtone'>Midtone study</option>
+                  <option value='original'>
+                    Original (historical comparison)
+                  </option>
+                </select>
+                <p className='studio-note'>
+                  Midtone study lowers the studio light to reveal moving
+                  caustics. The historical comparison preserves the brighter
+                  original exposure, where highlights clip.
+                </p>
+              </div>
+            )}
             <label className='studio-toggle'>
               <input
                 type='checkbox'

@@ -9,6 +9,11 @@ import {
   assessAllocationSourceEvidence,
   assessAllocationSourceAdmission,
 } from './allocation-source-evidence.mjs'
+import { loadPreparedNativeConsumers } from './package-consumers.mjs'
+import {
+  createPackedNativeVerifier,
+  selectPackedNativeConsumer,
+} from './packed-native-provenance.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile, writeFile, mkdir, statfs } from 'node:fs/promises'
 import { resolve, dirname, join } from 'node:path'
@@ -17,9 +22,10 @@ import { createRequire } from 'node:module'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { createGzip } from 'node:zlib'
+import { createGzip, gzipSync } from 'node:zlib'
+import { isDeepStrictEqual } from 'node:util'
 
-// F27 is intentionally independent of preparation and of Playwright's test runner.
+// F27 admits a sealed preparation without owning preparation or the test runner.
 // Only public consumer APIs, public Three objects and passthrough browser probes
 // are used. The parent owns servers and all other GPU work must be stopped.
 // Current native plain/Kit callers use actual common-backend DTOs, synchronous
@@ -38,11 +44,12 @@ for (let i = 0; i < args.length; i += 2) {
       '--manifest',
       '--output-dir',
       '--cycles',
+      '--native-provenance',
     ].includes(args[i]) ||
     !args[i + 1]
   )
     throw new Error(
-      'Usage: node tests/svelte/performance.mjs --native-url URL --vue-url URL --manifest PATH --output-dir PATH --cycles 100'
+      'Usage: node tests/svelte/performance.mjs --native-url URL --vue-url URL --manifest PATH --output-dir PATH --cycles 100 [--native-provenance packed]'
     )
   if (options[args[i]]) throw new Error(`Duplicate argument ${args[i]}`)
   options[args[i]] = args[i + 1]
@@ -64,6 +71,11 @@ for (const key of ['--native-url', '--vue-url']) {
   if (!['http:', 'https:'].includes(url.protocol))
     throw new Error(`Invalid ${key}`)
 }
+if (
+  options['--native-provenance'] &&
+  options['--native-provenance'] !== 'packed'
+)
+  throw new Error('--native-provenance accepts only packed; omit for workspace')
 const outputRoot = resolve(options['--output-dir'])
 await mkdir(outputRoot, { recursive: true })
 if (Number((await statfs(outputRoot)).type) === 0x01021994)
@@ -113,8 +125,14 @@ const report = {
     'Native common-renderer observations and the existing legacy Vue root/composer comparator do not qualify all modern framework entries or hardware.',
     'WebGPU submitted draws and explicit device/resource destruction are browser observations, not shader-variant labels, GPU completion, authoritative VRAM, or driver-leak absence.',
     'Common renderer instance gates are not underlying-disposal counters. Exactly-once checks require the native fixture’s pre-owner public Three disposal observation; null is a missing gate, not zero.',
+    'Three retirement and post-GC WeakRef reachability are separate checks. Common r186.1 renderer.info is diagnostic; teardown can leave negative program counts after its reset.',
   ],
   cleanup: {},
+}
+const evidenceLimits = {
+  fileBytes: 64 * 1024 * 1024,
+  runBytes: 256 * 1024 * 1024,
+  files: 80,
 }
 let bytesWritten = 0
 let filesWritten = 0
@@ -138,21 +156,100 @@ function diagnostic(consumer, type, text, location = null) {
   browserLog.push(line)
   browserLogBytes += bytes
 }
-async function save(name, value) {
-  const bytes =
-    typeof value === 'string' ? value : JSON.stringify(value, null, 2)
+function evidenceBudgetError(name, fileBytes, runBytes, files) {
   if (
-    Buffer.byteLength(bytes) > 64 * 1024 * 1024 ||
-    bytesWritten + Buffer.byteLength(bytes) > 256 * 1024 * 1024 ||
-    filesWritten >= 80
+    fileBytes > evidenceLimits.fileBytes ||
+    runBytes > evidenceLimits.runBytes ||
+    files > evidenceLimits.files
   )
-    throw new Error(
-      'Evidence budget exceeded: 64MiB/file, 256MiB/run, 80 files'
+    return new Error(
+      `Evidence budget exceeded for ${name}: file ${fileBytes}/${evidenceLimits.fileBytes} bytes, run ${runBytes}/${evidenceLimits.runBytes} bytes, files ${files}/${evidenceLimits.files}`
     )
-  await writeFile(join(run, name), bytes, { flag: 'wx' })
-  bytesWritten += Buffer.byteLength(bytes)
+  return null
+}
+async function save(name, value) {
+  const data =
+    typeof value === 'string' || Buffer.isBuffer(value)
+      ? value
+      : JSON.stringify(value, null, 2)
+  const bytes = Buffer.byteLength(data)
+  const error = evidenceBudgetError(
+    name,
+    bytes,
+    bytesWritten + bytes,
+    filesWritten + 1
+  )
+  if (error) throw error
+  await writeFile(join(run, name), data, { flag: 'wx' })
+  bytesWritten += bytes
   filesWritten++
   return name
+}
+async function saveReport(summary) {
+  const name = 'report.json'
+  const json = JSON.stringify(report)
+  const bytes = Buffer.byteLength(json)
+  const inlineError = evidenceBudgetError(
+    name,
+    bytes,
+    bytesWritten + bytes,
+    filesWritten + 1
+  )
+  if (!inlineError) return save(name, json)
+  if (filesWritten >= evidenceLimits.files) throw inlineError
+
+  // Preserve the complete schema and every observation in the exact JSON
+  // document. Only the terminal file becomes a summary when it cannot fit.
+  const archive = gzipSync(json)
+  const fullReport = {
+    path: 'report.full.json.gz',
+    encoding: 'gzip',
+    bytes: archive.length,
+    sha256: hash(archive),
+    uncompressedBytes: bytes,
+  }
+  const terminal = JSON.stringify(
+    {
+      schemaVersion: report.schemaVersion,
+      ...summary,
+      run: report.run,
+      command: report.command,
+      startedAt: report.startedAt,
+      finishedAt: report.finishedAt,
+      error: report.error,
+      interruption: report.interruption,
+      cleanup: report.cleanup,
+      browserLog: report.browserLog,
+      output: report.output,
+      counts: {
+        checks: report.checks.length,
+        scenarios: report.scenarios.length,
+        cycles: report.cycles.length,
+        profiles: report.profiles.length,
+        heapSnapshots: report.heapSnapshots.length,
+      },
+      fullReport,
+    },
+    null,
+    2
+  )
+  const archiveRunBytes = bytesWritten + archive.length
+  const overflowError =
+    evidenceBudgetError(
+      fullReport.path,
+      archive.length,
+      archiveRunBytes,
+      filesWritten + 1
+    ) ??
+    evidenceBudgetError(
+      name,
+      Buffer.byteLength(terminal),
+      archiveRunBytes + Buffer.byteLength(terminal),
+      filesWritten + 2
+    )
+  if (overflowError) throw overflowError
+  await save(fullReport.path, archive)
+  return save(name, terminal)
 }
 async function bounded(action, milliseconds, label) {
   let timer
@@ -233,9 +330,13 @@ async function cleanup() {
 }
 // Cleanup is installed before acquiring the directory/browser/profile resources.
 const signalHandlers = new Map()
+const admission = new AbortController()
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   const handler = () => {
     report.interruption = signal
+    admission.abort(
+      new Error(`Interrupted before browser acquisition: ${signal}`)
+    )
     void cleanup().finally(() => {
       process.exitCode = 1
     })
@@ -243,12 +344,20 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   signalHandlers.set(signal, handler)
   process.once(signal, handler)
 }
-const deadline = setTimeout(() => {
-  report.interruption = '20-minute characterization deadline'
-  void cleanup().finally(() => {
-    process.exitCode = 1
-  })
-}, 20 * 60 * 1000)
+const deadline = setTimeout(
+  () => {
+    report.interruption = '20-minute characterization deadline'
+    admission.abort(
+      new Error(
+        `Interrupted before browser acquisition: ${report.interruption}`
+      )
+    )
+    void cleanup().finally(() => {
+      process.exitCode = 1
+    })
+  },
+  20 * 60 * 1000
+)
 deadline.unref()
 function check(name, pass, observed, owner) {
   report.checks.push({
@@ -320,7 +429,9 @@ function installProbe() {
   const gpuDevices = []
   let gpuUnobservedSubmissions = 0
   const gpuDeviceIds = new WeakMap()
-  const rendererResources = new Map() // Numeric IDs and weak public renderer refs only.
+  const canvasBackends = new WeakMap()
+  const threeRefs = new Map()
+  const commonDisposalPrototypes = new WeakSet()
   const gpuQueueDevices = new WeakMap()
   const gpuEncoders = new WeakMap()
   const gpuPasses = new WeakMap()
@@ -425,6 +536,7 @@ function installProbe() {
         weak: new WeakRef(result),
         draws: 0,
         gradientDraws: 0,
+        lossObserved: false,
         fullscreenDraws: 0,
         time: null,
         raster: null,
@@ -445,6 +557,7 @@ function installProbe() {
         throw new Error('Probe context bound exceeded')
       contexts.push(record)
       glRecords.set(result, record)
+      canvasBackends.set(this, record)
     }
     if (result && this.isConnected && glRecords.has(result)) {
       const record = glRecords.get(result)
@@ -505,6 +618,7 @@ function installProbe() {
       record.canvas = new WeakRef(canvas)
       record.scope = scope(canvas)
       record.scopeId = scopeIdentity(record.scope)
+      canvasBackends.set(canvas, record)
       return result
     }
     for (const [kind, Constructor] of [
@@ -874,7 +988,9 @@ function installProbe() {
     }
   }
   function observeThree(value, kind, owner) {
-    if (!value || threeIds.has(value)) return
+    if (!value) return null
+    const existing = threeIds.get(value)
+    if (existing) return existing
     if (threeRecords.length >= 8192)
       throw new Error('Three metadata budget exceeded')
     const record = {
@@ -889,10 +1005,16 @@ function installProbe() {
       resizeInvalidations: 0,
       resizeCalls: 0,
     }
+    if (kind === 'renderer' || kind === 'target')
+      threeRefs.set(record.id, new WeakRef(value))
+    if (kind === 'renderer' && value.isWebGPURenderer === true) {
+      record.backendId = canvasBackends.get(value.domElement)?.id ?? null
+      record.underlyingDisposals = 0
+      record.underlyingSettlements = 0
+      record.underlyingDisposalErrors = 0
+    }
     threeIds.set(value, record)
     threeRecords.push(record)
-    if (kind === 'renderer')
-      rendererResources.set(record.id, new WeakRef(value))
     let resizeDepth = 0
     if (kind === 'target' && typeof value.setSize === 'function') {
       const setSize = value.setSize
@@ -908,7 +1030,7 @@ function installProbe() {
     }
     // The common instance method is the owner's idempotent gate, not the
     // underlying Three call. The fixture observes that method before ownership.
-    if (kind === 'renderer' && value.isWebGPURenderer === true) return
+    if (kind === 'renderer' && value.isWebGPURenderer === true) return record
     const original = value.dispose
     if (typeof original === 'function')
       value.dispose = function () {
@@ -917,6 +1039,56 @@ function installProbe() {
         else record.terminalDisposals++
         return Reflect.apply(original, this, arguments)
       }
+    return record
+  }
+  function observeCommonDisposal(renderer) {
+    // The native owned renderer is a subclass of the public WebGPURenderer.
+    // Its owner gate captures the subclass method, which dynamically calls
+    // super.dispose() here. Leave the instance gate and return value unchanged.
+    const prototype = Object.getPrototypeOf(Object.getPrototypeOf(renderer))
+    if (commonDisposalPrototypes.has(prototype)) return
+    const original = prototype.dispose
+    if (typeof original !== 'function')
+      throw new Error('Public common renderer dispose is missing')
+    commonDisposalPrototypes.add(prototype)
+    prototype.dispose = function () {
+      let record = threeIds.get(this)
+      if (!record) {
+        const canvasScope = canvasBackends.get(this.domElement)?.scope
+        // A hidden one-shot can finish before fixture refs become observable.
+        if (canvasScope === 'mirror-source-main')
+          record = observeThree(this, 'renderer', 'source:A')
+      }
+      if (!record) return Reflect.apply(original, this, arguments)
+      record.underlyingDisposals++
+      const backend = canvasBackends.get(this.domElement)
+      // Sample the exact GL wrapper at settlement. Once the LUT no longer
+      // retains the renderer, a later cycle snapshot can miss it entirely.
+      // Hold this wrapper only while the underlying dispose promise is pending.
+      const gl =
+        backend?.id === record.backendId && 'lossObserved' in backend
+          ? backend.weak.deref()
+          : undefined
+      let result
+      try {
+        result = Reflect.apply(original, this, arguments)
+      } catch (error) {
+        record.underlyingDisposalErrors++
+        throw error
+      }
+      if (typeof result?.then !== 'function') {
+        record.underlyingDisposalErrors++
+        return result
+      }
+      void result.then(
+        () => {
+          if (gl?.isContextLost() === true) backend.lossObserved = true
+          record.underlyingSettlements++
+        },
+        () => record.underlyingDisposalErrors++
+      )
+      return result
+    }
   }
   const attached = new WeakSet()
   function channelRefs(channel) {
@@ -952,11 +1124,30 @@ function installProbe() {
     if (attached.has(renderer)) return true
     attached.add(renderer)
     observeThree(renderer, 'renderer', channel)
+    if (renderer.isWebGPURenderer === true && channel !== 'host')
+      observeCommonDisposal(renderer)
+    const rendererId = identity(renderer)
     const render = renderer.render,
       setTarget = renderer.setRenderTarget
     renderer.setRenderTarget = function (target) {
       if (target) {
-        observeThree(target, 'target', channel)
+        const record = observeThree(target, 'target', channel)
+        if (record.rendererId === undefined) {
+          record.rendererId = rendererId
+          record.textureName = target.texture?.name ?? null
+          // In pinned Three PMREMGenerator.fromEquirectangular the result
+          // passes false, whereas its ping-pong scratch passes undefined.
+          // Confirm actual PMREM_ggx use before attributing scratch ownership.
+          if (
+            target.texture?.isPMREMTexture === true &&
+            record.textureName === 'PMREM.cubeUv'
+          ) {
+            if (target.depthBuffer === undefined) record.pmremScratchUse = false
+            else if (target.depthBuffer === false) record.pmremResult = true
+          }
+        } else if (record.rendererId !== rendererId) {
+          record.sharedAcrossRenderers = true
+        }
         for (const texture of target.textures ?? [target.texture]) {
           observeThree(texture, 'target-texture', channel)
           if (texture)
@@ -971,7 +1162,13 @@ function installProbe() {
       return Reflect.apply(setTarget, this, arguments)
     }
     renderer.render = function (renderScene) {
-      if (!sampling) scan()
+      if (!sampling) {
+        scan()
+        if (renderScene?.material?.name === 'PMREM_ggx') {
+          const target = threeIds.get(this.getRenderTarget())
+          if (target?.pmremScratchUse === false) target.pmremScratchUse = true
+        }
+      }
       if (renderScene === scene) counters.sceneRenders++
       else counters.fullscreenRenders++
       const result = Reflect.apply(render, this, arguments)
@@ -1011,7 +1208,17 @@ function installProbe() {
       slots,
     }
   }
+  function ownedRetainedThree() {
+    return threeRecords
+      .filter(
+        (record) =>
+          (record.owner === 'native' || record.owner.startsWith('source:')) &&
+          threeRefs.get(record.id)?.deref()
+      )
+      .map(({ id, kind, owner }) => ({ id, kind, owner }))
+  }
   function snapshot() {
+    const retiredBackends = new Set()
     const effectiveResources = JSON.parse(JSON.stringify(resources))
     for (const value of Object.values(effectiveResources)) {
       value.undeletedHandles = value.live
@@ -1021,14 +1228,55 @@ function installProbe() {
     }
     for (const record of contexts) {
       const gl = record.weak.deref()
+      const lost = gl?.isContextLost()
+      record.lossObserved ||= lost === true
+      if (lost === true || (!gl && record.lossObserved))
+        retiredBackends.add(record.id)
       for (const [kind, count] of Object.entries(
         perContextResources.get(record.id) ?? {}
       )) {
         if (!gl) effectiveResources[kind].collectedContextHandles += count
-        else if (gl.isContextLost())
-          effectiveResources[kind].contextLostHandles += count
+        else if (lost) effectiveResources[kind].contextLostHandles += count
         else effectiveResources[kind].live += count
       }
+    }
+    for (const record of gpuDevices)
+      if (
+        record.destroys === 1 &&
+        !record.lossError &&
+        !record.bundlesUnobserved &&
+        !record.activityUnobserved
+      )
+        retiredBackends.add(record.id)
+    const retiredRenderers = new Set()
+    const targetReleases = new Map()
+    for (const record of threeRecords) {
+      if (
+        record.kind === 'renderer' &&
+        record.underlyingDisposals === 1 &&
+        record.underlyingSettlements === 1 &&
+        record.underlyingDisposalErrors === 0 &&
+        retiredBackends.has(record.backendId)
+      )
+        retiredRenderers.add(record.id)
+    }
+    for (const record of threeRecords) {
+      if (record.kind !== 'target') continue
+      if (
+        record.terminalDisposals === 1 &&
+        record.disposals === record.resizeInvalidations + 1
+      )
+        targetReleases.set(record.id, 'terminal-dispose')
+      else if (
+        record.pmremScratchUse === true &&
+        !record.sharedAcrossRenderers &&
+        record.disposals === 0 &&
+        retiredRenderers.has(record.rendererId)
+      )
+        // This is an internal Three generator scratch target, not the owned
+        // HDR result or grain pass. Record actual device/context retirement;
+        // do not report an unobserved target dispose or JS collection.
+        targetReleases.set(record.id, 'three-r186-pmrem-scratch-backend-retired')
     }
     const effectiveGPUResources = Object.fromEntries(
       Object.entries(gpuResources).map(([kind, totals]) => {
@@ -1094,6 +1342,7 @@ function installProbe() {
           fullscreenDraws: record.fullscreenDraws,
           time: record.time,
           lost: gl ? gl.isContextLost() : null,
+          lossObserved: record.lossObserved,
           collected: !gl,
           raster: record.raster,
           backend: record.backend,
@@ -1121,25 +1370,24 @@ function installProbe() {
         rendererResourceState:
           record.kind === 'renderer'
             ? (() => {
-                const renderer = rendererResources.get(record.id)?.deref()
-                if (!renderer)
-                  return { collected: true, released: true, memory: null }
-                const memory = { ...renderer.info.memory }
+                const renderer = threeRefs.get(record.id)?.deref()
                 return {
-                  collected: false,
+                  collected: !renderer,
+                  connected: renderer?.domElement.isConnected ?? null,
                   released:
-                    !renderer.domElement.isConnected &&
-                    Object.values(memory).length > 0 &&
-                    Object.values(memory).every((count) => count === 0),
-                  memory,
+                    record.underlyingDisposals !== undefined
+                      ? retiredRenderers.has(record.id) &&
+                        renderer?.domElement.isConnected !== true
+                      : record.terminalDisposals === 1,
+                  memory: renderer ? { ...renderer.info.memory } : null,
                 }
               })()
             : null,
-        targetReleaseObserved: record.releasedWithTarget
-          ? threeRecords.find(
-              (target) => target.id === record.releasedWithTarget
-            )?.terminalDisposals > 0
-          : false,
+        targetReleaseBasis:
+          targetReleases.get(record.releasedWithTarget ?? record.id) ?? null,
+        targetReleaseObserved:
+          record.releasedWithTarget !== undefined &&
+          targetReleases.has(record.releasedWithTarget),
       })),
       identities: identities(),
       sourceObservations: Object.fromEntries(
@@ -1185,6 +1433,7 @@ function installProbe() {
   window.__nativePerformance = {
     snapshot,
     attach,
+    ownedRetainedThree,
     identities,
     prepareDrawTrace() {
       drawTraceCount = 0
@@ -1291,6 +1540,27 @@ function drawDelta(window, scope) {
       .reduce((sum, record) => sum + record.draws, 0)
   return selected(window.last) - selected(window.first)
 }
+function scopedBackends(probe, scope) {
+  return [...probe.contexts, ...probe.gpuDevices].filter(
+    (record) => record.scope === scope
+  )
+}
+function observedBackendRetirement(record) {
+  return record.backend === 'webgpu'
+    ? record.destroys === 1 &&
+      !record.lossError &&
+      !record.bundlesUnobserved &&
+      !record.activityUnobserved
+    : record.lossObserved === true && (record.lost === true || record.collected)
+}
+function renderersForBackends(probe, owner, backends) {
+  return probe.three.filter(
+    (record) =>
+      record.kind === 'renderer' &&
+      record.owner === owner &&
+      backends.some((backend) => backend.id === record.backendId)
+  )
+}
 function assertUnrelatedIdle(window, name) {
   for (const scope of [
     'independent-a',
@@ -1331,7 +1601,7 @@ async function settle(page, milliseconds = 5000) {
     { timeout: milliseconds, polling: 50 }
   )
 }
-async function idle(page, name) {
+async function idle(page, name, { clockMounted = true } = {}) {
   await settle(page)
   const window = await observationWindow(page)
   report.scenarios.push({ name, ...window })
@@ -1349,19 +1619,97 @@ async function idle(page, name) {
     drawDelta(window, 'main'),
     'F09/F14 scheduling'
   )
+  if (clockMounted) {
+    const first = window.first.fixture.scene?.meshes[0]?.time
+    const last = window.last.fixture.scene?.meshes[0]?.time
+    check(
+      `${name}: time stops`,
+      Number.isFinite(first) && first === last,
+      [first, last],
+      'F09 time'
+    )
+  }
+  return window
+}
+async function offscreenLifecycle(page, origin) {
+  const visible = await nativeCall(page, 'lifecycle.requestFrame')
+  const before = await probe(page)
+  const backends = scopedBackends(before, 'main').filter(
+    (record) => !observedBackendRetirement(record) && !record.collected
+  )
+  await nativeCall(page, 'lifecycle.setVisible', false)
+  const hidden = await idle(page, 'offscreen', { clockMounted: false })
+  const hiddenProbe = hidden.last.probe
+  const retired = scopedBackends(hiddenProbe, 'main').filter((record) =>
+    backends.some(({ id }) => id === record.id)
+  )
+  const renderers = renderersForBackends(hiddenProbe, 'native', retired)
   check(
-    `${name}: time stops`,
-    Number.isFinite(window.first.fixture.scene?.meshes[0]?.time) &&
-      Number.isFinite(window.last.fixture.scene?.meshes[0]?.time) &&
-      window.first.fixture.scene.meshes[0].time ===
-        window.last.fixture.scene.meshes[0].time,
-    [
-      window.first.fixture.scene?.meshes[0]?.time,
-      window.last.fixture.scene?.meshes[0]?.time,
-    ],
+    'offscreen: lazy Canvas retires its clock and renderer',
+    Number.isFinite(visible.scene?.meshes[0]?.time) &&
+      visible.requestedSettings.animate === 'on' &&
+      backends.length === 1 &&
+      retired.length === 1 &&
+      retired.every(observedBackendRetirement) &&
+      renderers.length === 1 &&
+      renderers.every((entry) => entry.rendererResourceState.released) &&
+      [hidden.first.fixture, hidden.last.fixture].every(
+        (state) =>
+          state.mounted &&
+          !state.visible &&
+          state.fallback === 'deferred' &&
+          state.rendererState?.status === 'disposed' &&
+          state.scene === null &&
+          state.canvas === null
+      ),
+    {
+      visibleTime: visible.scene?.meshes[0]?.time,
+      hiddenTime: null,
+      retired,
+      renderers,
+    },
+    'F09/F12 lazy visibility retirement'
+  )
+  // A lazy Canvas has no live clock to sample while hidden. Reentry creates
+  // a fresh generation at its configured phase, excluding hidden wall time.
+  await nativeCall(page, 'update', { animate: 'off' })
+  const paused = await nativeCall(page, 'lifecycle.setVisible', true)
+  await page.evaluate(() => window.__nativePerformance.attach())
+  await idle(page, 'offscreen reentry paused')
+  check(
+    'offscreen: fresh renderer reenters at the configured phase',
+    paused.visible &&
+      paused.requestedSettings.uTime === origin &&
+      paused.canvas?.rendererIdentity > 0 &&
+      paused.canvas.rendererIdentity !== visible.canvas?.rendererIdentity &&
+      paused.counters.completedFrames >
+        hidden.last.fixture.counters.completedFrames &&
+      paused.scene?.meshes[0]?.time === origin,
+    {
+      beforeRenderer: visible.canvas?.rendererIdentity,
+      reenteredRenderer: paused.canvas?.rendererIdentity,
+      reenteredTime: paused.scene?.meshes[0]?.time,
+      origin,
+    },
     'F09 time'
   )
-  return window
+  await nativeCall(page, 'update', { animate: 'on' })
+  const resumed = await observationWindow(page)
+  const firstTime = resumed.first.fixture.scene?.meshes[0]?.time
+  const actualTime = resumed.last.fixture.scene?.meshes[0]?.time
+  check(
+    'offscreen: time resumes on actual reentered draws',
+    Number.isFinite(firstTime) &&
+      firstTime >= origin &&
+      Number.isFinite(actualTime) &&
+      actualTime > firstTime &&
+      resumed.last.fixture.canvas?.rendererIdentity ===
+        paused.canvas?.rendererIdentity &&
+      drawDelta(resumed, 'main') > 0,
+    { firstTime, actualTime, draws: drawDelta(resumed, 'main'), origin },
+    'F09 time'
+  )
+  await nativeCall(page, 'update', { animate: 'off' })
 }
 async function redraw(page, name, operation) {
   await page.evaluate(() => window.__nativePerformance.raster(true))
@@ -1660,6 +2008,16 @@ async function allocationProfile(page, cdp, label, scope, inventory) {
     comparison,
     scope,
     parameters,
+    sourceInventory: {
+      manifestSha256: report.provenance.manifest.sha256,
+      servedScripts: `${inventory.capture.label}.served-scripts.json`,
+      sources: `${inventory.capture.label}.sources.json`,
+      ...(comparison.consumer === 'native' && {
+        nativeProvenance: inventory.capture.packedNative
+          ? 'sealed-packed-plain-current'
+          : 'workspace-descriptive-not-packed',
+      }),
+    },
     measurementPopulation:
       'Steady-state after one fixed 1000ms metadata-preparation capture; no startup or first-use performance claim.',
     metadataPreparation,
@@ -2524,8 +2882,9 @@ function frameAttribution(frame) {
   )
     return {
       category: 'SDK',
-      basis:
-        'mapped source-content SHA-256 matches prepared native adapter/Core/Three-kernel package bytes',
+      basis: frame.packedNative
+        ? 'exact source in sealed linked map matches the rendered module and bytes of the actual installed provider'
+        : 'mapped source-content SHA-256 matches prepared native adapter/Core/Three-kernel package bytes',
       membership,
     }
   const nativePath =
@@ -2534,7 +2893,7 @@ function frameAttribution(frame) {
     /\/node_modules\/(?:\.(?:bun|pnpm)\/[^/]+\/node_modules\/)?(?:three|svelte|camera-controls|@threlte\/[^/]+)\//
   const optimizedDependency =
     /\/node_modules\/\.vite\/deps\/(?:three[._-]|svelte[._-]|@threlte_|camera-controls[._-])/
-  if (nativePath.test(originalURL))
+  if (!frame.packedNative && nativePath.test(originalURL))
     return {
       category: 'SDK',
       basis: 'unambiguous normalized native package source path',
@@ -2546,7 +2905,7 @@ function frameAttribution(frame) {
       category: 'ThirdParty',
       basis: 'unambiguous dependency source or optimized dependency path',
     }
-  if (nativePath.test(generatedURL))
+  if (!frame.packedNative && nativePath.test(generatedURL))
     return {
       category: 'SDK',
       basis: 'unambiguous actual generated native package script path',
@@ -2616,6 +2975,11 @@ function originalFrame(frame, inventory) {
     }
   }
   const identified = { ...frame, sourceIdentity: known.sourceIdentity }
+  if (known.script.packedNative)
+    identified.packedNative = {
+      script: known.script.packedNative.script,
+      linkedMap: known.script.packedNative.linkedMap,
+    }
   const probe = known.script.harnessProbeSpan
   if (probe) {
     const offset = known.script.sourcePositions.offsetAt(
@@ -2726,6 +3090,17 @@ async function captureSampledScriptSources(
         expectedMetadata: expected?.metadata ?? null,
         currentMetadata: current?.metadata ?? null,
       }
+    } else if (
+      lookup.packedNative &&
+      /^https?:/.test(expected.url) &&
+      (!expected.packedNative || lookup.byId.get(scriptId)?.script !== expected)
+    ) {
+      error = {
+        name: 'PackedNativeSampleSourceError',
+        message:
+          'Sampled HTTP script was not in this profile’s exact packed native source inventory.',
+        url: expected.url,
+      }
     } else {
       const known = lookup.byId.get(scriptId)
       if (known?.script === expected) {
@@ -2805,6 +3180,54 @@ async function captureSampledScriptSources(
       .map((entry) => entry.scriptId),
   }
 }
+
+async function verifyPackedNativeScripts(scripts, label) {
+  const { packedNative, evidence } = scripts.capture
+  const navigations = evidence.lifecycle.filter(
+    ({ type }) => type === 'mainFrameNavigated'
+  )
+  if (
+    navigations.length !== 1 ||
+    navigations[0].url !== packedNative.verifier.url
+  )
+    throw new Error(
+      `${label}: packed native execution left the exact sealed root document`
+    )
+  const revision = evidence.contextRevision
+  const lifecycleRevision = evidence.lifecycle.length
+  const responseRevision = packedNative.scriptResponseRevision
+  const entries = [...scripts].filter(({ url }) => /^https?:/.test(url))
+  await Promise.all(entries.map(({ ready }) => ready))
+  if (evidence.fatalError) throw new Error(evidence.fatalError)
+  const receipts = []
+  for (const entry of entries) {
+    if (entry.metadata.status !== 'captured' || entry.metadata.context.retired)
+      throw new Error(
+        `${label}: could not capture live packed native script ${entry.url}: ${entry.metadata.error ?? entry.metadata.status}`
+      )
+    const responses = await packedNative.scriptResponses(entry.url)
+    if (entry.packedNativeResponseCount !== responses.length) {
+      entry.packedNative = packedNative.verifier.script(entry, responses)
+      entry.packedNativeResponseCount = responses.length
+    }
+    receipts.push(entry.packedNative)
+  }
+  if (
+    evidence.contextRevision !== revision ||
+    packedNative.scriptResponseRevision !== responseRevision ||
+    evidence.lifecycle.length !== lifecycleRevision ||
+    [...scripts].filter(({ url }) => /^https?:/.test(url)).length !==
+      entries.length
+  )
+    throw new Error(
+      `${label}: packed native execution changed during source inventory`
+    )
+  packedNative.verifier.complete(receipts)
+  report.provenance.nativePacked.checkpoints.push({
+    label,
+    scripts: receipts,
+  })
+}
 async function scriptInventory(cdp, scripts, label, manifest) {
   const inventory = [],
     sourceEvidence = []
@@ -2814,6 +3237,7 @@ async function scriptInventory(cdp, scripts, label, manifest) {
       `${label} inventory has no matching live consumer CDP source cache`
     )
   const revision = capture.evidence.contextRevision
+  if (capture.packedNative) await verifyPackedNativeScripts(scripts, label)
   const entries = [...scripts.values()]
   await Promise.all(entries.map((entry) => entry.ready))
   if (capture.evidence.fatalError) throw new Error(capture.evidence.fatalError)
@@ -2825,7 +3249,12 @@ async function scriptInventory(cdp, scripts, label, manifest) {
     retiredGaps = []
   capture.lookups.add(byId)
   Object.defineProperty(inventory, 'capture', {
-    value: { state: capture, byId },
+    value: {
+      state: capture,
+      byId,
+      label,
+      packedNative: !!capture.packedNative,
+    },
   })
   const consumer = manifest.consumers.find(
     (entry) =>
@@ -2833,6 +3262,14 @@ async function scriptInventory(cdp, scripts, label, manifest) {
   )
   const preparedFiles = consumer?.artifacts?.production?.files ?? []
   for (const script of entries) {
+    if (
+      capture.packedNative &&
+      /^https?:/.test(script.url) &&
+      !script.packedNative
+    )
+      throw new Error(
+        `${label}: packed HTTP script arrived after wire verification: ${script.url}`
+      )
     if (
       typeof script.scriptSource !== 'string' ||
       script.metadata.status !== 'captured'
@@ -2850,13 +3287,14 @@ async function scriptInventory(cdp, scripts, label, manifest) {
     const { scriptSource, sha256, map, mapError, mapURL } = script
     script.metadata.sourceEvidence ??= `${label}.sources.json`
     const sourceIdentity = sampledScriptIdentity(capture, script)
-    const packageSourceMatches = []
+    const packageSourceMatches = script.packedNative?.packageSourceMatches ?? []
     const sourceContentHashes = []
     if (map?.sourcesContent)
       for (let i = 0; i < map.sources.length; i++) {
         if (typeof map.sourcesContent[i] !== 'string') continue
         const sourceHash = hash(map.sourcesContent[i])
         sourceContentHashes[i] = sourceHash
+        if (capture.packedNative) continue
         for (const [kind, pkg] of Object.entries(manifest.packages))
           for (const file of pkg.files)
             if (file.sha256 === sourceHash)
@@ -2924,6 +3362,7 @@ async function scriptInventory(cdp, scripts, label, manifest) {
       sourceIdentity,
       captureMetadata: script.metadata,
       harnessProbeSpan: script.harnessProbeSpan ?? null,
+      packedNative: script.packedNative ?? null,
       scriptSource,
       map,
       mapError,
@@ -2937,12 +3376,15 @@ async function scriptInventory(cdp, scripts, label, manifest) {
       sha256,
       bytes: Buffer.byteLength(scriptSource),
       sourceMapURL: mapURL || null,
+      packedNative: script.packedNative ?? null,
       mapError,
       packageSourceMatches,
       sourceDescriptors,
-      preparedByteMatches: preparedFiles
-        .filter((file) => file.sha256 === sha256)
-        .map((file) => file.path),
+      preparedByteMatches: script.packedNative
+        ? [script.packedNative.script.path]
+        : preparedFiles
+            .filter((file) => file.sha256 === sha256)
+            .map((file) => file.path),
     })
   }
   if (capture.evidence.contextRevision !== revision)
@@ -2975,8 +3417,10 @@ async function realHDRAsset(name) {
   return asset
 }
 
-async function captureConsumerSources(cdp, page, label) {
-  const scripts = new Map()
+async function captureConsumerSources(cdp, page, label, packedNative) {
+  const scripts = new Set()
+  const waiting = new Map()
+  const unsettled = new Map()
   const activeContexts = new Map()
   const currentScripts = new Map()
   const requests = new Set()
@@ -3035,7 +3479,11 @@ async function captureConsumerSources(cdp, page, label) {
       throw error
     }
     evidence[key] += bytes
-    if (!metadata) evidence.peakCachedUTF8Bytes = evidence.cachedUTF8Bytes
+    if (!metadata)
+      evidence.peakCachedUTF8Bytes = Math.max(
+        evidence.peakCachedUTF8Bytes ?? 0,
+        evidence.cachedUTF8Bytes
+      )
   }
   function lifecycle(type, data) {
     if (evidence.lifecycle.length >= 4096) {
@@ -3097,6 +3545,137 @@ async function captureConsumerSources(cdp, page, label) {
     if (frame === page.mainFrame())
       lifecycle('mainFrameNavigated', { url: frame.url() })
   }
+  function ready(entry) {
+    entry.ready = new Promise((resolve) => unsettled.set(entry, resolve))
+  }
+  function finish(entry) {
+    unsettled.get(entry)?.()
+    unsettled.delete(entry)
+    evidence.pending--
+    drain()
+  }
+  function start() {
+    evidence.pending++
+    evidence.pendingPeak = Math.max(evidence.pendingPeak, evidence.pending)
+  }
+  function drain() {
+    for (const [entry, inlineMapBytes] of waiting) {
+      if (closed || evidence.pending >= evidence.limits.pending) break
+      waiting.delete(entry)
+      start()
+      void captureEagerSource(entry, inlineMapBytes).then(() => finish(entry))
+    }
+  }
+  function assertCurrent(entry) {
+    const { context } = entry.metadata
+    if (
+      currentScripts.get(entry.scriptId) !== entry ||
+      context.retired ||
+      activeContexts.get(context.id) !== context
+    )
+      throw new Error('Script identity changed during eager source acquisition')
+  }
+  async function captureEagerSource(entry, reservedBytes) {
+    const { metadata } = entry
+    try {
+      assertCurrent(entry)
+      evidence.sourceRequests++
+      const { scriptSource } = await cdp.send('Debugger.getScriptSource', {
+        scriptId: entry.scriptId,
+      })
+      if (closed) return
+      assertCurrent(entry)
+      if (typeof scriptSource !== 'string')
+        throw new Error('Debugger.getScriptSource returned no scriptSource text')
+      const bytes = Buffer.byteLength(scriptSource)
+      reserve(bytes)
+      reservedBytes += bytes
+      const sourceCapturedAt = new Date().toISOString()
+      if (!entry.mapURL) {
+        const mapURL = /[#@] sourceMappingURL=(\S+)/.exec(scriptSource)?.[1]
+        if (mapURL) {
+          const urlBytes = Buffer.byteLength(mapURL)
+          reserve(urlBytes)
+          reservedBytes += urlBytes
+          entry.mapURL = mapURL
+        }
+      }
+      let map = null
+      let mapError = null
+      if (entry.mapURL) {
+        try {
+          let text
+          if (entry.mapURL.startsWith('data:')) {
+            const comma = entry.mapURL.indexOf(',')
+            text = /;base64/.test(entry.mapURL.slice(0, comma))
+              ? Buffer.from(entry.mapURL.slice(comma + 1), 'base64').toString()
+              : decodeURIComponent(entry.mapURL.slice(comma + 1))
+          } else {
+            const controller = new AbortController()
+            requests.add(controller)
+            const timer = setTimeout(() => controller.abort(), 15000)
+            try {
+              const mapURL = new URL(entry.mapURL, entry.url)
+              if (packedNative && mapURL.href !== `${entry.url}.map`)
+                throw new Error('Unexpected packed native linked map URL')
+              const response = await fetch(mapURL, {
+                signal: controller.signal,
+                ...(packedNative ? { redirect: 'error' } : {}),
+              })
+              if (!response.ok || (packedNative && response.status !== 200))
+                throw new Error(`Source map HTTP ${response.status}`)
+              const bytes = Buffer.from(await response.arrayBuffer())
+              if (closed) return
+              if (bytes.length > 32 * 1024 * 1024)
+                throw new Error('Source map exceeds 32MiB budget')
+              metadata.mapRawSHA256 = hash(bytes)
+              text = new TextDecoder().decode(bytes)
+              metadata.mapResponseURL = response.url
+            } finally {
+              clearTimeout(timer)
+              requests.delete(controller)
+            }
+          }
+          assertCurrent(entry)
+          const mapBytes = Buffer.byteLength(text)
+          if (mapBytes > 32 * 1024 * 1024)
+            throw new Error('Source map exceeds 32MiB budget')
+          reserve(mapBytes)
+          reservedBytes += mapBytes
+          metadata.mapBytes = mapBytes
+          metadata.mapRawSHA256 ??= hash(text)
+          metadata.mapCapturedAt = new Date().toISOString()
+          const parsed = JSON.parse(text)
+          if (parsed.sections)
+            throw new Error(
+              'Indexed source map is not supported; source attribution remains explicit'
+            )
+          map = parsed
+        } catch (error) {
+          mapError = String(error)
+          if (evidence.cachedUTF8Bytes >= limit) fatal(error)
+        }
+      }
+      if (closed) return
+      assertCurrent(entry)
+      entry.scriptSource = scriptSource
+      entry.sha256 = hash(scriptSource)
+      entry.map = map
+      entry.mapError = mapError
+      if (mapError) metadata.mapError = mapError
+      metadata.sourceBytes = bytes
+      metadata.sha256 = entry.sha256
+      metadata.sourceCapturedAt = sourceCapturedAt
+      metadata.status = 'captured'
+    } catch (error) {
+      if (closed) return
+      evidence.cachedUTF8Bytes -= reservedBytes
+      delete entry.mapURL
+      metadata.status = 'error'
+      metadata.error = String(error)
+      metadata.sourceAcquisitionError = sourceAcquisitionError(error)
+    }
+  }
   function onParsed(parsed) {
     evidence.scriptEvents++
     if (closed || evidence.fatalError || String(parsed.scriptId) === '0') return
@@ -3117,13 +3696,15 @@ async function captureConsumerSources(cdp, page, label) {
         }
         activeContexts.set(parsed.executionContextId, context)
       }
+      const sourceMapURL = parsed.sourceMapURL
+      const sourceMapURLSHA256 = hash(sourceMapURL ?? '')
       const key = JSON.stringify([
         sessionKey,
         context.key,
         parsed.scriptId,
         parsed.url,
         parsed.hash,
-        hash(parsed.sourceMapURL ?? ''),
+        sourceMapURLSHA256,
       ])
       if (currentScripts.get(parsed.scriptId)?.metadata.key === key) return
       if (currentScripts.size >= evidence.limits.scriptMetadata)
@@ -3137,7 +3718,7 @@ async function captureConsumerSources(cdp, page, label) {
         url: parsed.url,
         protocolHash: parsed.hash,
         executionContextId: parsed.executionContextId,
-        sourceMapURLSHA256: hash(parsed.sourceMapURL ?? ''),
+        sourceMapURLSHA256,
         context,
         hasSourceURL: parsed.hasSourceURL ?? false,
         executionContextUniqueId: context.uniqueId,
@@ -3150,9 +3731,9 @@ async function captureConsumerSources(cdp, page, label) {
         isLiveEdit: parsed.isLiveEdit ?? null,
         scriptLanguage: parsed.scriptLanguage ?? null,
         sourceMapURL: served
-          ? parsed.sourceMapURL?.startsWith('data:')
+          ? sourceMapURL?.startsWith('data:')
             ? 'inline:data-url'
-            : parsed.sourceMapURL ?? null
+            : sourceMapURL ?? null
           : null,
         parsedAt: new Date().toISOString(),
         status: served ? 'pending' : 'metadata-only',
@@ -3162,104 +3743,26 @@ async function captureConsumerSources(cdp, page, label) {
         scriptId: parsed.scriptId,
         url: parsed.url,
         hash: parsed.hash,
-        sourceMapURL: served ? parsed.sourceMapURL : null,
         metadata,
         ready: null,
       }
       currentScripts.set(parsed.scriptId, entry)
       evidence.metadataScriptCount = currentScripts.size
       if (!served) return
-      if (scripts.size >= evidence.limits.scripts || evidence.pending >= 64)
-        throw new Error(
-          `${label} eager source capture exceeds script/pending bound`
-        )
-      scripts.set(key, entry)
+      if (scripts.size >= evidence.limits.scripts)
+        throw new Error(`${label} eager source capture exceeds script bound`)
+      // Inline payloads are absent from the metadata budget but retained for
+      // exact map attribution, including while waiting for a capture slot.
+      const inlineMapBytes = sourceMapURL?.startsWith('data:')
+        ? Buffer.byteLength(sourceMapURL)
+        : 0
+      if (inlineMapBytes) reserve(inlineMapBytes)
+      entry.mapURL = sourceMapURL
+      scripts.add(entry)
       evidence.entries.push(metadata)
-      evidence.pending++
-      evidence.pendingPeak = Math.max(evidence.pendingPeak, evidence.pending)
-      entry.ready = (async () => {
-        try {
-          evidence.sourceRequests++
-          const { scriptSource } = await cdp.send('Debugger.getScriptSource', {
-            scriptId: parsed.scriptId,
-          })
-          if (closed) {
-            metadata.status = 'cancelled'
-            return
-          }
-          const bytes = Buffer.byteLength(scriptSource)
-          reserve(bytes)
-          entry.scriptSource = scriptSource
-          entry.sha256 = hash(scriptSource)
-          metadata.sourceBytes = bytes
-          metadata.sha256 = entry.sha256
-          metadata.sourceCapturedAt = new Date().toISOString()
-          entry.mapURL =
-            parsed.sourceMapURL ||
-            /[#@] sourceMappingURL=(\S+)/.exec(scriptSource)?.[1]
-          entry.map = null
-          entry.mapError = null
-          if (entry.mapURL) {
-            try {
-              let text
-              if (entry.mapURL.startsWith('data:')) {
-                const comma = entry.mapURL.indexOf(',')
-                text = /;base64/.test(entry.mapURL.slice(0, comma))
-                  ? Buffer.from(
-                      entry.mapURL.slice(comma + 1),
-                      'base64'
-                    ).toString()
-                  : decodeURIComponent(entry.mapURL.slice(comma + 1))
-              } else {
-                const controller = new AbortController()
-                requests.add(controller)
-                const timer = setTimeout(() => controller.abort(), 15000)
-                try {
-                  const response = await fetch(
-                    new URL(entry.mapURL, parsed.url),
-                    { signal: controller.signal }
-                  )
-                  if (!response.ok)
-                    throw new Error(`Source map HTTP ${response.status}`)
-                  text = await response.text()
-                  metadata.mapResponseURL = response.url
-                } finally {
-                  clearTimeout(timer)
-                  requests.delete(controller)
-                }
-              }
-              if (closed) {
-                metadata.status = 'cancelled'
-                return
-              }
-              const mapBytes = Buffer.byteLength(text)
-              if (mapBytes > 32 * 1024 * 1024)
-                throw new Error('Source map exceeds 32MiB budget')
-              reserve(mapBytes)
-              metadata.mapBytes = mapBytes
-              metadata.mapRawSHA256 = hash(text)
-              metadata.mapCapturedAt = new Date().toISOString()
-              const map = JSON.parse(text)
-              if (map.sections)
-                throw new Error(
-                  'Indexed source map is not supported; source attribution remains explicit'
-                )
-              entry.map = map
-            } catch (error) {
-              entry.mapError = String(error)
-              metadata.mapError = String(error)
-              if (evidence.cachedUTF8Bytes >= limit) fatal(error)
-            }
-          }
-          metadata.status = closed ? 'cancelled' : 'captured'
-        } catch (error) {
-          metadata.status = 'error'
-          metadata.error = String(error)
-          metadata.sourceAcquisitionError = sourceAcquisitionError(error)
-        } finally {
-          evidence.pending--
-        }
-      })()
+      ready(entry)
+      waiting.set(entry, inlineMapBytes)
+      drain()
     } catch (error) {
       fatal(error)
     }
@@ -3267,6 +3770,7 @@ async function captureConsumerSources(cdp, page, label) {
   function closeCapture() {
     if (closed) return
     closed = true
+    evidence.contextRevision++
     cdp.off('Debugger.scriptParsed', onParsed)
     cdp.off('Runtime.executionContextCreated', onCreated)
     cdp.off('Runtime.executionContextDestroyed', onDestroyed)
@@ -3276,9 +3780,16 @@ async function captureConsumerSources(cdp, page, label) {
     requests.clear()
     for (const lookup of lookups) lookup.clear()
     lookups.clear()
+    for (const [entry, resolve] of unsettled) {
+      entry.metadata.status = 'cancelled'
+      resolve()
+    }
+    unsettled.clear()
+    waiting.clear()
     for (const entry of scripts.values()) {
       delete entry.scriptSource
       delete entry.map
+      delete entry.mapURL
     }
     evidence.releasedCachedUTF8Bytes = evidence.cachedUTF8Bytes
     evidence.cachedUTF8Bytes = 0
@@ -3290,11 +3801,13 @@ async function captureConsumerSources(cdp, page, label) {
   }
   const capture = {
     cdp,
+    packedNative,
     evidence,
     currentScripts,
     lookups,
     async acquireSampledSource(script) {
       if (script.ready) await script.ready
+      if (closed) return
       if (
         typeof script.scriptSource === 'string' ||
         script.metadata.status === 'error'
@@ -3302,19 +3815,22 @@ async function captureConsumerSources(cdp, page, label) {
         return
       const metadata = script.metadata
       try {
-        if (closed || currentScripts.get(script.scriptId) !== script)
+        if (currentScripts.get(script.scriptId) !== script)
           throw new Error('Sampled script identity is no longer current')
-        if (scripts.size >= evidence.limits.scripts || evidence.pending >= 64)
+        if (
+          scripts.size >= evidence.limits.scripts ||
+          evidence.pending >= evidence.limits.pending
+        )
           throw new Error(
             `${label} sampled source capture exceeds script/pending bound`
           )
-        scripts.set(metadata.key, script)
+        scripts.add(script)
         evidence.entries.push(metadata)
-        evidence.pending++
-        evidence.pendingPeak = Math.max(evidence.pendingPeak, evidence.pending)
+        start()
         metadata.status = 'pending-sampled-source'
         metadata.acquisitionPhase = 'after-sampling-stop'
-        script.ready = (async () => {
+        ready(script)
+        void (async () => {
           try {
             evidence.sourceRequests++
             const { scriptSource } = await cdp.send(
@@ -3323,11 +3839,12 @@ async function captureConsumerSources(cdp, page, label) {
                 scriptId: script.scriptId,
               }
             )
+            if (closed) return
             if (typeof scriptSource !== 'string')
               throw new Error(
                 'Debugger.getScriptSource returned no scriptSource text'
               )
-            if (closed || currentScripts.get(script.scriptId) !== script)
+            if (currentScripts.get(script.scriptId) !== script)
               throw new Error(
                 'Sampled script identity changed during source acquisition'
               )
@@ -3339,10 +3856,11 @@ async function captureConsumerSources(cdp, page, label) {
             metadata.sourceCapturedAt = new Date().toISOString()
             metadata.status = 'captured'
           } catch (error) {
+            if (closed) return
             metadata.status = 'error'
             metadata.sourceAcquisitionError = sourceAcquisitionError(error)
           } finally {
-            evidence.pending--
+            finish(script)
           }
         })()
         await script.ready
@@ -3374,7 +3892,23 @@ async function captureConsumerSources(cdp, page, label) {
   return scripts
 }
 
-async function createConsumer(url, label) {
+function createHDRResponseGate() {
+  let pending
+  return {
+    wait: () => pending,
+    hold() {
+      if (pending) throw new Error('An HDR response gate is already active')
+      const { promise, resolve } = Promise.withResolvers()
+      pending = promise
+      return () => {
+        pending = undefined
+        resolve()
+      }
+    },
+  }
+}
+
+async function createConsumer(url, label, packedVerifier) {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 1600 },
     deviceScaleFactor: 1,
@@ -3383,11 +3917,41 @@ async function createConsumer(url, label) {
   contexts.add(context)
   const page = await context.newPage()
   page.setDefaultTimeout(20000)
+  const hdrDelivery = createHDRResponseGate()
   const errors = [],
     warnings = [],
     network = [],
     hdr = [],
     pendingResponses = []
+  const packedScriptResponses = new Map()
+  let packedScriptResponseCount = 0
+  async function responseIdentity(response) {
+    const url = response.url()
+    const status = response.status()
+    const redirected = !!response.request().redirectedFrom()
+    const body = status === 200 && !redirected ? await response.body() : null
+    if (body?.length > evidenceLimits.fileBytes)
+      throw new Error(`Packed native response exceeds byte limit: ${url}`)
+    return { url, status, redirected, sha256: body ? hash(body) : null }
+  }
+  const packedNative = packedVerifier && {
+    verifier: packedVerifier,
+    get scriptResponseRevision() {
+      return packedScriptResponseCount
+    },
+    async scriptResponses(url) {
+      if (packedScriptResponseCount > 1024)
+        throw new Error(
+          'Packed native browser script response count exceeds 1024'
+        )
+      const identities = []
+      for (const entry of packedScriptResponses.get(url) ?? []) {
+        entry.identity ??= responseIdentity(entry.response)
+        identities.push(await entry.identity)
+      }
+      return identities
+    },
+  }
   page.on('pageerror', (error) => {
     diagnostic(label, 'pageerror', error.stack ?? String(error))
     if (errors.length < 100) errors.push(String(error))
@@ -3404,6 +3968,14 @@ async function createConsumer(url, label) {
       target.push(`${message.type()}: ${message.text().slice(0, 2048)}`)
   })
   page.on('response', (response) => {
+    if (packedNative && response.request().resourceType() === 'script') {
+      if (++packedScriptResponseCount <= 1024) {
+        const url = response.url()
+        const entries = packedScriptResponses.get(url) ?? []
+        entries.push({ response, identity: null })
+        packedScriptResponses.set(url, entries)
+      }
+    }
     if (network.length < 1024)
       network.push({
         url: response.url(),
@@ -3429,7 +4001,7 @@ async function createConsumer(url, label) {
     }
   })
   const cdp = await context.newCDPSession(page)
-  const scripts = await captureConsumerSources(cdp, page, label)
+  const scripts = await captureConsumerSources(cdp, page, label, packedNative)
   report.provenance[`${label}Protocol`] = await cdp.send('Browser.getVersion')
   await page.addInitScript(installProbe)
   // The consumer contract uses /hdr/, but neither workspace app ships a
@@ -3446,20 +4018,34 @@ async function createConsumer(url, label) {
       bytes: asset.bytes.length,
       sha256: asset.sha256,
     })
-    await page.route(endpoint, (route) =>
-      route.fulfill({
+    await page.route(endpoint, async (route) => {
+      const pending = hdrDelivery.wait()
+      if (pending) await pending
+      await route.fulfill({
         status: 200,
         contentType: 'application/octet-stream',
         body: asset.bytes,
       })
-    )
+    })
   }
   report.provenance[`${label}HDRDelivery`] = {
     scope:
       'Harness route serves real checked-in HDR bytes unchanged to the actual public loader; no app/SDK instrumentation or synthetic image',
     assets: assetProvenance,
   }
-  await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 })
+  const navigation = await page.goto(url, {
+    waitUntil: packedNative ? 'commit' : 'networkidle',
+    timeout: 60000,
+  })
+  if (packedNative) {
+    if (!navigation)
+      throw new Error('Packed native root navigation returned no HTTP response')
+    report.provenance.nativePacked.document = packedVerifier.document(
+      await responseIdentity(navigation)
+    )
+    await page.waitForLoadState('networkidle', { timeout: 60000 })
+    await verifyPackedNativeScripts(scripts, 'native-root')
+  }
   await page.waitForFunction(() => !!window.gradientFixture)
   return {
     context,
@@ -3470,6 +4056,7 @@ async function createConsumer(url, label) {
     warnings,
     network,
     hdr,
+    hdrDelivery,
     pendingResponses,
     label,
   }
@@ -3532,7 +4119,7 @@ async function mirrorWindow(page, name, resizeAllowance = 0, duration = 400) {
 async function captureHeapSnapshot(cdp, label) {
   const fileName = `${label}.heapsnapshot.json.gz`
   const rawLimit = 256 * 1024 * 1024
-  const compressedLimit = 64 * 1024 * 1024
+  const compressedLimit = evidenceLimits.fileBytes
   const pendingRawLimit = 64 * 1024 * 1024
   const started = Date.now()
   const rawHash = createHash('sha256')
@@ -3612,20 +4199,25 @@ async function captureHeapSnapshot(cdp, label) {
   // Register stream/listener cleanup before acquiring either streams or file.
   activeHeapCaptures.add(stop)
   try {
-    if (filesWritten >= 80)
-      throw new Error('Heap snapshot exceeds 80-file run cap')
+    const openError = evidenceBudgetError(
+      fileName,
+      0,
+      bytesWritten,
+      filesWritten + 1
+    )
+    if (openError) throw openError
     cdp.on('HeapProfiler.addHeapSnapshotChunk', onChunk)
     cdp.on('HeapProfiler.reportHeapSnapshotProgress', onProgress)
     gzip = createGzip()
     meter = new Transform({
       transform(chunk, encoding, callback) {
-        if (
-          record.compressedBytesProduced + chunk.length > compressedLimit ||
-          bytesWritten + chunk.length > 256 * 1024 * 1024
-        ) {
-          const error = new Error(
-            `Heap snapshot ${label} exceeds compressed-file or aggregate run byte cap`
-          )
+        const error = evidenceBudgetError(
+          fileName,
+          record.compressedBytesProduced + chunk.length,
+          bytesWritten + chunk.length,
+          filesWritten
+        )
+        if (error) {
           fail(error, 'truncated')
           callback(error)
           return
@@ -3719,18 +4311,36 @@ async function captureHeapSnapshot(cdp, label) {
 }
 
 async function resourceCycle(native, measured, index) {
-  const { page, cdp } = native
+  const { page, cdp, hdrDelivery } = native
+  async function attach(channel) {
+    const handle = await page.waitForFunction(
+      (owner) => window.__nativePerformance.attach(owner),
+      channel
+    )
+    await handle.dispose()
+  }
   const start = await probe(page)
+  const startThreeIds = new Set(start.three.map((record) => record.id))
+  const startBackendIds = new Set(
+    [...start.contexts, ...start.gpuDevices].map((record) => record.id)
+  )
   const startFixture = await fixture(page)
   const mirrorStart = await mirrorCall(page, 'snapshot')
-  await nativeCall(page, 'update', {
-    ...workload,
-    animate: 'off',
-    grain: 'on',
-    lightType: 'env',
-  })
-  await nativeCall(page, 'lifecycle.setMounted', true)
-  await page.evaluate(() => window.__nativePerformance.attach())
+  // An owned renderer prepares PMREM during HDR delivery. Attach before
+  // sending the original bytes so allocation and early disposal are observed.
+  const releaseNativeHDR = hdrDelivery.hold()
+  try {
+    await nativeCall(page, 'update', {
+      ...workload,
+      animate: 'off',
+      grain: 'on',
+      lightType: 'env',
+    })
+    await nativeCall(page, 'lifecycle.setMounted', true)
+    await attach('native')
+  } finally {
+    releaseNativeHDR()
+  }
   await page.waitForFunction(
     () => window.gradientFixture.snapshot().scene?.environmentUuid != null,
     undefined,
@@ -3744,7 +4354,7 @@ async function resourceCycle(native, measured, index) {
       (r) =>
         r.kind === 'geometry' &&
         r.owner === 'native' &&
-        !start.three.some((s) => s.id === r.id)
+        !startThreeIds.has(r.id)
     )
     .map((r) => r.id)
   const rendererIds = mounted.three
@@ -3752,7 +4362,7 @@ async function resourceCycle(native, measured, index) {
       (r) =>
         r.kind === 'renderer' &&
         r.owner === 'native' &&
-        !start.three.some((s) => s.id === r.id)
+        !startThreeIds.has(r.id)
     )
     .map((r) => r.id)
   await nativeCall(page, 'lifecycle.setMounted', false)
@@ -3797,15 +4407,21 @@ async function resourceCycle(native, measured, index) {
       visible: true,
       pixelDensity: 1,
     })
-  await mirrorCall(page, 'configureSource', 'main', {
-    mounted: true,
-    source: 'A',
-    width: 480,
-    height: 320,
-    pixelDensity: 1,
-    gradient: { ...workload, animate: 'off', grain: 'on', lightType: 'env' },
-    canvas: { envBasePath: '/hdr/', respectReducedMotion: true },
-  })
+  const releaseSourceHDR = hdrDelivery.hold()
+  try {
+    await mirrorCall(page, 'configureSource', 'main', {
+      mounted: true,
+      source: 'A',
+      width: 480,
+      height: 320,
+      pixelDensity: 1,
+      gradient: { ...workload, animate: 'off', grain: 'on', lightType: 'env' },
+      canvas: { envBasePath: '/hdr/', respectReducedMotion: true },
+    })
+    await attach('source:A')
+  } finally {
+    releaseSourceHDR()
+  }
   await mirrorCall(page, 'requestFrame', 'A')
   await page.waitForFunction(
     () => {
@@ -3882,7 +4498,7 @@ async function resourceCycle(native, measured, index) {
     (r) =>
       r.owner === 'native' &&
       r.kind === 'material' &&
-      !start.three.some((s) => s.id === r.id)
+      !startThreeIds.has(r.id)
   )
   check(
     `cycle ${index}: scoped material once`,
@@ -3891,23 +4507,44 @@ async function resourceCycle(native, measured, index) {
     materialRecords,
     'F12/F14 resource ownership'
   )
-  const targetRecords = end.three.filter(
-    (r) =>
-      r.owner === 'native' &&
-      r.kind === 'target' &&
-      !start.three.some((s) => s.id === r.id)
-  )
-  check(
-    `cycle ${index}: scoped targets released once outside resize`,
-    targetRecords.length > 0 &&
-      targetRecords.every(
-        (r) =>
-          r.terminalDisposals === 1 &&
-          r.disposals === r.resizeInvalidations + r.terminalDisposals
-      ),
-    targetRecords,
-    'F12/F14 target ownership'
-  )
+  const ownedScopes = [
+    ['native', 'main'],
+    ['source:A', 'mirror-source-main'],
+  ]
+  for (const [owner, scope] of ownedScopes) {
+    const backends = scopedBackends(end, scope).filter(
+      (record) => !startBackendIds.has(record.id)
+    )
+    const renderers = renderersForBackends(end, owner, backends)
+    const targetRecords = end.three.filter(
+      (r) =>
+        r.owner === owner && r.kind === 'target' && !startThreeIds.has(r.id)
+    )
+    check(
+      `cycle ${index}: ${owner} retires its fresh renderer and backend`,
+      backends.length === 1 &&
+        backends.every(
+          (backend) => backend.draws > 0 && observedBackendRetirement(backend)
+        ) &&
+        renderers.length === 1 &&
+        renderers.every((renderer) => renderer.rendererResourceState.released),
+      { backends, renderers },
+      'F12/F15 renderer/context ownership'
+    )
+    check(
+      `cycle ${index}: ${owner} scoped targets released once outside resize`,
+      targetRecords.some((r) => r.textureName === 'output') &&
+        targetRecords.some((r) => r.pmremResult === true) &&
+        targetRecords.some(
+          (r) =>
+            r.pmremScratchUse === true &&
+            r.targetReleaseBasis === 'terminal-dispose'
+        ) &&
+        targetRecords.every((r) => r.targetReleaseBasis !== null),
+      targetRecords,
+      'F12/F14 target ownership'
+    )
+  }
   check(
     `cycle ${index}: source/view teardown`,
     mirrors.sources.A.demand.visibleViews === 0 &&
@@ -3934,29 +4571,33 @@ async function resourceCycle(native, measured, index) {
     `cycle ${index}: no observed live owned context/device`,
     observedOwnedBackends.length > 0 &&
       scopedContexts.every((entry) => entry.lost || entry.collected) &&
-      scopedDevices.every(
-        (entry) =>
-          entry.destroys === 1 &&
-          !entry.lossError &&
-          !entry.bundlesUnobserved &&
-          !entry.activityUnobserved
-      ) &&
-      end.gpuUnobservedSubmissions === 0 &&
-      end.three
-        .filter((entry) => rendererIds.includes(entry.id))
-        .every((entry) => entry.rendererResourceState.released),
+      scopedDevices.every(observedBackendRetirement) &&
+      end.gpuUnobservedSubmissions === 0,
     { contexts: scopedContexts, devices: scopedDevices },
     'F12/F15 renderer/context ownership'
   )
   const window = await observationWindow(page, 120)
   assertUnrelatedIdle(window, `cycle ${index}`)
-  if (!measured || index % 10 === 0)
+  const postForcedGC = !measured || index % 10 === 0
+  let threeRetainedAfterGC = null
+  if (postForcedGC) {
     await cdp.send('HeapProfiler.collectGarbage')
+    threeRetainedAfterGC = await page.evaluate(() =>
+      window.__nativePerformance.ownedRetainedThree()
+    )
+    check(
+      `cycle ${index}: no owned renderer/target reachable after forced GC`,
+      threeRetainedAfterGC.length === 0,
+      threeRetainedAfterGC,
+      'F12/F15 JS retention'
+    )
+  }
   const heap = await cdp.send('Runtime.getHeapUsage')
   const record = {
     index,
     measured,
-    postForcedGC: !measured || index % 10 === 0,
+    postForcedGC,
+    threeRetainedAfterGC,
     resources: end.resources,
     gpuResources: end.gpuResources,
     gpuDevices: end.gpuDevices,
@@ -3967,12 +4608,13 @@ async function resourceCycle(native, measured, index) {
     listeners: end.listeners,
     mountedRendererInfo: mounted.rendererInfo,
     threeCreated: end.three.length,
-    threeLive: end.three
+    threeUnretired: end.three
       .filter(
         (r) =>
+          (r.owner === 'native' || r.owner.startsWith('source:')) &&
           r.kind !== 'texture' &&
           r.terminalDisposals !== 1 &&
-          !r.targetReleaseObserved &&
+          r.targetReleaseBasis === null &&
           !r.rendererResourceState?.released
       )
       .map((r) => ({ id: r.id, kind: r.kind, owner: r.owner })),
@@ -3980,7 +4622,9 @@ async function resourceCycle(native, measured, index) {
       (r) => r.kind === 'texture' || r.kind === 'target-texture'
     ),
     targetDisposalCalls: end.three.filter((r) => r.kind === 'target'),
-    threeDuplicateDisposals: end.three.filter((r) => r.terminalDisposals > 1),
+    threeDuplicateDisposals: end.three.filter(
+      (r) => r.terminalDisposals > 1 || r.underlyingDisposals > 1
+    ),
     contexts: end.contexts.map(({ id, scope, lost, collected }) => ({
       id,
       scope,
@@ -3993,21 +4637,19 @@ async function resourceCycle(native, measured, index) {
     heap,
   }
   check(
-    `cycle ${index}: zero retained owned native state`,
-    record.threeLive.filter(
-      (entry) => entry.owner === 'native' || entry.owner.startsWith('source:')
-    ).length === 0 &&
+    `cycle ${index}: zero unretired owned native state`,
+    record.threeUnretired.length === 0 &&
       mirrors.sources.A.demand.visibleViews === 0 &&
       mirrors.sources.A.demand.pendingFrames === 0 &&
       mirrors.instrumentation.viewWrappers === 0 &&
       mirrors.instrumentation.pendingRequests === 0 &&
       unmountedFixture.canvas === null,
     {
-      threeLive: record.threeLive,
+      threeUnretired: record.threeUnretired,
       source: mirrors.sources.A,
       subscriptions: mirrors.instrumentation,
     },
-    'F12/F15/F16 retained ownership state'
+    'F12/F15/F16 ownership retirement'
   )
   if (measured) report.cycles.push(record)
   else report.warmup = record
@@ -4067,6 +4709,74 @@ async function toolchain(directory) {
   }
   return result
 }
+
+async function admitPreparedManifest(path, signal) {
+  const identity = {
+    path,
+    sha256: null,
+    currentPreparationInputsMatch: null,
+  }
+  report.provenance.manifest = identity
+  const bytes = await readFile(path, { signal })
+  identity.sha256 = hash(bytes)
+  const manifest = await loadPreparedNativeConsumers(path, { signal })
+  const currentHarness = hash(
+    await readFile(fileURLToPath(import.meta.url), { signal })
+  )
+  // The canonical loader reads the path itself. Bind its validated object to
+  // the original bytes as well as checking that the file still has those bytes.
+  if (
+    !bytes.equals(await readFile(path, { signal })) ||
+    !isDeepStrictEqual(manifest, JSON.parse(bytes.toString('utf8')))
+  )
+    throw new Error(
+      'Prepared manifest bytes changed during performance admission'
+    )
+  signal.throwIfAborted()
+  Object.assign(identity, {
+    preparationFingerprint: manifest.candidate.fingerprint,
+    currentPreparationInputsMatch: true,
+    changedInputs: [],
+  })
+  return { manifest, currentHarness }
+}
+
+async function admitPackedNative(manifest, signal) {
+  if (options['--native-provenance'] !== 'packed') return undefined
+  const consumer = selectPackedNativeConsumer(manifest, options['--native-url'])
+  const inputPath = '.qualification/production-report.json'
+  const graphPath = join(consumer.root, inputPath)
+  const graphInput = consumer.artifacts.inputs.files.find(
+    ({ path }) => path === inputPath
+  )
+  const graphBytes = await readFile(graphPath, { signal })
+  const graphSHA256 = hash(graphBytes)
+  if (graphSHA256 !== graphInput?.sha256)
+    throw new Error(
+      'Packed native production graph SHA-256 differs from sealed consumer inputs'
+    )
+  const { graph } = JSON.parse(graphBytes)
+  if (!isDeepStrictEqual(graph, consumer.evidence.graph.graph))
+    throw new Error(
+      'Packed native production graph does not match the sealed manifest graph'
+    )
+  const verifier = createPackedNativeVerifier(consumer, manifest.packages, graph)
+  report.provenance.nativePacked = {
+    status: 'pending-wire-verification',
+    url: verifier.url,
+    consumer: consumer.id,
+    productionRoot: consumer.artifacts.production.root,
+    productionGraph: { path: graphPath, sha256: graphSHA256 },
+    verifierSHA256: hash(
+      await readFile(new URL('./packed-native-provenance.mjs', import.meta.url), {
+        signal,
+      })
+    ),
+    document: null,
+    checkpoints: [],
+  }
+  return { consumer, verifier }
+}
 try {
   await mkdir(run)
   await save('ownership.json', {
@@ -4087,71 +4797,54 @@ try {
       deadlineMinutes: 20,
     },
   })
-  const manifestBytes = await readFile(resolve(options['--manifest']))
-  const manifest = JSON.parse(manifestBytes)
-  if (
-    !manifest.candidate?.inputs ||
-    !manifest.packages?.native ||
-    !manifest.consumers?.length
+  const { manifest, currentHarness } = await admitPreparedManifest(
+    resolve(options['--manifest']),
+    admission.signal
   )
-    throw new Error('Expected actual F26 prepared manifest schema')
-  const changed = []
-  for (const input of manifest.candidate.inputs) {
-    try {
-      const actual = hash(await readFile(resolve(root, input.path)))
-      if (actual !== input.sha256)
-        changed.push({ path: input.path, prepared: input.sha256, actual })
-    } catch (error) {
-      changed.push({ path: input.path, error: String(error) })
-    }
-  }
-  report.provenance = {
-    manifest: {
-      path: resolve(options['--manifest']),
-      sha256: hash(manifestBytes),
-      preparationFingerprint: manifest.candidate.fingerprint,
-      currentPreparationInputsMatch: changed.length === 0,
-      changedInputs: changed,
-    },
+  const packed = await admitPackedNative(manifest, admission.signal)
+  const packedNative = packed?.verifier
+  const inputHashes = new Map(
+    manifest.candidate.inputs.map(({ path, sha256 }) => [path, sha256])
+  )
+  Object.assign(report.provenance, {
     artifactPair: Object.fromEntries(
-      await Promise.all(
-        Object.entries(manifest.packages).map(async ([key, pkg]) => {
-          const actual = hash(await readFile(pkg.tarball))
-          if (actual !== pkg.sha256)
-            throw new Error(`Prepared ${key} tarball digest mismatch`)
-          return [
-            key,
-            {
-              name: pkg.name,
-              version: pkg.version,
-              sha256: actual,
-              tarball: pkg.tarball,
-            },
-          ]
-        })
+      Object.entries(manifest.packages).map(
+        ([key, { name, version, sha256, tarball }]) => [
+          key,
+          { name, version, sha256, tarball },
+        ]
       )
     ),
-    currentHarness: hash(await readFile(fileURLToPath(import.meta.url))),
-    currentRootManifest: hash(await readFile(join(root, 'package.json'))),
-    currentLock: hash(await readFile(join(root, 'bun.lock'))),
+    currentHarness,
+    currentRootManifest: inputHashes.get('package.json'),
+    currentLock: inputHashes.get('bun.lock'),
+    preparationController: manifest.evidence.controller,
     node: process.version,
     platform: process.platform,
     arch: process.arch,
     playwright: require('@playwright/test/package.json').version,
     chromiumLaunchOptions,
     identityScope:
-      'Prepared package pair and served-script hashes are distinct from the full integrated checkout identity. Stale preparation inputs are listed, never relabeled as current full-candidate proof.',
+      'Canonical admission verifies the current preparation inputs, controller, packs and independent consumers. Served-script and source-map matches are separate observations, not inferred from admission or URL.',
     consumers: manifest.consumers.map(
-      ({ id, kind, root, baseURL, svelteVersion, mode }) => ({
+      ({ id, kind, root, baseURL, svelteVersion, mode, artifacts }) => ({
         id,
         kind,
         root,
         baseURL,
         svelteVersion,
         mode,
+        installedProviders: Object.fromEntries(
+          Object.entries(artifacts.installed).map(
+            ([kind, { root, installerMetadata }]) => [
+              kind,
+              { root, installerMetadata },
+            ]
+          )
+        ),
       })
     ),
-  }
+  })
   report.workload = {
     name: 'Mint explicit matched output',
     width: 480,
@@ -4191,7 +4884,11 @@ try {
     timeout: 30000,
   })
   report.provenance.browser = browser.version()
-  const native = await createConsumer(options['--native-url'], 'native')
+  const native = await createConsumer(
+    options['--native-url'],
+    'native',
+    packedNative
+  )
   const { page, cdp } = native
   report.native = {
     errors: native.errors,
@@ -4273,15 +4970,11 @@ try {
     manifest
   )
   report.provenance.nativeServed = inventory
-  const matchedConsumer = manifest.consumers.find(
-    (entry) =>
-      new URL(entry.baseURL).origin === new URL(options['--native-url']).origin
-  )
-  report.provenance.nativeConsumerCorrelation = matchedConsumer
+  report.provenance.nativeConsumerCorrelation = packedNative
     ? {
-        id: matchedConsumer.id,
+        id: 'plain-current',
         basis:
-          'URL origin plus actual served-script byte matches; URL alone is not package identity',
+          'Sealed plain-current root document, exact browser and CDP chunk bytes, linked map bytes, and installed provider joins; see nativePacked checkpoints',
         byteMatches: inventory.filter(
           (entry) => entry.preparedByteMatches.length
         ),
@@ -4289,7 +4982,7 @@ try {
     : {
         id: null,
         basis:
-          'Workspace URL: manifest identifies prepared packages only, not these served workspace bytes',
+          'Workspace/descriptive mode (not packed): the manifest identifies prepared packages only; served scripts are not qualified as sealed production bytes',
         byteMatches: [],
       }
   report.provenance.nativePackageSourceMatches = inventory.flatMap(
@@ -4308,8 +5001,8 @@ try {
   report.provenance.toolchains = {
     scope:
       'Read from actual installed package metadata; server attribution additionally requires the served-byte/source correlations above.',
-    native: matchedConsumer
-      ? await toolchain(matchedConsumer.root)
+    native: packed
+      ? await toolchain(packed.consumer.root)
       : {
           workspacePlain: await toolchain(
             join(root, 'apps/example-svelte-dev')
@@ -4465,10 +5158,7 @@ try {
     nativeCall(page, 'update', { uTime: 4 })
   )
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await nativeCall(page, 'lifecycle.setVisible', false)
-  await idle(page, 'offscreen')
-  await nativeCall(page, 'lifecycle.setVisible', true)
-  await nativeCall(page, 'update', { animate: 'off' })
+  await offscreenLifecycle(page, 4)
   await nativeCall(page, 'lifecycle.setMounted', false)
 
   await mirrorCall(page, 'configureSource', 'main', {
@@ -4632,6 +5322,7 @@ try {
     height: 180,
     pixelDensity: 1,
   })
+  const beforeHide = (await mirrorCall(page, 'requestFrame', 'A')).sources.A
   for (const id of ['square', 'wide', 'tall'])
     await mirrorCall(page, 'configureView', id, { visible: false })
   await page.waitForFunction(
@@ -4641,47 +5332,80 @@ try {
   )
   await settle(page)
   const hidden = await mirrorWindow(page, 'all views hidden')
-  const hiddenOwnedBackends = [
-    ...hidden.window.last.probe.contexts,
-    ...hidden.window.last.probe.gpuDevices,
-  ].filter((entry) => entry.scope === 'mirror-source-main')
+  const hiddenSource = hidden.after.sources.A
+  const hiddenProbe = hidden.window.last.probe
+  const hiddenOwnedBackends = scopedBackends(hiddenProbe, 'mirror-source-main')
+  const hiddenRenderers = renderersForBackends(
+    hiddenProbe,
+    'source:A',
+    hiddenOwnedBackends
+  )
   check(
     'last hidden view releases source GPU',
-    hidden.after.sources.A.demand.pendingFrames === 0 &&
-      hidden.after.sources.A.rendererIdentity === null &&
-      hidden.after.sources.A.state.status === 'absent' &&
-      hiddenOwnedBackends.length > 0 &&
-      hiddenOwnedBackends.every(
-        (entry) => entry.lost || entry.collected || entry.destroys === 1
-      ),
-    { source: hidden.after.sources.A, probe: hidden.window.last.probe },
+    beforeHide.state.status === 'ready' &&
+      hiddenSource.state.status === 'loading' &&
+      hiddenSource.state.generation === beforeHide.state.generation + 1 &&
+      hiddenSource.handleIdentity === beforeHide.handleIdentity &&
+      hiddenSource.demand.visibleViews === 0 &&
+      hiddenSource.demand.pendingFrames === 0 &&
+      hiddenSource.rendererIdentity === null &&
+      hiddenSource.contextIdentity === null &&
+      hiddenSource.frames === hidden.before.sources.A.frames &&
+      drawDelta(hidden.window, 'mirror-source-main') === 0 &&
+      hiddenOwnedBackends.length === 1 &&
+      hiddenOwnedBackends.every(observedBackendRetirement) &&
+      hiddenRenderers.length === 1 &&
+      hiddenRenderers.every((renderer) => renderer.rendererResourceState.released),
+    { beforeHide, source: hiddenSource, hiddenOwnedBackends, hiddenRenderers },
     'F15/F16 GPU demand release'
   )
-  const hiddenBefore = await mirrorCall(page, 'snapshot')
+  const hiddenBefore = hidden.after
   await mirrorCall(page, 'requestFrame', 'A')
   await settle(page)
   const hiddenAfter = await mirrorCall(page, 'snapshot')
   const hiddenAfterProbe = await probe(page)
-  const hiddenAfterBackends = [
-    ...hiddenAfterProbe.contexts,
-    ...hiddenAfterProbe.gpuDevices,
-  ].filter((entry) => entry.scope === 'mirror-source-main')
+  const hiddenAfterSource = hiddenAfter.sources.A
+  const hiddenAfterBackends = scopedBackends(
+    hiddenAfterProbe,
+    'mirror-source-main'
+  )
+  const oneShotBackends = hiddenAfterBackends.filter(
+    (record) => !hiddenOwnedBackends.some(({ id }) => id === record.id)
+  )
+  const oneShotRenderers = renderersForBackends(
+    hiddenAfterProbe,
+    'source:A',
+    oneShotBackends
+  )
   check(
     'hidden one-shot completes then releases',
-    hiddenAfter.sources.A.frames > hiddenBefore.sources.A.frames &&
-      hiddenAfter.sources.A.demand.pendingFrames === 0 &&
-      hiddenAfter.sources.A.rendererIdentity === null &&
-      hiddenAfter.sources.A.state.status === 'absent' &&
-      hiddenAfter.sources.A.handleIdentity ===
+    hiddenBefore.sources.A.state.status === 'loading' &&
+      hiddenAfterSource.frames === hiddenBefore.sources.A.frames + 1 &&
+      hiddenAfterSource.lastFrame?.generation ===
+        hiddenBefore.sources.A.state.generation &&
+      hiddenAfterSource.state.status === 'loading' &&
+      hiddenAfterSource.state.generation ===
+        hiddenBefore.sources.A.state.generation + 1 &&
+      hiddenAfterSource.handleIdentity ===
         hiddenBefore.sources.A.handleIdentity &&
-      hiddenAfterBackends.length > 0 &&
-      hiddenAfterBackends.every(
-        (entry) => entry.lost || entry.collected || entry.destroys === 1
-      ),
+      hiddenAfterSource.demand.visibleViews === 0 &&
+      hiddenAfterSource.demand.pendingFrames === 0 &&
+      hiddenAfterSource.rendererIdentity === null &&
+      hiddenAfterSource.contextIdentity === null &&
+      hiddenAfter.instrumentation.pendingRequests === 0 &&
+      ['square', 'wide', 'tall'].every(
+        (id) => hiddenAfter.views[id].copies === hiddenBefore.views[id].copies
+      ) &&
+      oneShotBackends.length === 1 &&
+      oneShotBackends.every((backend) => backend.draws > 0) &&
+      hiddenAfterBackends.every(observedBackendRetirement) &&
+      oneShotRenderers.length === 1 &&
+      oneShotRenderers.every((renderer) => renderer.rendererResourceState.released),
     {
       before: hiddenBefore.sources.A,
-      after: hiddenAfter.sources.A,
+      after: hiddenAfterSource,
       contextsAndDevices: hiddenAfterBackends,
+      oneShotRenderers,
     },
     'F15 hidden one-shot'
   )
@@ -4811,11 +5535,11 @@ try {
       'F12 controls/listener ownership'
     )
     check(
-      `cycle ${cycle.index}: owned Three live plateau`,
-      cycle.threeLive.length <= warm.threeLive.length,
+      `cycle ${cycle.index}: owned Three retirement plateau`,
+      cycle.threeUnretired.length <= warm.threeUnretired.length,
       {
-        warm: warm.threeLive,
-        current: cycle.threeLive,
+        warm: warm.threeUnretired,
+        current: cycle.threeUnretired,
         duplicates: cycle.threeDuplicateDisposals,
       },
       'F12/F14 disposal ownership'
@@ -4839,6 +5563,8 @@ try {
     'native-final',
     manifest
   )
+  if (packedNative)
+    report.provenance.nativePacked.status = 'verified-root-through-final-inventory'
   await bounded(
     () => native.context.close(),
     5000,
@@ -5079,22 +5805,21 @@ try {
         ? 'measured-with-comparator-attribution-limitations'
         : 'measured'
       : report.measurementStatus
-  await save('report.json', report)
-  console.log(
-    JSON.stringify({
-      status: report.status,
-      measurementStatus: report.measurementStatus,
-      qualificationStatus: report.qualificationStatus,
-      allocationReview: {
-        required: true,
-        status: report.allocationReview.status,
-      },
-      heapReview: { required: true, status: report.heapReview.status },
-      report: join(run, 'report.json'),
-      failedChecks: report.checks
-        .filter((entry) => !entry.pass)
-        .map((entry) => ({ name: entry.name, owner: entry.owner })),
-    })
-  )
+  const summary = {
+    status: report.status,
+    measurementStatus: report.measurementStatus,
+    qualificationStatus: report.qualificationStatus,
+    allocationReview: {
+      required: true,
+      status: report.allocationReview.status,
+    },
+    heapReview: { required: true, status: report.heapReview.status },
+    report: join(run, 'report.json'),
+    failedChecks: report.checks
+      .filter((entry) => !entry.pass)
+      .map((entry) => ({ name: entry.name, owner: entry.owner })),
+  }
+  await saveReport(summary)
+  console.log(JSON.stringify(summary))
   if (report.measurementStatus !== 'pass') process.exitCode = 1
 }

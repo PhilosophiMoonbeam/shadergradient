@@ -14,6 +14,7 @@ export const load = (({ url }) => {
   return {
     preset,
     requestLabel,
+    query: url.search,
     title: presets[preset].title,
   }
 }) satisfies PageServerLoad

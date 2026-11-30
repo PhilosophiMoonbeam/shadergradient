@@ -1,25 +1,34 @@
-import { TresCanvas } from '@tresjs/core'
+import { TresCanvas, useTresContext } from '@tresjs/core'
 import { LinearSRGBColorSpace, NoToneMapping, PerspectiveCamera } from 'three'
 import {
   computed,
   defineComponent,
   h,
+  inject,
   mergeProps,
   onMounted,
   onScopeDispose,
   provide,
   ref,
   shallowRef,
-  watch,
   watchEffect,
 } from 'vue'
-import type { InjectionKey, PropType, Ref } from 'vue'
+import type { PropType } from 'vue'
 import { defaultEnvBasePath } from '@shadergradient/core'
 
-export const canvasContext: InjectionKey<{
-  envBasePath: Ref<string>
-  reducedMotion: Ref<boolean>
-}> = Symbol('ShaderGradientCanvas')
+import { canvasContext, createLegacyCanvasContext } from './legacy-context'
+
+const LegacyCanvasRoot = defineComponent({
+  name: 'ShaderGradientLegacyCanvasRoot',
+  setup(_props, { slots }) {
+    const context = useTresContext()
+    const canvas = inject(canvasContext)!
+    const detach = canvas.attach(context)
+    onScopeDispose(detach)
+    // Mount scene children only after the host registers an active camera.
+    return () => (context.camera.activeCamera.value ? slots.default?.() : null)
+  },
+})
 
 export const ShaderGradientCanvas = defineComponent({
   name: 'ShaderGradientCanvas',
@@ -36,43 +45,31 @@ export const ShaderGradientCanvas = defineComponent({
     threshold: { type: Number, default: 0.1 },
     rootMargin: { type: String, default: '0px' },
     preserveDrawingBuffer: { type: Boolean, default: false },
+    renderMode: {
+      type: String as PropType<'always' | 'on-demand' | 'manual'>,
+      default: 'always',
+    },
     powerPreference: {
       type: String as PropType<WebGLPowerPreference>,
       default: 'default',
     },
   },
-  setup(props, { attrs, slots }) {
+  emits: { error: (_error: unknown) => true },
+  setup(props, { attrs, slots, emit, expose }) {
     const container = ref<HTMLElement>()
     const mounted = ref(false)
     const visible = ref(false)
     const reducedMotion = ref(false)
     const camera = shallowRef<PerspectiveCamera>()
-    const canvasElement = shallowRef<HTMLCanvasElement>()
-
-    // Browsers keep a dropped context alive until garbage collection and evict the
-    // oldest ones once too many exist, so the context is released with its canvas.
-    function releaseContext() {
-      const canvas = canvasElement.value
-      canvasElement.value = undefined
-      if (!canvas) return
-      const gl =
-        (canvas.getContext('webgl2') as WebGL2RenderingContext | null) ??
-        (canvas.getContext('webgl') as WebGLRenderingContext | null)
-      if (gl && !gl.isContextLost())
-        gl.getExtension('WEBGL_lose_context')?.loseContext()
-    }
-
-    watch(
-      visible,
-      (isVisible, wasVisible) => {
-        if (wasVisible && !isVisible) releaseContext()
-      },
-      { flush: 'sync' }
-    )
-    provide(canvasContext, {
-      envBasePath: computed(() => props.envBasePath),
+    const lifecycle = createLegacyCanvasContext(
+      computed(() => props.envBasePath),
       reducedMotion,
-    })
+      computed(() => props.fov),
+      (error) => emit('error', error)
+    )
+    provide(canvasContext, lifecycle)
+    // Private framework-native handoff for legacy Source/View, not a DOM lookup.
+    expose({ gradientCanvas: lifecycle })
 
     onMounted(() => {
       camera.value = new PerspectiveCamera(props.fov, 1, 0.1, 1000)
@@ -97,25 +94,15 @@ export const ShaderGradientCanvas = defineComponent({
         if (container.value) observer.observe(container.value)
         cleanup(() => observer.disconnect())
       })
-      const canvasWatcher = new MutationObserver(() => {
-        const canvas = container.value?.querySelector('canvas')
-        if (canvas) canvasElement.value = canvas
-      })
-      if (container.value)
-        canvasWatcher.observe(container.value, {
-          childList: true,
-          subtree: true,
-        })
       cleanupMounted = () => {
         stop()
-        canvasWatcher.disconnect()
         preference.removeEventListener('change', updatePreference)
       }
       mounted.value = true
     })
     let cleanupMounted = () => {}
     onScopeDispose(() => {
-      releaseContext()
+      lifecycle.dispose()
       cleanupMounted()
     })
     watchEffect(() => {
@@ -146,6 +133,7 @@ export const ShaderGradientCanvas = defineComponent({
                 TresCanvas,
                 {
                   camera: camera.value,
+                  renderMode: props.renderMode,
                   dpr: props.pixelDensity,
                   outputColorSpace: LinearSRGBColorSpace,
                   toneMapping: NoToneMapping,
@@ -156,8 +144,9 @@ export const ShaderGradientCanvas = defineComponent({
                   preserveDrawingBuffer: props.preserveDrawingBuffer,
                   powerPreference: props.powerPreference,
                   style: { pointerEvents: props.pointerEvents },
+                  onError: (error: unknown) => lifecycle.reportError(error),
                 },
-                { default: () => slots.default?.() }
+                { default: () => h(LegacyCanvasRoot, null, slots) }
               )
             : slots.fallback?.(),
         ]

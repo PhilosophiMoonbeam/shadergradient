@@ -16,7 +16,7 @@
 
 The SDK includes `camera-controls@2.9.0`; it does not require React, R3F or TresJS. These bounds describe this SDK/toolchain, not a demand to upgrade unrelated legacy React/Vue apps. See [plain and Kit examples](../../apps/examples/README.md) for complete local preparation and consumer commands. A plain Svelte app uses its Svelte Vite compiler; SvelteKit uses its normal compiled SSR pipeline. Keep SSR enabled: do not add `ssr = false` or browser-only import workarounds. Raw Node can import the built framework-neutral core, but cannot parse the native package's uncompiled `.svelte` files; that is not compiled SvelteKit SSR failure.
 
-**Only after actual matching registry publication**, an installation could instead use `bun add @shadergradient/core@^0.1.0 @shadergradient/three@^0.1.0 @shadergradient/svelte@^0.1.0 @threlte/core@8.6.1 three@0.186.1 svelte@5.57.3`. Check the release plan for exact published versions; this is conditional future guidance, not an available-now command. Current preparation uses Bun 1.4.4, fresh public local tarball root overrides and a genuinely generated consumer `bun.lock`, followed by `bun install --linker isolated --frozen-lockfile` outside the checkout. Preserve ambient-type overrides; no Bun install/render success is asserted here.
+**Only after actual matching registry publication**, an installation could instead use `bun add @shadergradient/core@^0.1.0 @shadergradient/three@^0.1.0 @shadergradient/svelte@^0.2.0 @threlte/core@8.6.1 three@0.186.1 svelte@5.57.3`. Check the release plan for exact published versions; this is conditional future guidance, not an available-now command. Current preparation uses Bun 1.4.4, fresh public local tarball root overrides and a genuinely generated consumer `bun.lock`, followed by `bun install --linker isolated --frozen-lockfile` outside the checkout. Preserve ambient-type overrides; no Bun install/render success is asserted here.
 
 ## Managed gradient
 
@@ -96,6 +96,11 @@ CSS backgrounds, DOM elements and other transparent meshes do not supply the
 opaque-scene transmission buffer. Without scene detail or suitable lighting,
 clear glass can be hard to see. In external mode the host supplies the scene
 content and environment; the Gradient still does not take ownership of them.
+
+For more consistent opaque coverage across the two common backends, set
+`portableTransmission` on the owned Canvas (or pass it in the Source's `canvas`
+option). It is off by default. See the
+[Three package's scene and raster limits](https://www.npmjs.com/package/@shadergradient/three#opt-in-to-portable-transmission).
 
 The sphere is a closed shape; plane and waterPlane are open glass sheets, not
 solid lenses or closed water volumes. All three retain live tint, roughness and

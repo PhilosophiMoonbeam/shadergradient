@@ -2,6 +2,7 @@
 // acquisition, workspace aliases, private entries, servers, or browser work.
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { createRetirementFixtureFiles } from './native-retirement-fixtures.mjs'
 import { qualifyNativeRetirement } from './native-retirement-qualify.mjs'
@@ -14,6 +15,8 @@ import {
 import { qualifyLegacyVueOwnership } from './legacy-vue-ownership-qualification.mjs'
 import { qualifyLegacyReactVariants } from './legacy-variants-qualify.mjs'
 import { qualifyLegacyReactHDR } from './legacy-react-hdr-qualification.mjs'
+import { createCanvasAppFiles } from './canvas-smoke.mjs'
+import { navigateAndCaptureBackendCapabilities } from '../browser/backend-capabilities.mjs'
 
 export const frameworkPackageDirectories = {
   react: 'shadergradient',
@@ -898,6 +901,235 @@ await writeFile(reportPath, JSON.stringify(report, null, 2) + '\n')
 if (report.shaderAssets) assert.equal(report.shaderAssets.retainedAssetHashes.length, 0, 'Unused public shader asset payload survived minimal handle/preset build; see ' + reportPath)
 `
 
+const packedCanvasCells = new Set([
+  'modern-react',
+  'modern-react19-floor',
+  'modern-vue',
+])
+const packedCanvasDirectory = '.qualification/canvas'
+const packedCanvasReport = '.qualification/canvas-evidence.json'
+const packedCanvasOutputs = {
+  client: 'dist',
+  ssr: 'dist-server',
+}
+const canvasGenerator = fileURLToPath(
+  new URL('./canvas-smoke.mjs', import.meta.url)
+)
+
+async function packedCanvasSources(cell, pins, packages, cancellation) {
+  const react = cell.kind === 'react'
+  const artifacts = Object.fromEntries(
+    [
+      ['core', packages.core],
+      ['engine', packages.three],
+      [cell.kind, packages[cell.kind]],
+    ].map(([key, { name, version, sha256 }]) => [
+      key,
+      { name, version, sha256 },
+    ])
+  )
+  const dependencies = {
+    three: pins.three,
+    ...Object.fromEntries(
+      Object.values(artifacts).map(({ name, version }) => [name, version])
+    ),
+    ...(react
+      ? {
+          react: pins.react,
+          'react-dom': pins['react-dom'],
+          '@react-three/fiber': pins['@react-three/fiber'],
+        }
+      : { vue: pins.vue, '@tresjs/core': pins['@tresjs/core'] }),
+  }
+  return createCanvasAppFiles(
+    {
+      fixtureRevision: 2,
+      generatorSha256: createHash('sha256')
+        .update(await cancellation.fs.readFile(canvasGenerator))
+        .digest('hex'),
+      selected: [cell.kind],
+      artifacts,
+      dependencies,
+      ...(react
+        ? { reactVersion: pins.react, fiberVersion: pins['@react-three/fiber'] }
+        : { vuePeerCell: 'current' }),
+      three: pins.three,
+    },
+    // Vue exposes its own matching renderer through this public subpath; the
+    // transitive package is not a top-level import in this isolated install.
+    { vueServerRenderer: 'vue/server-renderer' }
+  )
+}
+
+function packedCanvasTarget(cell, ctx, sandbox) {
+  const cwd = join(cell.root, packedCanvasDirectory)
+  return {
+    baseURL: `http://127.0.0.1:${cell.port}/?framework=${cell.kind}`,
+    port: cell.port,
+    launch: {
+      ...sandbox(ctx, cwd, ctx.toolchain.node, [
+        join(cwd, 'server.mjs'),
+        '--port',
+        String(cell.port),
+      ]),
+      env: {
+        NODE_ENV: 'production',
+        NODE_PATH: '',
+        NODE_OPTIONS: '',
+        TMPDIR: join(ctx.root, 'tmp'),
+      },
+    },
+  }
+}
+
+function assertCanvasEntrypoints(cell, artifacts) {
+  assert.ok(
+    artifacts.client?.files?.some(({ path }) => path === 'index.html') &&
+      artifacts.client.files.some(({ path }) =>
+        /^assets\/.+\.js$/.test(path)
+      ) &&
+      artifacts.ssr?.files?.some(({ path }) => path === 'ssr-entry.js'),
+    `${cell.id}: packed Canvas production client or SSR entry is missing`
+  )
+}
+
+async function preparePackedCanvas(ctx, cell, pins, packages, vite, api) {
+  const cancellation = ctx.cancellation
+  const { mkdir, writeFile } = cancellation.fs
+  cell.canvas = packedCanvasTarget(cell, ctx, api.sandbox)
+  const cwd = cell.canvas.launch.cwd
+  await mkdir(cwd)
+  const sources = await packedCanvasSources(cell, pins, packages, cancellation)
+  for (const [name, source] of Object.entries(sources))
+    await writeFile(join(cwd, name), source, { flag: 'wx' })
+  const isolation = { cwd, isolated: true }
+  const build = async (kind, args) => {
+    const result = await api.run(
+      ctx,
+      `${cell.id}-canvas-${kind}`,
+      ctx.toolchain.node,
+      [join(vite.root, 'bin/vite.js'), 'build', ...args],
+      isolation
+    )
+    const root = join(cwd, packedCanvasOutputs[kind])
+    return {
+      root,
+      files: await api.inventory(root, undefined, cancellation),
+      log: result.log,
+    }
+  }
+  const client = await build('client', [])
+  const ssr = await build('ssr', [
+    '--ssr',
+    'ssr-entry.js',
+    '--outDir',
+    packedCanvasOutputs.ssr,
+  ])
+  assertCanvasEntrypoints(cell, { client, ssr })
+  const proof = await api.run(
+    ctx,
+    `${cell.id}-canvas-ssr-proof`,
+    ctx.toolchain.node,
+    [
+      '--input-type=module',
+      '--eval',
+      `import assert from 'node:assert/strict'
+import { render } from './dist-server/ssr-entry.js'
+const { body, state } = await render(${JSON.stringify(`?framework=${cell.kind}`)})
+assert.equal(state.kind, ${JSON.stringify(cell.kind)})
+assert.match(body, /data-fallback="deferred"/)
+assert.doesNotMatch(body, /<canvas\\b/)
+console.log(JSON.stringify({ kind: state.kind, fallback: 'deferred', canvas: false }))`,
+    ],
+    { ...isolation, env: cell.canvas.launch.env }
+  )
+  ssr.proof = proof.log
+  const report = join(cell.root, packedCanvasReport)
+  const artifacts = { client, ssr, report }
+  await api.putJSON(report, { target: cell.canvas, artifacts }, cancellation, {
+    flag: 'wx',
+  })
+  return artifacts
+}
+
+// The Canvas report is hashed with the fixture sources in the enclosing cell.
+// Reconstruct the target rather than trusting a separately supplied server.
+export async function assertPackedCanvas(
+  cell,
+  ctx,
+  packages,
+  api,
+  cancellation
+) {
+  if (!packedCanvasCells.has(cell.id)) {
+    assert.equal(
+      cell.canvas,
+      undefined,
+      `${cell.id}: unexpected packed Canvas target`
+    )
+    assert.equal(cell.artifacts.canvas, undefined)
+    return
+  }
+  assert.equal(cell.root, join(ctx.root, 'consumers', cell.id))
+  assert.deepEqual(
+    ctx.prefix?.slice(-2),
+    ['--tmpfs', api.checkout],
+    `${cell.id}: packed Canvas launch lost checkout-denial sandbox`
+  )
+  const target = packedCanvasTarget(cell, ctx, api.sandbox)
+  assert.deepEqual(
+    cell.canvas,
+    target,
+    `${cell.id}: packed Canvas launch changed`
+  )
+  const artifacts = cell.artifacts.canvas
+  const report = join(cell.root, packedCanvasReport)
+  assert.equal(
+    artifacts?.report,
+    report,
+    `${cell.id}: missing packed Canvas build evidence`
+  )
+  assert.deepEqual(
+    await api.json(report, cancellation),
+    { target, artifacts },
+    `${cell.id}: packed Canvas build evidence changed`
+  )
+  const inputs = cell.artifacts.inputs
+  assert.equal(
+    inputs?.root,
+    cell.root,
+    `${cell.id}: missing packed Canvas source inventory`
+  )
+  const sources = await packedCanvasSources(
+    cell,
+    frameworkPins(cell),
+    packages,
+    cancellation
+  )
+  const hashes = new Map(inputs.files.map(({ path, sha256 }) => [path, sha256]))
+  assert.ok(
+    hashes.has(packedCanvasReport),
+    `${cell.id}: packed Canvas evidence is outside the source inventory`
+  )
+  for (const [name, source] of Object.entries(sources)) {
+    assert.equal(
+      hashes.get(join(packedCanvasDirectory, name)),
+      createHash('sha256').update(source).digest('hex'),
+      `${cell.id}: missing or changed packed Canvas source ${name}`
+    )
+  }
+  assertCanvasEntrypoints(cell, artifacts)
+  for (const [kind, output] of Object.entries(packedCanvasOutputs)) {
+    const root = join(target.launch.cwd, output)
+    assert.equal(artifacts[kind].root, root)
+    assert.deepEqual(
+      await api.inventory(root, undefined, cancellation),
+      artifacts[kind].files,
+      `${cell.id}: packed Canvas ${kind} output inventory changed`
+    )
+  }
+}
+
 // Called only from prepareNativeConsumers, with its cancellation, accounting,
 // toolchain, artifact ownership and sandbox helpers. Core/Three are NEVER rebuilt.
 export async function prepareFrameworkConsumer(ctx, spec, packages, api) {
@@ -1342,6 +1574,16 @@ export async function prepareFrameworkConsumer(ctx, spec, packages, api) {
       }
     }
   }
+  const canvas = packedCanvasCells.has(cell.id)
+    ? await preparePackedCanvas(
+        ctx,
+        cell,
+        pins,
+        packages,
+        toolchain.packages.vite,
+        api
+      )
+    : undefined
   assert.deepEqual(
     await api.installedEvidence(cell.root, selected, cancellation),
     installed,
@@ -1378,6 +1620,7 @@ export async function prepareFrameworkConsumer(ctx, spec, packages, api) {
       : ssr
         ? { ssr }
         : {}),
+    ...(canvas ? { canvas } : {}),
     typeReport: types.report,
     qualificationReport: join(cell.root, '.qualification/qualification.json'),
   }
@@ -1425,6 +1668,21 @@ export async function prepareFrameworkConsumer(ctx, spec, packages, api) {
 // M8.2 supplies an already-owned Playwright Page and launches the manifest's
 // exact sandbox. No browser acquisition or second preparation happens here.
 export async function qualifyPackedFrameworkPage(page, cell, options = {}) {
+  // Observe only the first genuine navigation; later pages exercise remount,
+  // renderer loss and retirement, not the initial document's capabilities.
+  const gotoFirstDocument = async (url, navigation) => {
+    options.signal?.throwIfAborted()
+    if (!options.onFirstDocument) {
+      await page.goto(url, navigation)
+      return
+    }
+    const initial = await navigateAndCaptureBackendCapabilities(page, url, {
+      navigation,
+      timeoutMs: Math.min(options.timeout ?? 30_000, 30_000),
+    })
+    await options.onFirstDocument(initial)
+    options.signal?.throwIfAborted()
+  }
   if (cell.entry === 'root' && cell.kind === 'react') {
     const timeout = options.timeout ?? 30_000
     assert.ok(['auto', 'webgl2'].includes(options.backend ?? 'auto'))
@@ -1471,7 +1729,7 @@ export async function qualifyPackedFrameworkPage(page, cell, options = {}) {
       return state
     }
     try {
-      await page.goto(cell.baseURL + '/')
+      await gotoFirstDocument(cell.baseURL + '/')
       await page.waitForFunction(
         () => window.__legacy?.snapshot().observed?.material?.uniforms?.uTime,
         null,
@@ -1691,8 +1949,10 @@ export async function qualifyPackedFrameworkPage(page, cell, options = {}) {
     for (const app of requestIsolation.leftAfterDispose)
       for (const handle of app.handles)
         assert.equal(handle.state.status, 'disposed')
-    const navigate = async (search = '') => {
-      await page.goto(cell.baseURL + '/' + search)
+    const navigate = async (search = '', first = false) => {
+      const url = cell.baseURL + '/' + search
+      if (first) await gotoFirstDocument(url)
+      else await page.goto(url)
       await page.waitForFunction(
         () => window.__legacySource?.snapshot().hydration?.length === 2,
         null,
@@ -1701,7 +1961,7 @@ export async function qualifyPackedFrameworkPage(page, cell, options = {}) {
     }
     let failure
     try {
-      await navigate('?views=1&order=view-first')
+      await navigate('?views=1&order=view-first', true)
       const hydration = await page.evaluate(
         () => window.__legacySource.snapshot().hydration
       )
@@ -1988,7 +2248,7 @@ export async function qualifyPackedFrameworkPage(page, cell, options = {}) {
     const url = new URL(cell.baseURL)
     url.searchParams.set('backend', backend)
     url.searchParams.set('request', cell.id + '-hydration')
-    await page.goto(url.href, { waitUntil: 'networkidle', timeout })
+    await gotoFirstDocument(url.href, { waitUntil: 'networkidle', timeout })
     await ready()
     const initial = await snapshot()
     assert.equal(initial.independent.status, 'absent')

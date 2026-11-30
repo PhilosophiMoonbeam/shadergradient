@@ -319,6 +319,8 @@ const files = {
         'registerReentrant(name,action)',
         'removeReentrant(id)',
         'probeConsumerThrow(name)',
+        'armOutputTarget(name)',
+        'probeNativeFailure("rebind",timeoutMs)',
         'disposeHandle(name)',
         'failNative(name)',
         'holdHDR(match)',
@@ -327,7 +329,7 @@ const files = {
         'holdDisposal()',
         'releaseDisposal()',
         'capture(label,timeoutMs)',
-        'captureSources(sourceNames,label,timeoutMs)',
+        'captureSources(sourceNames,label,timeoutMs,resumeOutput=false)',
         'image(label)',
         'imagePixels(label,target,reference)',
         'difference(firstLabel,secondLabel,target)',
@@ -526,6 +528,7 @@ function createRuntime(initial) {
     callbackListeners = []
   let disposalHeld = false,
     nextDisposalId = 0
+  let sourceInitGate
   const targetCalls = []
   let lifecyclePhase = 'live'
   const ids = new WeakMap(),
@@ -660,6 +663,20 @@ function createRuntime(initial) {
       release()
     }
     disposalGates.clear()
+  }
+  function holdSourceInitialization() {
+    assertLive()
+    if (sourceInitGate) throw new Error('Source init gate is already armed')
+    let release
+    const completion = new Promise((resolve) => {
+      release = resolve
+    })
+    sourceInitGate = { completion, release, record: undefined }
+  }
+  function releaseSourceInitialization() {
+    const gate = sourceInitGate
+    sourceInitGate = undefined
+    gate?.release()
   }
   function patch(target, key, make) {
     if (typeof target?.[key] !== 'function')
@@ -935,6 +952,16 @@ function createRuntime(initial) {
                 (error) => report(error, 'native renderer.init')
               )
               .catch((error) => report(error, 'native backend instrumentation'))
+            const gate = sourceInitGate
+            if (gate && (!gate.record || gate.record === record)) {
+              gate.record = record
+              // Run real initialization immediately; gate only its successful
+              // completion to the Source owner, never an initialization error.
+              return Promise.resolve(result).then(async (value) => {
+                await gate.completion
+                return value
+              })
+            }
             return result
           }
       )
@@ -2249,6 +2276,7 @@ function createRuntime(initial) {
       lifecyclePhase = 'tearing-down'
       releaseHDR()
       releaseDisposal()
+      releaseSourceInitialization()
       for (const request of [...pending])
         settleCapture(request, new Error('Fixture teardown'))
       const failures = []
@@ -2424,6 +2452,15 @@ function createRuntime(initial) {
     holdHDR,
     holdDisposal,
     releaseDisposal,
+    holdSourceInitialization,
+    releaseSourceInitialization,
+    makeSourceOutputTarget() {
+      const target = new native.RenderTarget(96, 96)
+      return {
+        target,
+        resourceId: resource(target, 'fixture Source output target').id,
+      }
+    },
     setCallbacks,
     get callbacks() {
       return callbacks
@@ -2716,6 +2753,7 @@ function createSourceRuntime(base, initial) {
         name,
         {
           mounted: true,
+          source: name,
           duplicate: false,
           width: 320,
           height: 240,
@@ -2771,7 +2809,12 @@ function createSourceRuntime(base, initial) {
       },
     },
   }
-  const adapter = { render: undefined, flush: undefined }
+  const adapter = {
+    render: undefined,
+    flush: undefined,
+    commit: undefined,
+    failDuringViewCommit: undefined,
+  }
   const observations = Object.fromEntries(
     names.map((name) => [
       name,
@@ -2803,6 +2846,9 @@ function createSourceRuntime(base, initial) {
     observer,
     observerDisconnected = false
   let protocolProbe = null
+  let outputProbe = null,
+    failureProbe = null,
+    retiringReservation = null
   const ssr = {
     hydrated: false,
     initialHTML: null,
@@ -2995,6 +3041,19 @@ function createSourceRuntime(base, initial) {
     return {
       schemaVersion: 1,
       requested: structuredClone(model),
+      outputTarget: outputProbe?.renderer
+        ? {
+            resourceId: outputProbe.resourceId,
+            rendererId: base.raw.renderers.find(
+              (row) => row.renderer === outputProbe.renderer
+            )?.id,
+            ordinaryDefault: outputProbe.renderer.getRenderTarget() === null,
+            fixtureSelected:
+              outputProbe.renderer.getOutputRenderTarget() ===
+              outputProbe.target,
+            restored: outputProbe.restored,
+          }
+        : null,
       protocolProbe: protocolProbe
         ? {
             protocolOnly: true,
@@ -3116,6 +3175,366 @@ function createSourceRuntime(base, initial) {
     }
     refresh()
     return snapshot()
+  }
+  function sourceScene(name) {
+    handleFor(name)
+    return [...base.raw.scenes.values()].find((row) => row.sourceName === name)
+  }
+  function armOutputTarget(name) {
+    assertLive()
+    handleFor(name)
+    if (outputProbe || base.raw.renderers.length)
+      throw new Error('First-output probe requires an unused renderer scope')
+    outputProbe = {
+      name,
+      renderer: null,
+      target: null,
+      prior: null,
+      restored: false,
+    }
+  }
+  function restoreOutputTarget(invalidate) {
+    const probe = outputProbe
+    if (!probe || probe.restored) return
+    if (invalidate && !probe.target)
+      throw new Error('No initialized fixture output target to restore')
+    probe.restored = true
+    if (!probe.target) return
+    const { renderer, prior, target } = probe
+    try {
+      if (renderer.getOutputRenderTarget() !== target)
+        throw new Error(
+          'Fixture output target was superseded before restoration'
+        )
+      renderer.setOutputRenderTarget(prior)
+    } finally {
+      target.dispose()
+    }
+    if (invalidate) {
+      const attached = sourceScene(probe.name)
+      if (attached?.renderer !== renderer)
+        throw new Error('Output target restore lost its original Source scene')
+      attached.invalidate()
+    }
+  }
+  function producerState(name, state) {
+    const probe = outputProbe
+    if (
+      probe?.name === name &&
+      !probe.restored &&
+      !probe.target &&
+      state.status === 'initialized'
+    ) {
+      const record = base.raw.renderers.at(-1)
+      const renderer = record?.renderer
+      if (
+        !renderer ||
+        renderer.getRenderTarget() !== null ||
+        renderer.getOutputRenderTarget() !== null
+      )
+        throw new Error(
+          'First-output target requires the actual common default renderer'
+        )
+      probe.renderer = renderer
+      probe.prior = renderer.getOutputRenderTarget()
+      const { target, resourceId } = base.makeSourceOutputTarget()
+      probe.target = target
+      probe.resourceId = resourceId
+      renderer.setOutputRenderTarget(probe.target)
+    }
+    base.callbacks.onRendererState(state)
+    if (name === 'A' && state.status === 'retiring') retiringReservation?.()
+    const failure = failureProbe
+    if (
+      !failure ||
+      state.status !== 'error' ||
+      state.error?.cause !== failure.cause
+    )
+      return
+    failure.states.push({ name, error: state.error })
+    if (name !== 'A' || failure.error) return
+    failure.error = state.error
+    failure.order.push('A renderer state')
+    if (failure.mode === 'rebind') {
+      adapter.commit(() => setProducer('A', { source: 'B' }))
+      failure.synchronousCommit =
+        handles.A.state.status === 'absent' &&
+        handles.B.state.status === 'loading' &&
+        document.querySelector('[data-source-producer="A"]')?.dataset
+          .sourceOwner === 'B'
+      failure.order.push('B committed')
+    }
+  }
+  function producerError(name, channel, error) {
+    const failure = failureProbe
+    if (
+      failure &&
+      (error === failure.error || error?.cause === failure.cause)
+    ) {
+      failure.order.push(name + ' ' + channel)
+      failure.diagnostics.push({
+        name,
+        channel,
+        code: error.code,
+        error,
+      })
+    }
+    if (channel === 'canvas') base.callbacks.onError(error)
+    else base.report(error, 'actual Source ' + name + ' onError')
+  }
+  function viewError(name, source, error) {
+    const failure = failureProbe
+    if (failure && (error === failure.error || error?.cause === failure.cause))
+      failure.viewDiagnostics.push({ name, source })
+    base.report(error, 'actual View ' + name + ' onError')
+  }
+  async function waitForProbe(predicate, label, timeoutMs) {
+    const deadline = performance.now() + timeoutMs
+    while (!predicate()) {
+      if (performance.now() >= deadline)
+        throw new Error('Source probe timed out: ' + label)
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+  }
+  async function probeNativeFailure(mode, timeoutMs) {
+    assertLive()
+    if (failureProbe || !['layout', 'rebind'].includes(mode) || !adapter.commit)
+      throw new Error('Native failure probe requires one supported commit')
+    const attached = sourceScene('A')
+    const record = base.raw.renderers.find(
+      (row) => row.renderer === attached?.renderer
+    )
+    if (!record || handles.A.state.status !== 'ready')
+      throw new Error('Native failure probe needs actual ready Scene A')
+    const before = snapshot()
+    const cause = new Error(
+      'Deliberate actual Source A Scene.onBeforeRender failure: ' + mode
+    )
+    const failure = {
+      mode,
+      cause,
+      error: null,
+      order: [],
+      diagnostics: [],
+      states: [],
+      viewDiagnostics: [],
+      synchronousCommit: false,
+    }
+    failureProbe = failure
+    const scene = attached.scene
+    const original = scene.onBeforeRender
+    const inject = function (renderer, ...args) {
+      if (this !== scene || renderer !== attached.renderer)
+        return Reflect.apply(original, this, [renderer, ...args])
+      scene.onBeforeRender = original
+      failure.order.push('A native Scene.onBeforeRender')
+      throw cause
+    }
+    scene.onBeforeRender = inject
+    try {
+      if (mode === 'layout') {
+        if (!attached.advance || !adapter.failDuringViewCommit)
+          throw new Error(
+            'Layout probe requires actual Fiber advance and earlier layout sibling'
+          )
+        adapter.failDuringViewCommit(() => {
+          failure.order.push('earlier layout')
+          failure.synchronousCommit =
+            viewNode('wide')?.dataset.sourceBinding === 'B'
+          attached.advance()
+        })
+      } else attached.invalidate()
+      await waitForProbe(
+        () => failure.error !== null && record.disposeSettled > 0,
+        'exact A error and actual A retirement',
+        timeoutMs
+      )
+      return {
+        before,
+        after: snapshot(),
+        rendererId: record.id,
+        ...nativeFailureEvidence(),
+        original: { message: cause.message, stack: cause.stack },
+        synchronousCommit: failure.synchronousCommit,
+      }
+    } finally {
+      if (scene.onBeforeRender === inject) scene.onBeforeRender = original
+    }
+  }
+  function nativeFailureEvidence() {
+    const { error, cause, order, states, diagnostics, viewDiagnostics } =
+      failureProbe
+    return {
+      order: [...order],
+      states: states.map((row) => ({
+        name: row.name,
+        exactError: row.error === error,
+      })),
+      diagnostics: diagnostics.map(({ error: delivered, ...row }) => ({
+        ...row,
+        exactError: delivered === error,
+        exactCause: delivered.cause === cause,
+      })),
+      viewDiagnostics: [...viewDiagnostics],
+      expectedErrorIndices: base.raw.errors.flatMap((row, index) =>
+        row.error === cause ||
+        (error && row.error === error) ||
+        row.error?.cause === cause
+          ? [index]
+          : []
+      ),
+    }
+  }
+  async function scopedSourceProbe(work, cleanup) {
+    let result,
+      failed = false,
+      original
+    try {
+      result = await work()
+    } catch (error) {
+      failed = true
+      original = error
+    }
+    const failures = []
+    for (const release of cleanup) {
+      try {
+        await release()
+      } catch (error) {
+        failures.push(error)
+        base.report(error, 'Source causal probe cleanup')
+      }
+    }
+    if (failures.length)
+      throw new AggregateError(
+        failed ? [original, ...failures] : failures,
+        'Source causal probe retained original and cleanup failures'
+      )
+    if (failed) throw original
+    return result
+  }
+  async function probeWebGLRestoration(retain, idleMs, timeoutMs) {
+    assertLive()
+    const handle = handleFor('A')
+    const visible = handle.attachView(true)
+    let pendingFrame, keepVisible, unsubscribe, restore, lost, restored
+    const loading = []
+    return scopedSourceProbe(async () => {
+      await waitForProbe(
+        () => handle.state.status === 'ready' && !!sourceScene('A'),
+        'real initial Source output before GL loss',
+        timeoutMs
+      )
+      const before = snapshot()
+      const attached = sourceScene('A')
+      const native = base.raw.renderers.find(
+        (row) => row.renderer === attached.renderer
+      )
+      const extension = native.gl?.getExtension('WEBGL_lose_context')
+      if (native.backend !== 'webgl2' || !extension)
+        return {
+          supported: false,
+          rendererId: native.id,
+          backend: native.backend,
+        }
+      const canvas = attached.renderer.domElement
+      const onLost = (event) => {
+        lost = { trusted: event.isTrusted, prevented: event.defaultPrevented }
+      }
+      const onRestored = (event) => {
+        restored = { trusted: event.isTrusted }
+      }
+      let requested = false
+      restore = {
+        async run() {
+          if (!requested) {
+            await waitForProbe(
+              () => !!lost,
+              'trusted WebGL context loss event',
+              timeoutMs
+            )
+            requested = true
+            extension.restoreContext()
+          }
+          await waitForProbe(
+            () => !!restored,
+            'trusted WebGL context restoration event',
+            timeoutMs
+          )
+        },
+        disconnect() {
+          canvas.removeEventListener('webglcontextlost', onLost)
+          canvas.removeEventListener('webglcontextrestored', onRestored)
+        },
+      }
+      canvas.addEventListener('webglcontextlost', onLost)
+      canvas.addEventListener('webglcontextrestored', onRestored)
+      extension.loseContext()
+      await waitForProbe(
+        () => !!lost && handle.state.status === 'error',
+        'actual lost renderer reaches Source error',
+        timeoutMs
+      )
+      const actualContextLost = native.gl.isContextLost()
+      const original = handle.state.error
+      pendingFrame = handle.requestFrame()
+      visible.release()
+      const during = snapshot()
+      const oldGeneration = handle.state.generation
+      unsubscribe = handle.subscribe((next) => {
+        if (next.status !== 'loading' || next.generation === oldGeneration)
+          return
+        const demandBefore = { ...handle.demand }
+        const first = loading.length === 0
+        const row = {
+          generation: next.generation,
+          before: demandBefore,
+          after: null,
+        }
+        loading.push(row)
+        if (first) {
+          if (retain) keepVisible = handle.attachView(true)
+          else pendingFrame.release()
+        }
+        row.after = { ...handle.demand }
+      })
+      await restore.run()
+      await waitForProbe(
+        () =>
+          native.disposeSettled === 1 &&
+          (retain
+            ? handle.state.status === 'ready' &&
+              handle.demand.pendingFrames === 0
+            : loading.length > 0 &&
+              base.raw.states.some((state) => state.status === 'disposed')),
+        'old native retirement and reconciled post-restore demand',
+        timeoutMs
+      )
+      const settled = snapshot()
+      await new Promise((resolve) => setTimeout(resolve, idleMs))
+      return {
+        supported: true,
+        lost,
+        actualContextLost,
+        restored,
+        before,
+        during,
+        settled,
+        after: snapshot(),
+        oldGeneration,
+        rendererId: native.id,
+        loading,
+        expectedErrorIndices: base.raw.errors.flatMap((row, index) =>
+          row.error === original ? [index] : []
+        ),
+      }
+    }, [
+      () => unsubscribe?.(),
+      () => restore?.run(),
+      () => restore?.disconnect(),
+      () => pendingFrame?.release(),
+      () => keepVisible?.release(),
+      () => visible.release(),
+    ])
   }
   function setOpaqueContent(name, visible) {
     assertLive()
@@ -3452,7 +3871,12 @@ function createSourceRuntime(base, initial) {
   function capture(label = 'frame', timeoutMs = 15000) {
     return captureSelected(null, label, timeoutMs)
   }
-  function captureSources(sourceNames, label = 'frame', timeoutMs = 15000) {
+  function captureSources(
+    sourceNames,
+    label = 'frame',
+    timeoutMs = 15000,
+    resumeOutput = false
+  ) {
     if (
       !Array.isArray(sourceNames) ||
       sourceNames.length < 1 ||
@@ -3463,9 +3887,14 @@ function createSourceRuntime(base, initial) {
       return Promise.reject(
         new Error('captureSources requires a unique nonempty A/B subset')
       )
-    return captureSelected([...sourceNames], label, timeoutMs)
+    return captureSelected([...sourceNames], label, timeoutMs, resumeOutput)
   }
-  async function captureSelected(sourceNames, label, timeoutMs) {
+  async function captureSelected(
+    sourceNames,
+    label,
+    timeoutMs,
+    resumeOutput = false
+  ) {
     assertLive()
     if (
       typeof label !== 'string' ||
@@ -3559,6 +3988,18 @@ function createSourceRuntime(base, initial) {
                 const provenance = metadata(frame, token, name),
                   producer = copyCanvas(frame.canvas, frame.width, frame.height)
                 record.frames[name] = provenance
+                if (resumeOutput) {
+                  const renderer = rendererForCanvas(frame.canvas)
+                  record.resumedOutput = {
+                    rendererId: renderer?.id,
+                    defaultReturns: renderer?.defaultReturns,
+                    ordinaryDefault:
+                      renderer?.renderer.getRenderTarget() === null,
+                    outputDefault:
+                      renderer?.renderer.getOutputRenderTarget() === null,
+                    pendingFramesAtLoan: handles[name].demand.pendingFrames,
+                  }
+                }
                 record.producers[name] = {
                   width: producer.width,
                   height: producer.height,
@@ -3650,7 +4091,11 @@ function createSourceRuntime(base, initial) {
               }
             })
           )
-        for (const name of sources) leases.push(handles[name].requestFrame())
+        // In the output-target case the first legal frame must satisfy the
+        // existing leases. The capture only observes it, adding no demand.
+        if (resumeOutput) restoreOutputTarget(true)
+        else
+          for (const name of sources) leases.push(handles[name].requestFrame())
       } catch (error) {
         finish(error)
       }
@@ -3883,6 +4328,8 @@ function createSourceRuntime(base, initial) {
       }
       for (const row of [...pending]) safely(row.cancel)
       safely(() => cleanupProtocolProbe(false))
+      safely(() => restoreOutputTarget(false))
+      base.releaseSourceInitialization()
       for (const row of reentrant.values())
         safely(() => {
           row.release?.()
@@ -3905,6 +4352,8 @@ function createSourceRuntime(base, initial) {
         base.releaseDisposal()
         adapter.render = undefined
         adapter.flush = undefined
+        adapter.commit = undefined
+        adapter.failDuringViewCommit = undefined
       }
       const result = snapshot()
       if (failures.length)
@@ -3938,6 +4387,20 @@ function createSourceRuntime(base, initial) {
     cancelRequest,
     registerReentrant,
     removeReentrant,
+    armOutputTarget,
+    producerState,
+    producerError,
+    viewError,
+    probeNativeFailure,
+    nativeFailureEvidence,
+    probeWebGLRestoration,
+    scopedSourceProbe,
+    waitForProbe,
+    holdSourceInitialization: base.holdSourceInitialization,
+    releaseSourceInitialization: base.releaseSourceInitialization,
+    setRetiringReservation(callback) {
+      retiringReservation = callback
+    },
     probeConsumerThrow,
     failNative,
     capture,
@@ -3948,9 +4411,6 @@ function createSourceRuntime(base, initial) {
     teardown,
     releaseSSR,
     report: base.report,
-    get callbacks() {
-      return base.callbacks
-    },
     makeObjects: () => base.makeObjects(false, false),
     attach(name, value) {
       const release = base.attach({ ...value, sourceName: name })
@@ -3991,7 +4451,7 @@ function createSourceRuntime(base, initial) {
 
 function sourceAppSource() {
   return String.raw`<script>
-  import { onMount, untrack, tick } from 'svelte'
+  import { flushSync, onMount, untrack, tick } from 'svelte'
   import { ShaderGradientView } from '@shadergradient/svelte'
   import SourceProducer from './SourceProducer.svelte'
   import ProtocolProbe from './ProtocolProbe.svelte'
@@ -4009,9 +4469,10 @@ function sourceAppSource() {
   onMount(() => {
     session.adapter.render = () => { revision++ }
     session.adapter.flush = tick
+    session.adapter.commit = flushSync
     const release = session.mountObservers()
     ready = true
-    return () => { release(); session.adapter.render = undefined; session.adapter.flush = undefined }
+    return () => { release(); session.adapter.render = undefined; session.adapter.flush = undefined; session.adapter.commit = undefined }
   })
 </script>
 <header data-source-surface="public"><h1>Packed public native Source / View</h1><p>Two caller-owned handles with equal labels; real native producers and Canvas2D Views.</p></header>
@@ -4046,7 +4507,7 @@ function sourceAppSource() {
   </nav>
   {#if view.mounted}
     <div use:watchView={name} data-source-view={name} data-source-binding={view.source} style={'position:fixed;left:' + (view.visible ? (index % 2) * 500 + 'px' : '-100000px') + ';top:' + (view.visible ? 10 + Math.floor(index / 2) * 330 + 'px' : '0') + ';width:' + view.width + 'px;height:' + view.height + 'px;pointer-events:none;z-index:1'}>
-      <ShaderGradientView source={handles[view.source]} pixelDensity={view.pixelDensity} maxDimension={view.maxDimension} style="width:100%;height:100%" onError={error => session.report(error, 'actual View ' + name + ' onError')}>
+      <ShaderGradientView source={handles[view.source]} pixelDensity={view.pixelDensity} maxDimension={view.maxDimension} style="width:100%;height:100%" onError={error => session.viewError(name, view.source, error)}>
         {#snippet fallback(state)}<div data-source-fallback={name} data-fallback={state.status}>{state.status}</div>{/snippet}
       </ShaderGradientView>
     </div>
@@ -4135,7 +4596,9 @@ function sourceProducerSource() {
   import { ShaderGradientSource } from '@shadergradient/svelte'
   import SourceScene from './SourceScene.svelte'
   let { runtime, name, producer } = $props()
-  const session = untrack(() => ({ runtime, name, source: runtime.handles[name] }))
+  const session = untrack(() => ({ runtime, name }))
+  const owner = $derived(producer.source)
+  const source = $derived(session.runtime.handles[owner])
   // Each keyed producer has its own prop graph, callbacks and scene snippet.
   // Another handle's state/demand/UI revision cannot rewrite these inputs.
   // A producer prop is a parent-backed getter: it can become dirty on an
@@ -4145,14 +4608,23 @@ function sourceProducerSource() {
   // Do not forward the broad parent-backed producer getter into SDK effects.
   // Actual gradient replacements still propagate; unchanged references do not.
   const gradient = $derived(producer.gradient)
-  const rendererStateCallback = $derived.by(() => { void producer; return session.runtime.callbacks.onRendererState })
-  const canvasErrorCallback = $derived.by(() => { void producer; return session.runtime.callbacks.onError })
+  const rendererStateCallback = $derived.by(() => {
+    const name = owner
+    return state => session.runtime.producerState(name, state)
+  })
+  const canvasErrorCallback = $derived.by(() => {
+    const name = owner
+    return error => session.runtime.producerError(name, 'canvas', error)
+  })
   const canvas = $derived({
     ...canvasOptions,
     onRendererState: rendererStateCallback,
     onError: canvasErrorCallback,
   })
-  function sourceError(error) { session.runtime.report(error, 'actual Source ' + session.name + ' onError') }
+  const sourceError = $derived.by(() => {
+    const name = owner
+    return error => session.runtime.producerError(name, 'source', error)
+  })
   function boundaryError(error) { session.runtime.report(error, 'actual Source ' + session.name + ' boundary') }
   function duplicateError(error) { session.runtime.report(error, 'actual duplicate Source onError') }
   function duplicateBoundaryError(error) { session.runtime.report(error, 'actual duplicate Source ' + session.name + ' boundary') }
@@ -4160,16 +4632,16 @@ function sourceProducerSource() {
 {#if producer.mounted}
   <svelte:boundary onerror={boundaryError}>
     {#snippet sourceContent()}
-      <SourceScene runtime={session.runtime} name={session.name} />
+      {#key owner}<SourceScene runtime={session.runtime} name={owner} />{/key}
     {/snippet}
-    <ShaderGradientSource data-source-producer={session.name} source={session.source} {gradient} {canvas} width={producer.width} height={producer.height} pixelDensity={producer.pixelDensity} maxDimension={producer.maxDimension} onError={sourceError} children={sourceContent}>
+    <ShaderGradientSource data-source-producer={session.name} data-source-owner={owner} {source} {gradient} {canvas} width={producer.width} height={producer.height} pixelDensity={producer.pixelDensity} maxDimension={producer.maxDimension} onError={sourceError} children={sourceContent}>
       {#snippet fallback(state)}<div data-source-producer-fallback={session.name} data-fallback={state.status}>{state.status}</div>{/snippet}
     </ShaderGradientSource>
     {#snippet failed(error)}<pre data-source-error={session.name} role="alert">{error.stack ?? String(error)}</pre>{/snippet}
   </svelte:boundary>
   {#if producer.duplicate}
     <svelte:boundary onerror={duplicateBoundaryError}>
-      <ShaderGradientSource data-source-duplicate={session.name} source={session.source} {gradient} canvas={producer.canvas} onError={duplicateError} />
+      <ShaderGradientSource data-source-duplicate={session.name} {source} {gradient} canvas={producer.canvas} onError={duplicateError} />
       {#snippet failed(error)}<pre data-source-duplicate-error={session.name} role="alert">{error.stack ?? String(error)}</pre>{/snippet}
     </svelte:boundary>
   {/if}

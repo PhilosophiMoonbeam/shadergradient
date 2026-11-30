@@ -1,3 +1,28 @@
+import type {
+  CameraSettings,
+  CompletedFrame as CoreCompletedFrame,
+  EffectsSettings,
+  ExternalSettingsInput,
+  Dispose,
+  GradientError,
+  GradientSettingsInput,
+  GradientSourceHandle as CoreGradientSourceHandle,
+  LightingSettings,
+  ResolvedExternalSettings,
+  ResolvedGradientSettings,
+  SourceState,
+} from '@shadergradient/core'
+import type {
+  BackendPreference,
+  CanvasLifecycleContext,
+  CanvasSettings,
+  EnvironmentState,
+  ManagedSceneLease,
+  GradientUniforms,
+  Read,
+  RendererOwner,
+  RendererState,
+} from '@shadergradient/three'
 import type { Snippet } from 'svelte'
 import type { HTMLAttributes } from 'svelte/elements'
 import type {
@@ -9,106 +34,56 @@ import type {
   Mesh,
   MeshPhysicalMaterial,
   PerspectiveCamera,
-  Scene,
-  Vector3,
-  WebGLRenderer,
 } from 'three'
+import type { MeshPhysicalNodeMaterial, WebGPURenderer } from 'three/webgpu'
 
 /** Selected API contract; this module deliberately contains no runtime exports. */
-export type ShaderName = 'defaults' | 'positionMix' | 'cosmic' | 'glass'
-export type GradientType = 'plane' | 'sphere' | 'waterPlane'
-export type PresetName =
-  | 'halo'
-  | 'pensive'
-  | 'mint'
-  | 'interstella'
-  | 'nightyNight'
-  | 'violaOrientalis'
-  | 'universe'
-  | 'sunset'
-  | 'mandarin'
-  | 'cottonCandy'
-export type EnvironmentPreset = 'city' | 'dawn' | 'lobby'
-export type Toggle = 'on' | 'off'
-export type Dispose = () => void
-export type Read<T> = () => T
-
-export interface MeshSettings {
-  type: GradientType
-  shader: ShaderName
-  color1: string
-  color2: string
-  color3: string
-  uSpeed: number
-  uStrength: number
-  uDensity: number
-  uFrequency: number
-  uAmplitude: number
-  reflection: number
-  wireframe: boolean
-  positionX: number
-  positionY: number
-  positionZ: number
-  /** Degrees, converted only when synchronizing the Three object. */
-  rotationX: number
-  rotationY: number
-  rotationZ: number
-}
-
-export interface TimeSettings {
-  animate: Toggle
-  uTime: number
-  loop: Toggle
-  loopDuration: number
-  range: 'enabled' | 'disabled'
-  rangeStart: number
-  rangeEnd: number
-}
-
-export interface CameraSettings {
-  cAzimuthAngle: number
-  cPolarAngle: number
-  cDistance: number
-  cameraZoom: number
-  smoothTime: number
-  enableTransition: boolean
-  zoomOut: boolean
-}
-
-export interface LightingSettings {
-  lightType: '3d' | 'env'
-  brightness: number
-  envPreset: EnvironmentPreset
-}
-
-export interface EffectsSettings {
-  grain: Toggle
-  grainBlending: number
-  toggleAxis: boolean
-}
-
-export type ResolvedExternalSettings = Readonly<MeshSettings & TimeSettings>
-export type ResolvedGradientSettings = Readonly<
-  MeshSettings &
-    TimeSettings &
-    CameraSettings &
-    LightingSettings &
-    EffectsSettings
->
-export interface QuerySettings {
-  control?: 'props' | 'query'
-  urlString?: string
-}
-export type GradientSettingsInput = Partial<
-  MeshSettings &
-    TimeSettings &
-    CameraSettings &
-    LightingSettings &
-    EffectsSettings
-> &
-  QuerySettings
-export type ExternalSettingsInput = Partial<MeshSettings & TimeSettings> &
-  QuerySettings
+export type {
+  ShaderName,
+  GradientType,
+  PresetName,
+  EnvironmentPreset,
+  Toggle,
+  MeshSettings,
+  TimeSettings,
+  CameraSettings,
+  LightingSettings,
+  EffectsSettings,
+  ResolvedExternalSettings,
+  ResolvedGradientSettings,
+  QuerySettings,
+  GradientSettingsInput,
+  ExternalSettingsInput,
+  Dispose,
+  GradientError,
+} from '@shadergradient/core'
+export type {
+  SourceState,
+  SourceDemand,
+  ProducerToken,
+  FrameLease,
+  SourceViewLease,
+  SourceProducer,
+  GradientSourceOptions,
+} from '@shadergradient/core'
+export type {
+  BackendPreference,
+  GradientRenderer,
+  RendererBinding,
+  CanvasLifecycleContext,
+  CanvasSettings,
+  EnvironmentState,
+  FramePhase,
+  FrameSize,
+  GradientUniforms,
+  Read,
+  RenderReplacement,
+  ScheduledWork,
+  ManagedSceneLease,
+  SceneContext,
+  RendererBackend,
+  RendererState,
+} from '@shadergradient/three'
 
 /** Angles are integer degrees; optional distance/zoom are rounded to two decimals. */
 export type CameraUpdate = {
@@ -119,30 +94,20 @@ export type CameraUpdate = {
   | { cameraZoom: number; cDistance?: never }
   | { cDistance?: never; cameraZoom?: never }
 )
-export interface GradientError {
-  code:
-    | 'missing-context'
-    | 'duplicate-managed'
-    | 'duplicate-producer'
-    | 'unsupported-webgl'
-    | 'renderer'
-    | 'context-lost'
-    | 'environment'
-    | 'copy'
-    | 'source-disposed'
-  message: string
-  cause?: unknown
-}
 export interface GradientCallbacks {
   onError?: (error: GradientError) => void
 }
+interface GradientClockCallbacks extends GradientCallbacks {
+  /** Initial and changed raw elapsed time, before loop/range projection and uSpeed. */
+  onElapsedTimeUpdate?: (elapsedTime: number) => void
+}
 export type ManagedGradientProps = GradientSettingsInput &
-  GradientCallbacks & {
+  GradientClockCallbacks & {
     mode?: 'managed'
     onCameraUpdate?: (update: CameraUpdate) => void
   }
 export type ExternalGradientProps = ExternalSettingsInput &
-  GradientCallbacks & {
+  GradientClockCallbacks & {
     mode: 'external'
     onCameraUpdate?: never
   } & {
@@ -156,211 +121,91 @@ export type CanvasFallbackState =
   | { status: 'unsupported'; error: GradientError }
   | { status: 'error'; error: GradientError }
 export type WrapperAttributes = Omit<HTMLAttributes<HTMLDivElement>, 'children'>
+export interface CanvasOptions extends GradientCallbacks {
+  backend?: BackendPreference
+  onRendererState?: (state: RendererState) => void
+  pixelDensity?: number
+  /** Opt into portable glass transmission on this owned renderer. Defaults to false. */
+  portableTransmission?: boolean
+  fov?: number
+  pointerEvents?: 'none' | 'auto'
+  envBasePath?: string
+  respectReducedMotion?: boolean
+  /** Gate temporal work, not explicit redraws; Source supplies visible-view demand. */
+  active?: boolean
+  lazyLoad?: boolean
+  threshold?: number
+  rootMargin?: string
+  preserveDrawingBuffer?: boolean
+  powerPreference?: WebGLPowerPreference
+}
 export type ShaderGradientCanvasProps = WrapperAttributes &
-  GradientCallbacks & {
+  CanvasOptions & {
     children?: Snippet
     fallback?: Snippet<[state: CanvasFallbackState]>
-    pixelDensity?: number
-    fov?: number
-    pointerEvents?: 'none' | 'auto'
-    envBasePath?: string
-    respectReducedMotion?: boolean
-    /** Gate temporal work, not explicit redraws; Source supplies visible-view demand. */
-    active?: boolean
-    lazyLoad?: boolean
-    threshold?: number
-    rootMargin?: string
-    preserveDrawingBuffer?: boolean
-    powerPreference?: WebGLPowerPreference
   }
 
-export type SourceState =
-  | { status: 'absent'; generation: number; error?: never }
-  | { status: 'loading'; generation: number; error?: never }
-  | { status: 'ready'; generation: number; error?: never }
-  | { status: 'error'; generation: number; error: GradientError }
-  | { status: 'disposed'; generation: number; error?: never }
-export interface SourceDemand {
-  readonly visibleViews: number
-  readonly pendingFrames: number
+/** DOM specialization of the shared, framework-neutral source protocol. */
+export type GradientSourceHandle = CoreGradientSourceHandle<HTMLCanvasElement>
+/** Borrowed synchronously; never retain this record or its canvas. */
+export type CompletedFrame = CoreCompletedFrame<HTMLCanvasElement>
+export interface SourceOptions extends GradientCallbacks {
+  source: GradientSourceHandle
+  gradient?: ManagedGradientProps
+  canvas?: Omit<CanvasOptions, 'active' | 'pixelDensity'>
+  width?: number
+  height?: number
+  pixelDensity?: number
+  maxDimension?: number
 }
-export interface ProducerToken {
-  readonly generation: number
-  readonly identity: symbol
-}
-/** Borrowed only for the synchronous callback; never retain this object or its canvas. */
-export interface CompletedFrame {
-  readonly canvas: HTMLCanvasElement
-  readonly width: number
-  readonly height: number
-  readonly sequence: number
-}
-export interface FrameLease {
-  /** Cancels an unfulfilled request; idempotent after completion or release. */
-  release: Dispose
-}
-export interface SourceViewLease {
-  setVisible(visible: boolean): void
-  release: Dispose
-}
-export interface SourceProducer {
-  invalidate(): void
-  onDemandChange(demand: SourceDemand): void
-}
-export interface GradientSourceHandle {
-  /** Reactive read; snapshots change only on lifecycle transitions, not every frame. */
-  readonly state: SourceState
-  readonly demand: SourceDemand
-  subscribe(listener: (state: SourceState) => void): Dispose
-  subscribeFrames(
-    listener: (frame: CompletedFrame, token: ProducerToken) => void
-  ): Dispose
-  /** Rotate the current generation without surrendering the producer reservation. */
-  resetProducer(token: ProducerToken): ProducerToken | undefined
-  attachProducer(producer: SourceProducer): ProducerToken
-  setProducerState(
-    token: ProducerToken,
-    state: { status: 'loading' } | { status: 'error'; error: GradientError }
-  ): boolean
-  /** Synchronous dispatch only for the currently attached generation. */
-  publishFrame(token: ProducerToken, frame: CompletedFrame): boolean
-  detachProducer(token: ProducerToken): void
-  attachView(visible: boolean): SourceViewLease
-  requestFrame(): FrameLease
-  /** Explicit owner teardown, terminal; components never dispose caller-owned handles. */
-  dispose(): void
-}
-export interface GradientSourceOptions {
-  /** Diagnostic label only: never a lookup key. */
-  label?: string
+export interface ViewOptions extends GradientCallbacks {
+  source: GradientSourceHandle
+  pixelDensity?: number
+  maxDimension?: number
+  threshold?: number
+  rootMargin?: string
 }
 export type ShaderGradientSourceProps = WrapperAttributes &
-  GradientCallbacks & {
-    source: GradientSourceHandle
-    gradient?: ManagedGradientProps
-    canvas?: Omit<
-      ShaderGradientCanvasProps,
-      | keyof WrapperAttributes
-      | 'children'
-      | 'fallback'
-      | 'active'
-      | 'pixelDensity'
-    >
-    width?: number
-    height?: number
-    pixelDensity?: number
-    maxDimension?: number
+  SourceOptions & {
     children?: Snippet
     fallback?: Snippet<[state: SourceState]>
   }
 export type ShaderGradientViewProps = WrapperAttributes &
-  GradientCallbacks & {
-    source: GradientSourceHandle
-    pixelDensity?: number
-    maxDimension?: number
-    threshold?: number
-    rootMargin?: string
+  ViewOptions & {
     fallback?: Snippet<[state: SourceState]>
   }
 
 /* Internal contracts. Import these directly from types.js, not the public index. */
-export interface CanvasSettings {
-  pixelDensity: number
-  fov: number
-  envBasePath: string
-  respectReducedMotion: boolean
-}
 export interface CanvasContextInput {
   settings: Read<CanvasSettings>
   reducedMotion: Read<boolean>
   active: Read<boolean>
   onError: Read<((error: GradientError) => void) | undefined>
-}
-export interface FrameSize {
-  /** CSS pixels. */
-  width: number
-  height: number
-  /** Actual renderer DPR, not the requested device DPR. */
-  dpr: number
-}
-export type FramePhase = 'controls' | 'animation'
-export interface ScheduledWork {
-  /** Called only while this owner has temporal work. Must not allocate per frame. */
-  tick(delta: number): void
-  active: Read<boolean>
-}
-export interface RenderReplacement {
-  /** One completed render, including all passes. Throwing means no frame publication. */
-  render(delta: number): void
-}
-export interface CanvasLifecycleContext {
-  readonly settings: CanvasSettings
-  readonly reducedMotion: boolean
-  readonly active: boolean
-  readonly canvas: HTMLCanvasElement | undefined
-  readonly renderer: WebGLRenderer | undefined
-  readonly rendererOwnership: 'canvas' | 'host'
-  readonly size: FrameSize
-  invalidate(): void
-  registerWork(phase: FramePhase, work: ScheduledWork): Dispose
-  /** At most one replacement; conditional restoration of host autoRender. */
-  replaceRender(owner: symbol, replacement: RenderReplacement): Dispose
-  subscribeAfterRender(listener: (frame: CompletedFrame) => void): Dispose
-  readonly environmentState: EnvironmentState
-  /** F13 forwards its managed environment owner; undefined conditionally releases it. */
-  setEnvironmentState(owner: symbol, state: EnvironmentState | undefined): void
-  subscribeEnvironment(listener: (state: EnvironmentState) => void): Dispose
-  reportError(error: GradientError): void
+  rendererOwner?: Read<RendererOwner | undefined>
+  rendererState?: Read<RendererState>
 }
 export interface CanvasSceneProps {
   children?: Snippet
   onReady?: (lifecycle: CanvasLifecycleContext) => void
 }
-export interface ManagedSceneLease {
-  readonly scene: Scene
-  readonly owner: symbol
-  readonly active: boolean
-  release: Dispose
-}
-export interface SceneContext {
-  acquireManaged(owner: symbol): ManagedSceneLease
+export interface SceneRootProps extends CanvasSceneProps {
+  canvas: HTMLCanvasElement
+  dom: HTMLDivElement
+  renderer: WebGPURenderer
+  lifecycle: CanvasLifecycleContext
 }
 
-export interface GradientUniforms {
-  [name: string]: IUniform
-  uTime: IUniform<number>
-  uLoadingTime: IUniform<number>
-  uSpeed: IUniform<number>
-  uNoiseDensity: IUniform<number>
-  uNoiseStrength: IUniform<number>
-  uFrequency: IUniform<number>
-  uAmplitude: IUniform<number>
-  uLoop: IUniform<number>
-  uLoopDuration: IUniform<number>
-  uC1r: IUniform<number>
-  uC1g: IUniform<number>
-  uC1b: IUniform<number>
-  uC2r: IUniform<number>
-  uC2g: IUniform<number>
-  uC2b: IUniform<number>
-  uC3r: IUniform<number>
-  uC3g: IUniform<number>
-  uC3b: IUniform<number>
-  uColor1: IUniform<Vector3>
-  uColor2: IUniform<Vector3>
-  uColor3: IUniform<Vector3>
-  uIntensity: IUniform<number>
-}
+export type GradientMaterial = MeshPhysicalMaterial | MeshPhysicalNodeMaterial
 export interface MaterialHandle {
-  readonly material: MeshPhysicalMaterial
+  readonly material: GradientMaterial
   readonly uniforms: GradientUniforms
   update(settings: ResolvedExternalSettings): void
   dispose: Dispose
 }
 export interface MeshHandle {
-  readonly mesh: Mesh<BufferGeometry, MeshPhysicalMaterial>
+  readonly mesh: Mesh<BufferGeometry, GradientMaterial>
   /** Live getters: a variant change may replace the material/uniform containers. */
-  readonly material: MeshPhysicalMaterial
+  readonly material: GradientMaterial
   readonly uniforms: GradientUniforms
   readonly uTime: IUniform<number>
 }
@@ -375,6 +220,7 @@ export interface AnimationInput {
   lifecycle: CanvasLifecycleContext
   /** Source demand, or true for an ordinary gradient. */
   enabled?: Read<boolean>
+  onElapsedTimeUpdate?: Read<((elapsedTime: number) => void) | undefined>
 }
 export interface AnimationHandle {
   readonly elapsed: number
@@ -395,11 +241,6 @@ export interface CameraHandle {
   dispose: Dispose
 }
 export type CameraProps = CameraInput
-export type EnvironmentState =
-  | { status: 'disabled'; error?: never }
-  | { status: 'loading'; error?: never }
-  | { status: 'ready'; error?: never }
-  | { status: 'error'; error: GradientError }
 export interface EnvironmentInput {
   settings: Read<ResolvedGradientSettings>
   lifecycle: CanvasLifecycleContext
@@ -418,6 +259,7 @@ export interface GrainInput {
   lifecycle: CanvasLifecycleContext
   lease: ManagedSceneLease
   camera: Read<Camera>
+  mesh: Read<Mesh | undefined>
 }
 export interface GrainHandle {
   dispose: Dispose

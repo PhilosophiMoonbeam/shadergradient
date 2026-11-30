@@ -21,7 +21,10 @@ import {
   prepareNativeConsumers,
   fingerprintPackedConsumerVerification,
 } from '../svelte/package-consumers.mjs'
-import { captureBackendCapabilities } from './backend-capabilities.mjs'
+import { navigateAndCaptureBackendCapabilities } from './backend-capabilities.mjs'
+import { chromiumLaunchOptions } from './chromium.mjs'
+import { preparedRuntimeLaunch } from './prepared-runtime-launch.mjs'
+import { qualifyCanvas } from '../parity/canvas-qualify.mjs'
 import {
   frameworkConsumerCells,
   qualifyPackedFrameworkPage,
@@ -29,6 +32,16 @@ import {
 import { qualifyNativeRetirement } from '../parity/native-retirement-qualify.mjs'
 import { qualifyStarterControls } from '../parity/starter-qualify.mjs'
 import { originalStarterCells } from '../parity/original-starters.mjs'
+import {
+  belongsToOriginalPhase,
+  claimStarterControlSlot,
+  packedStarterBackends,
+  packedStarterTargetId,
+  starterArchiveBudgetBytes,
+  starterCaptureLimit,
+  starterControlSlots,
+  starterLogicalReportLimit,
+} from './starter-evidence-policy.mjs'
 
 // F28 prepares once, then passes this exact manifest to its webServer/projects.
 // Importing this facade does not pack, install, launch a server, or launch a browser.
@@ -651,7 +664,7 @@ async function verifySSR(
   consumer,
   serverGuardPath,
   browser,
-  { starter = false, evidence } = {}
+  { starter = false, evidence, launchCell } = {}
 ) {
   run.signal.throwIfAborted()
   if (starter && consumer.kind === 'kit')
@@ -673,13 +686,9 @@ async function verifySSR(
       'Compiled SSR entry must belong to the isolated consumer'
     )
     run.signal.throwIfAborted()
-    const isolation = consumer.evidence.isolation
-    assert.ok(
-      Array.isArray(isolation.prefix) && isAbsolute(isolation.node),
-      'Missing actual checkout-hidden SSR launcher prefix'
-    )
     const runnerName = `${consumer.id}-render.mjs`
     const runner = resolve(run.root, runnerName)
+    const compiledPath = resolve(run.root, `${consumer.id}-compiled-ssr.json`)
     let runnerWrite
     const stopRunner = run.resources.register(
       `temporary:${runnerName}`,
@@ -700,9 +709,7 @@ if (typeof render !== 'function' || !App) throw new Error('Compiled SSR entry mu
 const first = render(App); const html = first.body; const head = first.head;
 const second = render(App); const repeated = second.body;
 if (html !== repeated) throw new Error('Separate compiled Svelte SSR renders leaked instance state');
-writeFileSync(${JSON.stringify(
-        resolve(run.root, `${consumer.id}-compiled-ssr.json`)
-      )}, JSON.stringify({ html, head, browserGlobalsAbsent: true, node: process.version, renders: 2 }));
+writeFileSync(${JSON.stringify(compiledPath)}, JSON.stringify({ html, head, browserGlobalsAbsent: true, node: process.version, renders: 2 }));
 `
     )
     await runnerWrite
@@ -711,21 +718,11 @@ writeFileSync(${JSON.stringify(
       run.root,
       `${consumer.id}-compiled-ssr-guard.json`
     )
-    const child = startProcess(
-      run,
+    const child = await run.startPrepared(
+      launchCell ?? consumer,
+      launchCell ? 'starter' : 'consumer',
       `${consumer.id}-compiled-ssr`,
-      {
-        ...consumer.launch,
-        args: [
-          ...isolation.prefix,
-          '--chdir',
-          consumer.root,
-          '--',
-          isolation.node,
-          runner,
-        ],
-      },
-      run.guardEnvironment(guardPath)
+      { guardPath, compiledSSR: { entry: runner, output: compiledPath } }
     )
     let primary = noFailure
     try {
@@ -740,12 +737,7 @@ writeFileSync(${JSON.stringify(
         Boolean
       )
       child.assertSuccess()
-      const rendered = JSON.parse(
-        await readFile(
-          resolve(run.root, `${consumer.id}-compiled-ssr.json`),
-          'utf8'
-        )
-      )
+      const rendered = JSON.parse(await readFile(compiledPath, 'utf8'))
       assert.ok(
         Buffer.byteLength(rendered.html) <= 2 * 1024 * 1024,
         'Compiled SSR HTML exceeds the owned document budget'
@@ -1304,6 +1296,12 @@ async function verifyStarterPage(run, browser, page, cell, target, evidence) {
   })
   let primary
   try {
+    const owner = {
+      consumerId: cell.id,
+      targetId: target.id,
+      preference: evidence.preference,
+    }
+    run.claimStarterControlSlot(owner)
     const url = new URL(target.baseURL)
     if (cell.kind === 'kit') {
       url.searchParams.set('request', `starter-hydrated-${run.id}`)
@@ -1312,13 +1310,16 @@ async function verifyStarterPage(run, browser, page, cell, target, evidence) {
     if (['plain', 'kit'].includes(cell.kind))
       url.searchParams.set('backend', evidence.preference)
     evidence.url = url.href
-    assert.equal(
-      (await page.goto(url.href, { waitUntil: 'networkidle' }))?.status(),
-      200
+    const initial = await navigateAndCaptureBackendCapabilities(
+      page,
+      url.href,
+      {
+        navigation: { waitUntil: 'networkidle' },
+        timeoutMs: Math.min(run.timeout, 30_000),
+      }
     )
-    evidence.capabilities = await captureBackendCapabilities(page, {
-      timeoutMs: Math.min(run.timeout, 30000),
-    })
+    assert.equal(initial.navigationStatus, 200)
+    evidence.capabilities = initial.capabilities
     await page.waitForFunction(
       () =>
         typeof window.packedGradientStarter?.observe === 'function' &&
@@ -1338,11 +1339,7 @@ async function verifyStarterPage(run, browser, page, cell, target, evidence) {
       run.signal
     )
     evidence.actualBackend = evidence.controls.observation?.backend ?? null
-    await run.retainStarterControls(evidence.controls, {
-      consumerId: cell.id,
-      targetId: target.id,
-      preference: evidence.preference,
-    })
+    await run.retainStarterControls(evidence.controls, owner)
     if (evidence.controls.observation?.rendererState.status === 'unsupported')
       evidence.unsupported = {
         observed: true,
@@ -1509,7 +1506,7 @@ async function verifyNativeStarter(run, browser, consumer, result) {
     const target = {
       ...consumer,
       ...descriptor,
-      id: `${consumer.id}-original-starter`,
+      id: packedStarterTargetId(consumer.id),
       artifacts: { ...consumer.artifacts, ssr: descriptor.ssr },
     }
     if (consumer.kind === 'plain') {
@@ -1528,12 +1525,9 @@ async function verifyNativeStarter(run, browser, consumer, result) {
     }
     await assertFreePort(run, descriptor.port)
     const guard = resolve(run.root, `${target.id}-server-ssr-guard.json`)
-    server = startProcess(
-      run,
-      target.id,
-      descriptor.launch,
-      run.guardEnvironment(guard)
-    )
+    server = await run.startPrepared(consumer, 'starter', target.id, {
+      guardPath: guard,
+    })
     const html = await poll(
       run,
       `${consumer.id}: original snapshot HTTP readiness`,
@@ -1563,10 +1557,11 @@ async function verifyNativeStarter(run, browser, consumer, result) {
     starter.ssr = { status: 'running' }
     await verifySSR(run, target, guard, browser, {
       starter: true,
+      launchCell: consumer,
       evidence: starter.ssr,
     })
     starter.ssr.status = 'passed'
-    for (const backend of ['auto', 'webgl2']) {
+    for (const backend of packedStarterBackends) {
       const evidence = { preference: backend, status: 'running' }
       starter.backends.push(evidence)
       const { page, close } = await acquireStarterPage(
@@ -3513,13 +3508,16 @@ async function verifyBrowser(run, browser, consumer, core, result) {
       browserURL.searchParams.set('request', `packed-hydrated-alpha-${run.id}`)
       browserURL.searchParams.set('color1', '#1122ee')
     }
-    const response = await page.goto(browserURL.href, {
-      waitUntil: 'networkidle',
-    })
-    assert.equal(response?.status(), 200)
-    result.backendCapabilities = await captureBackendCapabilities(page, {
-      timeoutMs: Math.min(run.timeout, 10_000),
-    })
+    const initial = await navigateAndCaptureBackendCapabilities(
+      page,
+      browserURL.href,
+      {
+        navigation: { waitUntil: 'networkidle' },
+        timeoutMs: Math.min(run.timeout, 10_000),
+      }
+    )
+    assert.equal(initial.navigationStatus, 200)
+    result.backendCapabilities = initial.capabilities
     await page.waitForFunction(
       () =>
         window.gradientFixture?.version === 1 &&
@@ -3930,7 +3928,7 @@ async function verifyOriginalStarters(
   assert.equal(prepared.originalStarters?.length, originalStarterCells.length)
   report.originalStarters = []
   for (const spec of originalStarterCells.filter(
-    (cell) => (cell.framework !== 'svelte') === frameworks
+    (cell) => belongsToOriginalPhase(cell, frameworks)
   )) {
     const cell = prepared.originalStarters.find((cell) => cell.id === spec.id)
     assert.ok(cell, `Missing unchanged original application ${spec.id}`)
@@ -3952,12 +3950,9 @@ async function verifyOriginalStarters(
     report.originalStarters.push(result)
     await assertFreePort(run, cell.port)
     const guard = resolve(run.root, `${cell.id}-server-ssr-guard.json`)
-    const server = startProcess(
-      run,
-      cell.id,
-      cell.launch,
-      run.guardEnvironment(guard)
-    )
+    const server = await run.startPrepared(cell, 'consumer', cell.id, {
+      guardPath: guard,
+    })
     let primary = noFailure
     try {
       const html = await poll(
@@ -4128,13 +4123,271 @@ async function verifyOriginalStarters(
   }
 }
 
-async function verifyFrameworkCells(run, browser, prepared, report) {
+const frameworkCanvasCells = new Set([
+  'modern-react',
+  'modern-react19-floor',
+  'modern-vue',
+])
+const frameworkCanvasCases = [
+  'owned-canvas-target',
+  'borrowed-canvas-target',
+  'borrowed-loan-revocation',
+]
+
+async function verifyFrameworkCanvas(
+  run,
+  browser,
+  cell,
+  result,
+  expectedBackend
+) {
+  const { canvas } = cell
+  const preference = expectedBackend === 'webgpu' ? 'auto' : 'webgl2'
+  const evidence = {
+    status: 'running',
+    baseURL: canvas?.baseURL,
+    preference,
+    expectedBackend,
+    cases: frameworkCanvasCases,
+    network: { allowed: 0, blocked: [], errors: [] },
+  }
+  result.canvas = evidence
+  let server, close, qualification
+  let closingContext = false
+  let primary = noFailure
+  try {
+    assert.ok(
+      canvas?.launch && cell.artifacts?.canvas,
+      `${cell.id}: missing compiled Canvas evidence; prepare a fresh canonical manifest`
+    )
+    assert.equal(canvas.port, cell.port)
+    const origin = `http://127.0.0.1:${cell.port}`
+    assert.equal(canvas.baseURL, `${origin}/?framework=${cell.kind}`)
+    assert.equal(canvas.launch.cwd, resolve(cell.root, '.qualification/canvas'))
+    assert.equal(
+      canvas.launch.command.split('/').at(-1),
+      'bwrap',
+      `${cell.id}: Canvas must retain checkout-hidden launch`
+    )
+    evidence.preparedReport = cell.artifacts.canvas.report
+    await assertFreePort(run, canvas.port)
+    const guard = resolve(run.root, `${cell.id}-canvas-ssr-guard.json`)
+    server = await run.startPrepared(cell, 'canvas', `${cell.id}-canvas`, {
+      guardPath: guard,
+    })
+    // Only a refused connection is retried. Verify the first raw HTTP
+    // response, including any server rejection, before opening a browser page.
+    const response = await poll(
+      run,
+      `${cell.id}: Canvas first document`,
+      async () => {
+        server.assertRunning()
+        try {
+          return await fetch(canvas.baseURL, {
+            redirect: 'manual',
+            signal: AbortSignal.any([
+              run.signal,
+              AbortSignal.timeout(run.timeout),
+            ]),
+          })
+        } catch (error) {
+          run.signal.throwIfAborted()
+          if (error?.cause?.code === 'ECONNREFUSED') return null
+          throw error
+        }
+      },
+      (response) => response !== null
+    )
+    const http = {
+      url: response.url,
+      status: response.status,
+      contentType: response.headers.get('content-type'),
+    }
+    evidence.http = http
+    const html = await response.text()
+    http.bytes = Buffer.byteLength(html)
+    assert.ok(
+      http.bytes <= 2 * 1024 * 1024,
+      'Canvas SSR document exceeds evidence budget'
+    )
+    http.sha256 = digest(html)
+    http.path = await run.save(`${cell.id}-canvas-ssr.html`, html)
+    assert.equal(http.url, canvas.baseURL)
+    assert.equal(http.status, 200, `${cell.id}: Canvas SSR HTTP response`)
+    assert.match(http.contentType ?? '', /text\/html/i)
+
+    const ownedPage = await acquireStarterPage(
+      run,
+      browser,
+      `${cell.id}:canvas`
+    )
+    const { page } = ownedPage
+    close = ownedPage.close
+    await within(
+      () =>
+        page.context().route('**/*', async (route) => {
+          const url = route.request().url()
+          const allowed = new URL(url).origin === origin
+          if (allowed) evidence.network.allowed++
+          else evidence.network.blocked.push(url)
+          try {
+            if (allowed) await route.continue()
+            else await route.abort('blockedbyclient')
+          } catch (error) {
+            if (!closingContext && !run.signal.aborted)
+              evidence.network.errors.push(errorText(error))
+          }
+        }),
+      run.timeout,
+      `${cell.id}: guard Canvas context loopback routes`,
+      run.signal
+    )
+    const ssr = await within(
+      () =>
+        page.evaluate((html) => {
+          const document = new DOMParser().parseFromString(html, 'text/html')
+          const app = document.querySelector('#app')
+          const fallback = app?.querySelector('.fallback[data-fallback]')
+          return {
+            serverSSR: app?.getAttribute('data-ssr'),
+            canvasCount: document.querySelectorAll('canvas').length,
+            fallback: fallback?.getAttribute('data-fallback'),
+            fallbackText: fallback?.textContent,
+            state: JSON.parse(
+              document.querySelector('#fixture-state[type="application/json"]')
+                ?.textContent ?? 'null'
+            ),
+          }
+        }, html),
+      run.timeout,
+      `${cell.id}: inspect raw Canvas SSR`,
+      run.signal
+    )
+    evidence.ssr = ssr
+    assert.equal(ssr.serverSSR, 'true')
+    assert.equal(ssr.canvasCount, 0, 'Raw Canvas SSR must be canvas-free')
+    assert.equal(ssr.fallback, 'deferred')
+    assert.equal(ssr.fallbackText, 'deferred')
+    assert.equal(
+      ssr.state?.kind,
+      cell.kind,
+      'SSR state must bind the selected framework'
+    )
+    assert.equal(ssr.state.model?.host, 'owned')
+    assert.equal(ssr.state.model?.present, true)
+    assert.equal(ssr.state.model?.backend, 'auto')
+
+    evidence.qualification = await within(
+      () => {
+        qualification = qualifyCanvas(page, {
+          baseURL: canvas.baseURL,
+          framework: cell.kind,
+          backend: preference,
+          cases: frameworkCanvasCases,
+          timeoutMs: Math.floor(run.timeout),
+        })
+        return qualification
+      },
+      run.timeout * frameworkCanvasCases.length,
+      `${cell.id}: physical Canvas qualification`,
+      run.signal
+    )
+    const observed = evidence.qualification
+    assert.equal(observed.framework, cell.kind)
+    assert.equal(observed.backend, preference)
+    assert.equal(observed.status, 'passed', 'Canvas capability is not a pass')
+    assert.deepEqual(
+      observed.outcomes.map(({ case: name }) => name),
+      frameworkCanvasCases
+    )
+    for (const outcome of observed.outcomes) {
+      assert.equal(
+        outcome.status,
+        'passed',
+        `${cell.id}: ${outcome.case} did not pass`
+      )
+      assert.equal(
+        outcome.actualBackend,
+        expectedBackend,
+        `${cell.id}: ${outcome.case} did not select actual ${expectedBackend}`
+      )
+    }
+    evidence.serverFetch = await readGuard(guard)
+    server.assertRunning()
+  } catch (error) {
+    primary = error
+    run.fail(error)
+  } finally {
+    closingContext = true
+    try {
+      await releaseOwned(
+        [close, server?.stop].filter(Boolean),
+        primary,
+        `${cell.id}: Canvas cleanup failed`
+      )
+    } catch (error) {
+      if (primary === noFailure) primary = error
+    }
+    if (server) evidence.server = server.evidence()
+    if (qualification && !evidence.qualification) {
+      // Cancellation closes the owned context; let the qualifier retain its
+      // actual completed checks and page-close failures before publishing.
+      try {
+        evidence.qualification = await within(
+          () => qualification.catch((error) => error?.partialEvidence),
+          5000,
+          `${cell.id}: drain Canvas partial evidence`
+        )
+      } catch (error) {
+        evidence.qualificationDrainError = errorText(error)
+        if (primary === noFailure) primary = error
+      }
+    }
+  }
+  if (primary === noFailure) {
+    try {
+      run.signal.throwIfAborted()
+      assert.ok(
+        evidence.network.allowed > 0,
+        'Canvas used no guarded HTTP routes'
+      )
+      assert.deepEqual(
+        evidence.network.blocked,
+        [],
+        'Canvas attempted off-origin traffic'
+      )
+      assert.deepEqual(
+        evidence.network.errors,
+        [],
+        'Canvas loopback routing failed'
+      )
+    } catch (error) {
+      primary = error
+    }
+  }
+  if (primary !== noFailure) {
+    evidence.status = 'failed'
+    evidence.error = errorText(primary)
+    throw primary
+  }
+  evidence.status = 'passed'
+}
+
+async function verifyFrameworkCells(
+  run,
+  browser,
+  prepared,
+  report,
+  canvasOnly
+) {
   assert.equal(
     prepared.frameworkConsumers?.length,
     frameworkConsumerCells.length,
     'Missing packed framework matrix; prepare M8.3 once with the canonical command'
   )
   for (const spec of frameworkConsumerCells) {
+    const canvasSelected = frameworkCanvasCells.has(spec.id)
+    if (canvasOnly && !canvasSelected) continue
     const cell = prepared.frameworkConsumers.find((item) => item.id === spec.id)
     assert.ok(cell, `Missing selected packed consumer ${spec.id}`)
     for (const [key, value] of Object.entries(spec))
@@ -4168,8 +4421,8 @@ async function verifyFrameworkCells(run, browser, prepared, report) {
         ),
       `${cell.id}: real starter must consume the public modern entry`
     )
-    const targets = [{ ...cell, role: 'consumer' }]
-    if (spec.entry === 'webgpu')
+    const targets = canvasOnly ? [] : [{ ...cell, role: 'consumer' }]
+    if (!canvasOnly && spec.entry === 'webgpu')
       targets.push({ ...cell.starter, id: cell.id, role: 'starter' })
     for (const target of targets) {
       await assertFreePort(run, target.port)
@@ -4179,10 +4432,10 @@ async function verifyFrameworkCells(run, browser, prepared, report) {
         'bwrap',
         `${cell.id}: ${target.role} must retain checkout-hidden launch`
       )
-      const server = startProcess(
-        run,
-        `${cell.id}-${target.role}`,
-        target.launch
+      const server = await run.startPrepared(
+        cell,
+        target.role,
+        `${cell.id}-${target.role}`
       )
       let primary = noFailure
       try {
@@ -4238,7 +4491,7 @@ async function verifyFrameworkCells(run, browser, prepared, report) {
         }
         for (const backend of spec.entry === 'root'
           ? ['webgl2']
-          : ['auto', 'webgl2']) {
+          : packedStarterBackends) {
           run.signal.throwIfAborted()
           const { page, close } = await acquireStarterPage(
             run,
@@ -4248,24 +4501,40 @@ async function verifyFrameworkCells(run, browser, prepared, report) {
           let contextFailure = noFailure
           try {
             if (target.role === 'consumer') {
-              const capabilities = await captureBackendCapabilities(page, {
-                timeoutMs: Math.min(run.timeout, 30000),
-              })
-              const qualification = await qualifyPackedFrameworkPage(
+              const evidence = {
+                preference: backend,
+                // Document capability is separate from selected renderer,
+                // lifecycle readiness and pixels established by qualification.
+                capabilities: {
+                  phase: 'first-document',
+                  status: 'unavailable',
+                },
+                qualification: null,
+              }
+              result.backends ??= []
+              result.backends.push(evidence)
+              evidence.qualification = await qualifyPackedFrameworkPage(
                 page,
                 cell,
                 {
                   backend,
                   timeout: run.timeout,
                   signal: run.signal,
+                  onFirstDocument: ({
+                    navigationURL,
+                    navigationStatus,
+                    capabilities,
+                  }) => {
+                    evidence.capabilities = {
+                      phase: 'first-document',
+                      status: 'present',
+                      navigationURL,
+                      navigationStatus,
+                      ...capabilities,
+                    }
+                  },
                 }
               )
-              result.backends ??= []
-              result.backends.push({
-                preference: backend,
-                capabilities,
-                qualification,
-              })
             } else {
               const evidence = { preference: backend, status: 'running' }
               result.starter.backends.push(evidence)
@@ -4318,6 +4587,21 @@ async function verifyFrameworkCells(run, browser, prepared, report) {
         }
       }
     }
+    if (canvasSelected) {
+      try {
+        await verifyFrameworkCanvas(
+          run,
+          browser,
+          cell,
+          result,
+          canvasOnly ?? 'webgl2'
+        )
+      } catch (error) {
+        result.status = 'failed'
+        result.error = errorText(error)
+        throw error
+      }
+    }
     result.status = 'passed'
   }
 }
@@ -4329,6 +4613,8 @@ export async function verifyPreparedNativeConsumers(prepared, options = {}) {
   return verifyPreparedConsumers(prepared, options, false)
 }
 
+// Internal Canvas-only runs consume the same validated production manifest.
+// A WebGPU selection uses auto negotiation but requires actual WebGPU output.
 export async function verifyPreparedFrameworkConsumers(prepared, options = {}) {
   return verifyPreparedConsumers(prepared, options, true)
 }
@@ -4526,6 +4812,14 @@ async function verifyPreparedNativeConsumersOwned(
 ) {
   const { resources, abort, cleanup, interrupt } = lifecycle
   abort.signal.throwIfAborted()
+  const { canvasOnly } = options
+  assert.ok(
+    canvasOnly === undefined ||
+      (frameworks && (canvasOnly === 'webgl2' || canvasOnly === 'webgpu')),
+    "canvasOnly requires framework verification and must be 'webgl2' or 'webgpu'"
+  )
+  const launchOptions =
+    options.launchOptions ?? (canvasOnly ? chromiumLaunchOptions : {})
   assert.equal(prepared?.schemaVersion, 2)
   assert.ok(
     isAbsolute(prepared.manifestPath ?? ''),
@@ -4609,11 +4903,15 @@ async function verifyPreparedNativeConsumersOwned(
       totalTimeout >= timeout &&
       totalTimeout <= totalTimeoutLimit
   )
+  const starterSlots = starterControlSlots(prepared, frameworks, canvasOnly)
   const report = {
     schemaVersion: 1,
-    kind: frameworks
-      ? 'actual-packed-framework-production-runtime'
-      : 'actual-packed-native-production-runtime',
+    kind: canvasOnly
+      ? 'actual-packed-framework-canvas-runtime'
+      : frameworks
+        ? 'actual-packed-framework-production-runtime'
+        : 'actual-packed-native-production-runtime',
+    ...(canvasOnly ? { canvasOnly } : {}),
     id,
     status: 'running',
     startedAt: new Date().toISOString(),
@@ -4652,11 +4950,11 @@ async function verifyPreparedNativeConsumersOwned(
       originalStarterArchive: {
         schemaVersion: 1,
         directory: 'starter-controls-originals',
-        budgetBytes: (12 * 64 * 1024 ** 2 * 3) / 4,
-        maxReports: 12,
-        maxCapturesPerReport: 64,
-        maxReferences: 12 * 64,
-        maxLogicalJSONBytesPerReport: 64 * 1024 ** 2,
+        budgetBytes: starterArchiveBudgetBytes,
+        maxReports: starterSlots.size,
+        maxCapturesPerReport: starterCaptureLimit,
+        maxReferences: starterSlots.size * starterCaptureLimit,
+        maxLogicalJSONBytesPerReport: starterLogicalReportLimit,
         reports: 0,
         retainedReports: 0,
         references: 0,
@@ -4783,6 +5081,9 @@ async function verifyPreparedNativeConsumersOwned(
     timeout,
     signal: abort.signal,
     fail: lifecycle.fail,
+    claimStarterControlSlot(owner) {
+      claimStarterControlSlot(starterSlots, owner)
+    },
     async retainStarterControls(controls, owner) {
       assert.ok(!Object.hasOwn(controls, 'evidenceRetention'))
       const originalJSON = JSON.stringify(controls)
@@ -4797,7 +5098,6 @@ async function verifyPreparedNativeConsumersOwned(
         originalJSONBytes <= originalArchive.maxLogicalJSONBytesPerReport,
         'Original starter control report exceeds its unchanged 64 MiB logical bound'
       )
-      assert.ok(originalArchive.reports < originalArchive.maxReports)
       assert.ok(
         controls.originals.length <= originalArchive.maxCapturesPerReport
       )
@@ -4995,13 +5295,31 @@ async function verifyPreparedNativeConsumersOwned(
       }
       return path
     },
-    guardEnvironment(path) {
-      return {
-        SHADERGRADIENT_SSR_GUARD: path,
-        NODE_OPTIONS: `--import=${
-          pathToFileURL(resolve(root, 'ssr-guard.mjs')).href
-        }`,
+    async startPrepared(cell, role, name, { guardPath, compiledSSR } = {}) {
+      // Start only after each exact output has an exclusively owned inode.
+      // The preload, compiled runner, other cells and all logs stay read-only.
+      const outputs = guardPath === undefined ? [] : [guardPath]
+      if (compiledSSR) outputs.push(compiledSSR.output)
+      for (const path of outputs) {
+        run.signal.throwIfAborted()
+        assert.equal(dirname(path), root, 'SSR output escaped its owned run')
+        await writeExclusiveEvidence(path, '', 'structured')
       }
+      const launch = await preparedRuntimeLaunch(prepared, cell, role, {
+        name,
+        evidenceRoot: root,
+        guardPath,
+        compiledSSR,
+      })
+      const env = guardPath
+        ? {
+            SHADERGRADIENT_SSR_GUARD: guardPath,
+            NODE_OPTIONS: `--import=${
+              pathToFileURL(resolve(root, 'ssr-guard.mjs')).href
+            }`,
+          }
+        : undefined
+      return startProcess(run, name, launch, env)
     },
   }
   let browser
@@ -5094,7 +5412,7 @@ async function verifyPreparedNativeConsumersOwned(
     })
     run.signal.throwIfAborted()
     launchingBrowser = chromium.launchServer({
-      ...options.launchOptions,
+      ...launchOptions,
       headless: true,
       timeout,
     })
@@ -5135,12 +5453,12 @@ async function verifyPreparedNativeConsumersOwned(
       version: browser.version(),
       transport: 'one-owned-BrowserServer',
       pid: browserServer.process().pid,
-      executable:
-        options.launchOptions?.executablePath ?? chromium.executablePath(),
-      launchOptions: options.launchOptions ?? {},
+      executable: launchOptions.executablePath ?? chromium.executablePath(),
+      launchOptions,
       scope: 'desktop packed smoke, not F28 multi-engine acceptance',
     }
-    if (frameworks) await verifyFrameworkCells(run, browser, prepared, report)
+    if (frameworks)
+      await verifyFrameworkCells(run, browser, prepared, report, canvasOnly)
     for (const [consumerId] of frameworks ? [] : cells) {
       run.signal.throwIfAborted()
       const consumer = prepared.consumers.find((item) => item.id === consumerId)
@@ -5160,11 +5478,11 @@ async function verifyPreparedNativeConsumersOwned(
       await assertFreePort(run, consumer.port)
       run.signal.throwIfAborted()
       const guard = resolve(root, `${consumer.id}-server-ssr-guard.json`)
-      const server = startProcess(
-        run,
+      const server = await run.startPrepared(
+        consumer,
+        'consumer',
         `${consumer.id}-production`,
-        consumer.launch,
-        run.guardEnvironment(guard)
+        { guardPath: guard }
       )
       let primary = noFailure
       try {
@@ -5237,7 +5555,8 @@ async function verifyPreparedNativeConsumersOwned(
       }
       await verifyNativeStarter(run, browser, consumer, result)
     }
-    await verifyOriginalStarters(run, browser, prepared, report, frameworks)
+    if (!canvasOnly)
+      await verifyOriginalStarters(run, browser, prepared, report, frameworks)
     assert.equal(
       browser.contexts().length,
       0,
@@ -5252,6 +5571,8 @@ async function verifyPreparedNativeConsumersOwned(
       verificationInputs,
       'Packed verification inputs changed during browser execution'
     )
+    assert.equal(starterSlots.size, 0, 'Scheduled original controls are missing')
+    assert.equal(originalArchive.reports, originalArchive.maxReports)
     assert.equal(originalArchive.retainedReports, originalArchive.reports)
     assert.equal(originalArchive.retainedReferences, originalArchive.references)
     assert.equal(originalArchive.uniqueFiles, originalArchive.files.length)

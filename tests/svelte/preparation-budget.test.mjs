@@ -4,7 +4,11 @@ import * as fs from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
-import { measurePreparationUsage } from './package-consumers.mjs'
+import {
+  loadPreparedNativeConsumers,
+  measurePreparationUsage,
+  prepareNativeConsumers,
+} from './package-consumers.mjs'
 
 async function fixture(t) {
   const base = await fs.mkdtemp('/var/tmp/shadergradient-preparation-budget-')
@@ -169,5 +173,52 @@ test('live budget does not suppress actual descendant permission denial', async 
     process.execPath,
     ['--input-type=module', '--eval', source],
     { cwd: base }
+  )
+})
+
+test('preparation refuses an aliased external manifest parent before acquisition', async (t) => {
+  const { base } = await fixture(t)
+  const outside = join(base, 'outside')
+  const alias = join(base, 'alias')
+  const artifactRoot = join(base, 'new-artifact')
+  await fs.mkdir(outside)
+  await fs.symlink(outside, alias, 'dir')
+  await assert.rejects(
+    prepareNativeConsumers({
+      artifactRoot,
+      manifestPath: join(alias, 'new-directory', 'manifest.json'),
+    }),
+    /Symlink ownership boundary: .*\/alias/
+  )
+  await assert.rejects(fs.lstat(artifactRoot), { code: 'ENOENT' })
+  assert.deepEqual(await fs.readdir(outside), [])
+})
+
+test('reuse refuses a marker for a different manifest in the same owned root', async (t) => {
+  const { base, root } = await fixture(t)
+  const manifestPath = join(base, 'manifest.json')
+  const owner = 'shadergradient-a0q.26/package-consumers/schema-2-bun'
+  await fs.writeFile(
+    manifestPath,
+    JSON.stringify({
+      schemaVersion: 2,
+      manifestPath,
+      artifactRoot: root,
+      resources: { owner },
+    }),
+    { flag: 'wx' }
+  )
+  await fs.writeFile(
+    join(root, '.shadergradient-native-consumers-owner.json'),
+    JSON.stringify({
+      owner,
+      artifactRoot: root,
+      manifestPath: join(base, 'different.json'),
+    }),
+    { flag: 'wx' }
+  )
+  await assert.rejects(
+    loadPreparedNativeConsumers(manifestPath),
+    /ownership marker mismatch for exact root\/manifest pair/
   )
 })

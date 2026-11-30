@@ -2,7 +2,7 @@
   import { createGrain } from './grain.svelte.js'
   import type { GrainProps } from './types.js'
 
-  let { settings, lifecycle, lease, camera }: GrainProps = $props()
+  let { settings, lifecycle, lease, camera, mesh }: GrainProps = $props()
 
   const grain = createGrain({
     get settings() {
@@ -17,6 +17,7 @@
     get camera() {
       return camera
     },
+    mesh: () => mesh(),
   })
 
   export function dispose() {

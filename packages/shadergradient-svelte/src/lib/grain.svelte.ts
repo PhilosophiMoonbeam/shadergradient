@@ -1,5 +1,9 @@
 import { untrack } from 'svelte'
 import { HalftoneShader } from '@shadergradient/core'
+import {
+  createGrain as createCommonGrain,
+  isPortableTransmissionMesh,
+} from '@shadergradient/three'
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
@@ -19,18 +23,81 @@ function boundTargetSize(target: WebGLRenderTarget): void {
 }
 
 export function createGrain(input: GrainInput): GrainHandle {
-  // Isolate the enable switch from ordinary visual settings updates, so a
-  // blending/camera/size change does not destroy and recreate the pipeline.
-  const enabled = $derived(input.settings().grain === 'on')
+  const grainEnabled = $derived(input.settings().grain === 'on')
+  const blending = $derived(input.settings().grainBlending)
+  const binding = $derived(input.lifecycle.binding)
+  const portableGlass = $derived(
+    binding?.kind === 'common' &&
+      input.lifecycle.rendererOwnership === 'canvas' &&
+      input.lifecycle.settings.portableTransmission === true &&
+      isPortableTransmissionMesh(input.mesh())
+  )
+  // Isolate the combined registration switch: grain may change while the
+  // portable glass still needs the same render replacement, or vice versa.
+  const enabled = $derived(grainEnabled || portableGlass)
   let disposed = false
 
   const stop = $effect.root(() => {
     $effect(() => {
       const lifecycle = input.lifecycle
       const lease = input.lease
-      const renderer = lifecycle.renderer
-      if (!enabled || !lease.active || !renderer) return
+      const selected = binding
+      if (disposed || !enabled || !lease.active || !selected) return
 
+      if (selected.kind === 'common') {
+        const pipeline = untrack(() =>
+          createCommonGrain({
+            renderer: selected.renderer,
+            lease,
+            camera: input.camera,
+            size: () => lifecycle.size,
+            settings: input.settings,
+            portableTransmission: { lifecycle, mesh: input.mesh },
+          })
+        )
+        let releaseRender: Dispose | undefined
+        let released = false
+        function release(): void {
+          if (released) return
+          released = true
+          untrack(() => {
+            releaseRender?.()
+            pipeline.dispose()
+            if (lease.active) lifecycle.invalidate()
+          })
+        }
+        try {
+          releaseRender = untrack(() =>
+            lifecycle.replaceRender(lease.owner, pipeline)
+          )
+        } catch (error) {
+          release()
+          throw error
+        }
+        $effect(() => {
+          // Track only visual inputs. Engine synchronization and invalidation
+          // must not subscribe this effect to the scheduler's own work queues.
+          const size = lifecycle.size
+          void grainEnabled
+          void portableGlass
+          void blending
+          void input.camera()
+          void size.width
+          void size.height
+          void size.dpr
+          void size.bufferWidth
+          void size.bufferHeight
+          untrack(() => {
+            if (released || !lease.active) return
+            pipeline.update()
+            lifecycle.invalidate()
+          })
+        })
+        untrack(() => lifecycle.invalidate())
+        return release
+      }
+
+      const renderer = selected.renderer
       const composer = new EffectComposer(renderer)
       // Normalize before GPU allocation, including capped DPR below one pixel.
       // Composer retains its actual DPR/CSS sizing and sole target ownership.
@@ -51,7 +118,7 @@ export function createGrain(input: GrainInput): GrainHandle {
       function synchronize(): boolean {
         const size = lifecycle.size
         const camera = input.camera()
-        const blending = input.settings().grainBlending
+        const selectedBlending = blending
         let changed = false
 
         if (renderPass.camera !== camera) {
@@ -73,8 +140,8 @@ export function createGrain(input: GrainInput): GrainHandle {
           grainPass.uniforms.height.value = height
           changed = true
         }
-        if (grainPass.uniforms.blending.value !== blending) {
-          grainPass.uniforms.blending.value = blending
+        if (grainPass.uniforms.blending.value !== selectedBlending) {
+          grainPass.uniforms.blending.value = selectedBlending
           changed = true
         }
         return changed
@@ -83,15 +150,16 @@ export function createGrain(input: GrainInput): GrainHandle {
       function release(): void {
         if (released) return
         released = true
-        // The lifecycle lease alone restores its still-owned autoRender state.
-        // Remove the callback before releasing any resources it can reference.
-        releaseRender?.()
-        grainPass.dispose()
-        renderPass.dispose()
-        // Composer owns both targets and its internal copy pass. Do not dispose
-        // those separately, or dispose the borrowed renderer/scene/camera.
-        composer.dispose()
-        lifecycle.invalidate()
+        untrack(() => {
+          // Remove the callback before releasing resources it can reference.
+          // The lifecycle alone restores still-owned automatic rendering.
+          releaseRender?.()
+          grainPass.dispose()
+          renderPass.dispose()
+          // Composer alone owns both targets and its internal copy pass.
+          composer.dispose()
+          if (lease.active) lifecycle.invalidate()
+        })
       }
 
       try {
@@ -101,6 +169,7 @@ export function createGrain(input: GrainInput): GrainHandle {
           synchronize()
           releaseRender = lifecycle.replaceRender(lease.owner, {
             render(delta) {
+              if (released || !lease.active) return
               // Read the current camera even when controls replace it during
               // this scheduler turn. No task, time source or invalidation here.
               synchronize()
@@ -127,7 +196,7 @@ export function createGrain(input: GrainInput): GrainHandle {
     dispose() {
       if (disposed) return
       disposed = true
-      stop()
+      untrack(stop)
     },
   }
 }

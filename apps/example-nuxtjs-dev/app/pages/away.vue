@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import '../../../demo-studio.css'
+import '../studio.css'
 useHead({ title: 'Away · Scene Journal' })
 </script>
 

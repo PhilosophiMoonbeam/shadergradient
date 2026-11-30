@@ -1,0 +1,40 @@
+{
+  "name": "@shadergradient/three",
+  "version": "0.1.0",
+  "description": "Framework-neutral Three.js rendering engine for ShaderGradient",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "sideEffects": false,
+  "license": "MIT",
+  "author": "ruucm",
+  "files": [
+    "dist",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@shadergradient/core": "workspace:^"
+  },
+  "peerDependencies": {
+    "three": "0.186.1"
+  },
+  "devDependencies": {
+    "@types/three": "0.186.0",
+    "three": "0.186.1",
+    "tsup": "^8.2.4",
+    "typescript": "5.7.3"
+  }
+}

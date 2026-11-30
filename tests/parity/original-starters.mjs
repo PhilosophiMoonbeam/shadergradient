@@ -45,11 +45,7 @@ const packageKinds = (cell) => [
   'three',
   cell.framework === 'svelte' ? 'native' : cell.framework,
 ]
-const immutableSource = (file) =>
-  file.path !== 'package.json' &&
-  !Object.hasOwn(starterSourceReferenceFiles, file.path)
-const originalSourceFilter = (api) => (path) =>
-  api.sourceFilter(path) || Object.hasOwn(starterSourceReferenceFiles, path)
+const immutableSource = ({ path }) => path !== 'package.json'
 const inputFilter = (path) =>
   !path
     .split('/')
@@ -451,23 +447,23 @@ export async function prepareOriginalStarter(ctx, spec, packages, api) {
       artifacts,
       signal: cancellation.signal,
       sourceFramework: spec.framework,
+      captureSourceReferences: false,
       copySources: (source, destination) =>
-        api.copySources(source, destination, cancellation, {
-          includeSourceReferences: true,
-        }),
+        api.copySources(source, destination, cancellation),
       pinManifest: api.pinPackedManifest,
     })
   )
   const provenance = await api.json(staged.provenancePath, cancellation)
   const sourceInventory = await api.inventory(
     sourceRoot,
-    originalSourceFilter(api),
+    api.sourceFilter,
     cancellation
   )
   assert.deepEqual(
     provenance.originalFiles.map(({ path, sha256 }) => ({ path, sha256 })),
     sourceInventory
   )
+  assert.deepEqual(provenance.sourceReferences, [])
   assert.equal(
     await api.exists(join(stage, 'bun.lock'), cancellation),
     false,
@@ -814,17 +810,17 @@ export async function assertOriginalStarter(cell, ctx, packages, api) {
   assert.equal(cell.baseURL, `http://127.0.0.1:${spec.port}`)
   assert.deepEqual(cell.packageKinds, packageKinds(spec))
   assert.deepEqual(
-    await api.inventory(
-      cell.sourceRoot,
-      originalSourceFilter(api),
-      cancellation
-    ),
+    await api.inventory(cell.sourceRoot, api.sourceFilter, cancellation),
     cell.sourceInventory,
     'Original starter source changed; prepare a fresh candidate'
   )
   assert.equal(
     sha(await readFile(join(cell.sourceRoot, 'package.json'))),
     cell.sourceManifestSHA256
+  )
+  assert.equal(
+    cell.provenancePath,
+    join(cell.root, '.qualification/starter-handoff.json')
   )
   const provenance = await api.json(cell.provenancePath, cancellation)
   assert.equal(
@@ -857,10 +853,6 @@ export async function assertOriginalStarter(cell, ctx, packages, api) {
     cell.sourceInventory.filter(immutableSource),
     cancellation
   )
-  assert.equal(
-    cell.provenancePath,
-    join(cell.root, '.qualification/starter-handoff.json')
-  )
   assert.equal(provenance.status, 'prepared-not-browser-qualified')
   assert.equal(provenance.originalManifest.sha256, cell.sourceManifestSHA256)
   assert.deepEqual(
@@ -872,45 +864,19 @@ export async function assertOriginalStarter(cell, ctx, packages, api) {
     provenance.manifest.overlaySHA256
   )
   assert.equal(provenance.manifest.packageManager, 'bun@1.4.4')
-  const expectedReferences = cell.sourceInventory.filter((file) =>
-    Object.hasOwn(starterSourceReferenceFiles, file.path)
-  )
-  assert.deepEqual(
-    provenance.sourceReferences.map((reference) => reference.path).sort(),
-    expectedReferences.map((file) => file.path).sort()
-  )
-  for (const reference of provenance.sourceReferences) {
-    const original = expectedReferences.find(
-      (file) => file.path === reference.path
-    )
-    assert.deepEqual(
-      { kind: reference.kind, format: reference.format },
-      starterSourceReferenceFiles[reference.path]
-    )
-    assert.equal(reference.status, 'historical-reference-only-not-executed')
+  // Preserved legacy archives are evidence of older runs, not live inputs
+  // to this build. Only the actual generated Bun lock may exist in the cell.
+  assert.deepEqual(provenance.sourceReferences, [])
+  const archive = join(cell.root, '.qualification/source-reference')
+  assert.ok((await cancellation.fs.lstat(archive)).isDirectory())
+  assert.deepEqual(await api.inventory(archive, undefined, cancellation), [])
+  for (const path of Object.keys(starterSourceReferenceFiles)) {
+    if (path === 'bun.lock') continue
     assert.equal(
-      reference.snapshotPath,
-      `.qualification/source-reference/${reference.path}`
+      await api.exists(join(cell.root, path), cancellation),
+      false,
+      `Historical source reference became an active input: ${path}`
     )
-    assert.equal(reference.sha256, original.sha256)
-    const bytes = await readFile(join(cell.root, reference.snapshotPath))
-    assert.equal(
-      sha(bytes),
-      original.sha256,
-      'Original source reference bytes changed'
-    )
-    assert.equal(bytes.length, reference.bytes)
-    assert.equal(
-      reference.bytes,
-      provenance.originalFiles.find((file) => file.path === reference.path)
-        .bytes
-    )
-    if (reference.path !== 'bun.lock')
-      assert.equal(
-        await api.exists(join(cell.root, reference.path), cancellation),
-        false,
-        'Historical source reference became an active consumer input'
-      )
   }
   assert.deepEqual(provenance.artifacts, cell.packedArtifacts)
   assert.deepEqual(Object.keys(cell.packedArtifacts).sort(), [

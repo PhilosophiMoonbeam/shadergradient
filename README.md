@@ -1,6 +1,6 @@
 # Shader Gradient v2
 
-Customizable 3D, moving gradient for React. The v2 package is lean: it only ships the `ShaderGradient` renderer (and its canvas helper), while the stateless UI pieces now live in the separate `@shadergradient/ui` package.
+Customizable animated 3D gradients for React, Vue and Svelte. React and Vue keep their classic package roots and have additive local `/webgpu` entries. The native Svelte SDK uses Threlte. The editor UI remains separate in `@shadergradient/ui`.
 
 ![Intro](./assets/intro.gif)
 
@@ -27,14 +27,15 @@ Customizable 3D, moving gradient for React. The v2 package is lean: it only ship
 
 ## React
 
-Install the released renderer and its runtime peers into your application with
-Bun 1.4.4. The commands below target React 19; keep `react` and `react-dom` on the
-same version. Unpublished Core/Three/Svelte 0.1 consumers instead require the
-[public local-tarball preparation](./apps/examples/README.md#prepare-portable-public-package-consumers);
-do not attempt their registry installation before actual publication.
+Install the released classic renderer and its runtime peers with Bun 1.4.4.
+The commands below target React 19; keep `react` and `react-dom` on the same
+version. To exercise the unpublished candidate—including the React and Vue
+`/webgpu` entries or native Svelte—use the
+[public local-tarball preparation](./apps/examples/README.md#prepare-portable-public-package-consumers)
+instead of installing candidate packages from the registry.
 
 ```
-bun add @shadergradient/react react@^19 react-dom@^19 @react-three/fiber@^9 three three-stdlib camera-controls use-sync-external-store@^1.4.0
+bun add @shadergradient/react react@^19 react-dom@^19 @react-three/fiber@^9.0.4 three three-stdlib camera-controls use-sync-external-store@^1.4.0
 bun add -D @types/three
 ```
 
@@ -42,12 +43,15 @@ Need the stateless control surfaces? Pull them from the `@shadergradient/ui` pac
 
 ### Compatibility matrix
 
-`@shadergradient/react` itself works on React 18 or 19, but the right `@react-three/fiber` version depends on your environment. **For Next.js 15 App Router specifically**, you must use R3F v9 + React 19 — R3F v8 is structurally incompatible with the App Router's vendored React 19 canary (see [#138](https://github.com/ruucm/shadergradient/issues/138) for the full trace).
+The local React candidate supports React 18 with Fiber 8 and React 19 with
+Fiber `^9.0.4`. Next.js 15 App Router requires the React 19 pairing; Fiber 8 is
+incompatible with its vendored React 19 (see [#138](https://github.com/ruucm/shadergradient/issues/138)).
 
-| Environment                           | React          | @react-three/fiber   | three       |
-| ------------------------------------- | -------------- | -------------------- | ----------- |
-| **Next 15 — App Router**              | `^19.0.0`      | `^9.0.0`             | `>=0.158.0` |
-| Next 14 / Next 15 Pages / Vite / etc. | `^18` or `^19` | matching `8.x`/`9.x` | `>=0.158.0` |
+| Entry and environment | React | `@react-three/fiber` | Three |
+| --------------------- | ----- | -------------------- | ----- |
+| Classic root, Next 15 App Router | `^19.0.0` | `^9.0.4` | `>=0.158.0` recommended for this setup |
+| Classic root, supported React 18/19 pairing | `^18.2.0` or `^19.0.0` | `^8.0.0` or `^9.0.4`, respectively | `>=0.150.0` package peer |
+| Local `/webgpu` | `^18.3.1` or `^19.0.0` | `^8.18.0` or `^9.0.4`, respectively | Exactly `0.186.1` |
 
 No `next.config` aliases or `transpilePackages` entries are required when you stay on these combinations.
 
@@ -59,8 +63,8 @@ React major. The checked-in Vite React starter remains React `18.3.1`/Fiber
 both type packages together, including its root manifest type overrides.
 
 Explicitly install `use-sync-external-store@^1.4.0` for either React major.
-Fiber `9.0.0` uses `zustand/traditional`, whose
-[selector hook requires this package](https://github.com/pmndrs/zustand/blob/main/docs/reference/hooks/use-store-with-equality-fn.md).
+The Fiber 9 `zustand/traditional` path uses a
+[selector hook that requires this package](https://github.com/pmndrs/zustand/blob/main/docs/reference/hooks/use-store-with-equality-fn.md).
 Zustand declares it as an optional peer because other Zustand entry points do
 not need it; it is required for this Fiber path, including server imports.
 [`use-sync-external-store@1.4.0`](https://registry.npmjs.org/use-sync-external-store/1.4.0)
@@ -71,8 +75,8 @@ even when using the additive `/webgpu` entry below.
 
 ### Local additive common-renderer entry
 
-`@shadergradient/react/webgpu` is a separately built, unpublished entry; the
-classic root above remains unchanged. Its native Fiber `ShaderGradientCanvas`
+`@shadergradient/react/webgpu` is a separately built, unpublished entry. The
+classic root remains available without it. The native Fiber `ShaderGradientCanvas`
 and `useGradientCanvas` have been exercised with React `18.3.1`/Fiber `8.18.0`
 and React `19.2.0`/Fiber `9.8.2`, using Three `0.186.1`. Install the local Core,
 Three-kernel and React tarballs together rather than aliasing workspace source.
@@ -176,13 +180,13 @@ and [Svelte contributor setup](./CONTRIBUTING-SVELTE.md) for all three local tar
 # Packages
 
 - `@shadergradient/react`
-  - Ships only the renderer: `ShaderGradient` and `ShaderGradientCanvas`.
+  - Classic `ShaderGradient` and `ShaderGradientCanvas`; the additive `/webgpu` entry also provides explicit Source/View mirroring.
   - No built-in store or controls. Use your own state or pair with `@shadergradient/ui`.
 - `@shadergradient/ui`
   - Stateless UI/control components extracted from the core package for Framer/Figma usage.
   - Not published to npm; consumed as an ESM bundle (see `packages/ui`).
 - `@shadergradient/vue`
-  - Vue 3 renderer using TresJS, with an SSR-safe canvas for Nuxt usage.
+  - Classic Vue 3 renderer using TresJS. The additive `/webgpu` entry provides common rendering and explicit Source/View handles.
   - See [Vue setup and Nuxt usage](./packages/shadergradient-vue/README.md).
 - `@shadergradient/core`
   - Framework-neutral shaders, presets, settings/query/time behavior, explicit Source protocol and environment manifest.
@@ -331,22 +335,38 @@ linting needs a concrete unsupported syntax/check, not merely a legacy config.
 The root `bun run test:e2e` owns one preparation; do not prepend preparation.
 Keep explicit Node consumer/SSR checks on genuine Node.
 
-## Release
-
-```
-bun run changeset
-bun run version-packages
-```
-
-then commit changes (message like v1.x.x)
+Compare two admitted original Lab canvas PNGs from the same recipe, phase, and
+raster size without cropping, resampling, or changing the frozen limits:
 
 ```sh
-# Release to npm
-bun run release
-
-# Release it as ES Module (Hosted by GitHub Pages)
-git push origin main
+node tests/parity/optical-compare.mjs crossBackendOrExecution reference.png candidate.png
 ```
+
+Use `sameBackendSameExecution` for the separate stricter comparison. The command
+prints both original hashes and exits nonzero on a numeric failure. Keep the
+native capture receipts and review the original images separately; a numeric pass
+does not prove which backend rendered an image or how it looks.
+
+## Nonpublishing release review
+
+From the repository root, generate the Changesets plan without rewriting
+manifests or publishing. Use a private output directory outside the checkout:
+
+```sh
+plan_dir=$(mktemp -d /var/tmp/shadergradient-release-plan.XXXXXX)
+bun run --silent ./node_modules/.bin/changeset status --output "$plan_dir/plan.json"
+```
+
+Review the plan against the SDK list: `@shadergradient/core`,
+`@shadergradient/three`, `@shadergradient/react`, `@shadergradient/vue` and
+`@shadergradient/svelte`. Changesets can also compute local version updates for
+dependent demos and the parity lab; those are not SDK publication targets.
+
+Run `bun run test:e2e` as the sole preparation owner. Keep the terminal execution
+report, packed export and peer checks, license inventory, and explicit unresolved
+browser, hardware, and editor limits with the plan. A local plan or successful
+build is not publication approval. Do not use `version-packages` or `release`
+to generate it: they modify the checkout or attempt publication.
 
 # Future Plan
 

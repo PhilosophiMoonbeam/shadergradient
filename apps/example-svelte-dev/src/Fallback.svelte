@@ -15,7 +15,7 @@
     >{state.status === 'deferred'
       ? 'Gradient deferred until visible'
       : state.status === 'loading'
-        ? 'Preparing native WebGL scene'
+        ? 'Preparing native GPU scene'
         : 'Gradient unavailable'}</strong
   >
   {#if state.status === 'error' || state.status === 'unsupported'}<p>

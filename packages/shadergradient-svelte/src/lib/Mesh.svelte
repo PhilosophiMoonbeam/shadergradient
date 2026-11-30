@@ -1,98 +1,158 @@
 <script lang="ts">
+  import type { ResolvedExternalSettings } from '@shadergradient/core'
+  import type { RendererBinding } from '@shadergradient/three'
   import { T } from '@threlte/core'
-  import { untrack } from 'svelte'
+  import { onDestroy, untrack } from 'svelte'
   import { MathUtils, Mesh as ThreeMesh } from 'three'
   import { createGeometry } from './geometry.js'
   import { createMaterial } from './material.js'
-  import type {
-    MeshHandle,
-    MeshProps,
-    ResolvedExternalSettings,
-  } from './types.js'
+  import type { MaterialHandle, MeshHandle, MeshProps } from './types.js'
+
+  interface MeshResources {
+    readonly handle: MeshHandle
+    update(settings: ResolvedExternalSettings, binding: RendererBinding): void
+    attach(): () => void
+    dispose(): void
+  }
 
   let { settings, lifecycle, onReady }: MeshProps = $props()
 
-  const initialSettings = untrack(() => settings)
-  let geometry = createGeometry(initialSettings)
-  let geometryType = initialSettings.type
-  let geometryGlass = initialSettings.shader === 'glass'
-  let materialHandle = createMaterial(initialSettings)
-  let materialType = initialSettings.type
-  let shader = initialSettings.shader
-  let material = $state.raw(materialHandle.material)
-  let uniforms = $state.raw(materialHandle.uniforms)
-  const mesh = new ThreeMesh(geometry, materialHandle.material)
-  mesh.name = 'shadergradient-mesh'
+  let resources = $state.raw<MeshResources>()
+  let binding = $derived(lifecycle.binding)
   let disposed = false
 
-  const handle: MeshHandle = {
-    mesh,
-    get material() {
-      return material
-    },
-    get uniforms() {
-      return uniforms
-    },
-    get uTime() {
-      return uniforms.uTime
-    },
-  }
+  function createResources(
+    initialSettings: ResolvedExternalSettings,
+    initialBinding: RendererBinding
+  ): MeshResources {
+    let geometry = createGeometry(initialSettings)
+    let initialMaterial: MaterialHandle
+    try {
+      initialMaterial = createMaterial(initialSettings, initialBinding)
+    } catch (cause) {
+      geometry.dispose()
+      throw cause
+    }
+    let materialHandle = $state.raw(initialMaterial)
+    let type = initialSettings.type
+    let shader = initialSettings.shader
+    let selectedBinding = initialBinding
+    let retired = false
+    const mesh = new ThreeMesh(geometry, initialMaterial.material)
+    // CPU geometry bounds cannot contain the shader's GPU vertex deformation.
+    mesh.frustumCulled = false
+    mesh.name = 'shadergradient-mesh'
 
-  function syncTransform(next: ResolvedExternalSettings): void {
-    mesh.position.set(next.positionX, next.positionY, next.positionZ)
-    mesh.rotation.set(
-      MathUtils.degToRad(next.rotationX),
-      MathUtils.degToRad(next.rotationY),
-      MathUtils.degToRad(next.rotationZ)
-    )
-  }
+    const handle: MeshHandle = {
+      mesh,
+      get material() {
+        return materialHandle.material
+      },
+      get uniforms() {
+        return materialHandle.uniforms
+      },
+      get uTime() {
+        return materialHandle.uniforms.uTime
+      },
+    }
 
-  syncTransform(initialSettings)
+    function syncTransform(next: ResolvedExternalSettings): void {
+      mesh.position.set(next.positionX, next.positionY, next.positionZ)
+      mesh.rotation.set(
+        MathUtils.degToRad(next.rotationX),
+        MathUtils.degToRad(next.rotationY),
+        MathUtils.degToRad(next.rotationZ)
+      )
+    }
+
+    syncTransform(initialSettings)
+
+    return {
+      handle,
+      update(next, nextBinding) {
+        if (retired) return
+        const geometryChanged =
+          type !== next.type ||
+          (next.type === 'plane' &&
+            (shader === 'glass') !== (next.shader === 'glass'))
+        const materialChanged =
+          type !== next.type ||
+          shader !== next.shader ||
+          selectedBinding.kind !== nextBinding.kind ||
+          selectedBinding.renderer !== nextBinding.renderer ||
+          selectedBinding.backend !== nextBinding.backend
+        const nextGeometry = geometryChanged ? createGeometry(next) : geometry
+        let nextMaterial = materialHandle
+        try {
+          if (materialChanged) {
+            nextMaterial = createMaterial(next, nextBinding)
+            // Animation owns raw elapsed; transfer only the displayed live slot.
+            nextMaterial.uniforms.uTime.value =
+              materialHandle.uniforms.uTime.value
+          }
+          nextMaterial.update(next)
+        } catch (cause) {
+          if (nextGeometry !== geometry) nextGeometry.dispose()
+          if (nextMaterial !== materialHandle) nextMaterial.dispose()
+          throw cause
+        }
+
+        const previousGeometry = geometry
+        const previousMaterial = materialHandle
+        mesh.geometry = nextGeometry
+        mesh.material = nextMaterial.material
+        geometry = nextGeometry
+        materialHandle = nextMaterial
+        type = next.type
+        shader = next.shader
+        selectedBinding = nextBinding
+        syncTransform(next)
+        if (previousGeometry !== geometry) previousGeometry.dispose()
+        if (previousMaterial !== materialHandle) previousMaterial.dispose()
+      },
+      attach() {
+        untrack(() => onReady?.(handle))
+        return () => {
+          untrack(() => onReady?.(undefined))
+        }
+      },
+      dispose() {
+        if (retired) return
+        retired = true
+        mesh.removeFromParent()
+        mesh.dispose()
+        geometry.dispose()
+        materialHandle.dispose()
+      },
+    }
+  }
 
   $effect(() => {
-    if (disposed) return
-
-    if (
-      geometryType !== settings.type ||
-      geometryGlass !== (settings.shader === 'glass')
-    ) {
-      const previous = geometry
-      geometry = createGeometry(settings)
-      geometryType = settings.type
-      geometryGlass = settings.shader === 'glass'
-      mesh.geometry = geometry
-      previous.dispose()
-    }
-
-    if (materialType !== settings.type || shader !== settings.shader) {
-      const previous = materialHandle
-      materialHandle = createMaterial(settings)
-      // Preserve the displayed time until animation resolves the new live slot.
-      materialHandle.uniforms.uTime.value = previous.uniforms.uTime.value
-      materialType = settings.type
-      shader = settings.shader
-      mesh.material = materialHandle.material
-      material = materialHandle.material
-      uniforms = materialHandle.uniforms
-      previous.dispose()
-    }
-
-    materialHandle.update(settings)
-    syncTransform(settings)
-    lifecycle.invalidate()
+    const nextBinding = binding
+    const nextSettings = settings
+    if (disposed || !nextBinding) return
+    untrack(() => {
+      try {
+        if (resources) resources.update(nextSettings, nextBinding)
+        else resources = createResources(nextSettings, nextBinding)
+        lifecycle.invalidate()
+      } catch (cause) {
+        lifecycle.reportError({
+          code: 'renderer',
+          message: 'ShaderGradient could not synchronize its mesh resources.',
+          cause,
+        })
+      }
+    })
   })
 
-  function attach(): () => void {
-    untrack(() => onReady?.(handle))
-    return () => {
-      if (disposed) return
-      disposed = true
-      untrack(() => onReady?.(undefined))
-      geometry.dispose()
-      materialHandle.dispose()
-    }
-  }
+  onDestroy(() => {
+    disposed = true
+    resources?.dispose()
+  })
 </script>
 
 <!-- These resources have one explicit owner; Threlte only attaches the mesh. -->
-<T is={mesh} dispose={false} oncreate={attach} />
+{#if binding && resources}
+  <T is={resources.handle.mesh} dispose={false} oncreate={resources.attach} />
+{/if}

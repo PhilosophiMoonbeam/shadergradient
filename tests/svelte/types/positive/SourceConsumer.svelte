@@ -13,6 +13,7 @@
     type ProducerToken,
     type ShaderGradientSourceProps,
     type ShaderGradientViewProps,
+    type RendererState,
     type SourceDemand,
     type SourceState,
     type SourceViewLease,
@@ -21,8 +22,13 @@
   const options = { label: 'consumer tree A' } satisfies GradientSourceOptions
   // Instance setup, never a module singleton or label/string rendezvous.
   const a: GradientSourceHandle = createGradientSource(options)
-  const b: GradientSourceHandle = createGradientSource({ label: 'consumer tree B' })
-  onDestroy(() => { a.dispose(); b.dispose() })
+  const b: GradientSourceHandle = createGradientSource({
+    label: 'consumer tree B',
+  })
+  onDestroy(() => {
+    a.dispose()
+    b.dispose()
+  })
 
   const reportError = (error: GradientError): void => {
     const code: GradientError['code'] = error.code
@@ -32,8 +38,14 @@
   const producer = {
     source: a,
     gradient: {
-      mode: 'managed', shader: 'glass', type: 'sphere', animate: 'off', uTime: -3,
-      grain: 'on', lightType: 'env', envPreset: 'dawn',
+      mode: 'managed',
+      shader: 'glass',
+      type: 'sphere',
+      animate: 'off',
+      uTime: -3,
+      grain: 'on',
+      lightType: 'env',
+      envPreset: 'dawn',
       onCameraUpdate(update) {
         const zoom: number | undefined = update.cameraZoom
         const distance: number | undefined = update.cDistance
@@ -41,7 +53,20 @@
       },
       onError: reportError,
     },
-    canvas: { fov: 52, envBasePath: '/environments/', respectReducedMotion: true, preserveDrawingBuffer: false },
+    canvas: {
+      backend: 'auto',
+      fov: 52,
+      envBasePath: '/environments/',
+      respectReducedMotion: true,
+      preserveDrawingBuffer: false,
+      powerPreference: 'high-performance',
+      onRendererState(state: RendererState) {
+        if (state.status === 'ready') {
+          const backend: 'webgpu' | 'webgl2' = state.backend
+          console.info(backend, state.generation)
+        }
+      },
+    },
     width: 640,
     height: 360,
     pixelDensity: 1.5,
@@ -82,14 +107,19 @@
   }
   // Compile-only consumer functions use real public method signatures; they are
   // not invoked to reserve a fake producer or to retain a borrowed frame.
-  function subscribeToSource(handle: GradientSourceHandle): () => void {
-    return handle.subscribeFrames((frame: CompletedFrame, token: ProducerToken) => {
-      const canvas: HTMLCanvasElement = frame.canvas
-      const dimensions: [number, number] = [frame.width, frame.height]
-      const sequence: number = frame.sequence
-      const identity: symbol = token.identity
-      console.info(canvas.width, dimensions, sequence, token.generation, identity)
-    })
+  function subscribeToSource(
+    handle: GradientSourceHandle,
+    destination: CanvasRenderingContext2D
+  ): () => void {
+    return handle.subscribeFrames(
+      (frame: CompletedFrame, token: ProducerToken) => {
+        // Copy during this synchronous loan; only the caller-owned destination survives it.
+        destination.drawImage(frame.canvas, 0, 0, frame.width, frame.height)
+        const sequence: number = frame.sequence
+        const identity: symbol = token.identity
+        console.info(sequence, token.generation, identity)
+      }
+    )
   }
   function requestAndCancel(handle: GradientSourceHandle): void {
     const lease: FrameLease = handle.requestFrame()
@@ -113,8 +143,20 @@
 <!-- Views can be declared before their producer and share the explicit handle. -->
 <ShaderGradientView {...view} data-contract="view-before-producer" />
 <ShaderGradientSource {...producer} />
-<ShaderGradientView source={a} fallback={sourceFallback} style="width: 120px; height: 240px" />
-<ShaderGradientSource source={b} gradient={{ shader: 'defaults', animate: 'off', uTime: 7 }} fallback={sourceFallback}>
+<ShaderGradientView
+  source={a}
+  fallback={sourceFallback}
+  style="width: 120px; height: 240px"
+/>
+<ShaderGradientSource
+  source={b}
+  gradient={{ shader: 'defaults', animate: 'off', uTime: 7 }}
+  fallback={sourceFallback}
+>
   <T.DirectionalLight intensity={0.3} />
 </ShaderGradientSource>
-<ShaderGradientView source={b} fallback={sourceFallback} style="width: 200px; height: 100px" />
+<ShaderGradientView
+  source={b}
+  fallback={sourceFallback}
+  style="width: 200px; height: 100px"
+/>

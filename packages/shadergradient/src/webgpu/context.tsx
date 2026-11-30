@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  _roots,
   context as FiberContext,
   useFrame,
   useStore,
@@ -15,8 +16,10 @@ import {
 } from '@react-three/fiber'
 import { defaultEnvBasePath } from '@shadergradient/core'
 import {
+  createCanvasOutputWitness,
   createLifecycle,
   getRendererBackend,
+  trackOwnedCanvasCompletion,
   type CanvasLifecycleContext,
   type CanvasSettings,
   type Dispose,
@@ -49,15 +52,22 @@ const disabledEnvironment: EnvironmentState = Object.freeze({
   status: 'disabled',
 })
 
-// The captured public lookup avoids invoking host getters or allocating a
-// property descriptor at every physical callback; no intrinsic means no loan.
+const nativeMethods = /*#__PURE__*/ (() => {
+  const prototype = WebGPURenderer.prototype
+  return {
+    render: prototype.render,
+    getRenderTarget: prototype.getRenderTarget,
+    getOutputRenderTarget: prototype.getOutputRenderTarget,
+  }
+})()
+
+// Check installed callable slots without invoking host getters or allocating a
+// property descriptor at each native callback; no intrinsic means no loan.
 const getterLookupDescriptor = Object.getOwnPropertyDescriptor(
   Object.prototype,
   '__lookupGetter__'
 )
-const lookupRootGetter:
-  | ((this: object, property: string) => unknown)
-  | undefined =
+const lookupGetter: ((this: object, property: string) => unknown) | undefined =
   typeof getterLookupDescriptor?.value === 'function'
     ? getterLookupDescriptor.value
     : undefined
@@ -74,6 +84,7 @@ type HostErrorObserver = {
 type RootReservations = {
   scenes: WeakMap<Scene, SceneReservation>
   hostErrors: WeakMap<WebGPURenderer['onError'], HostErrorObserver>
+  retireStaleRender?: () => void
 }
 type ReservedStore = FiberStore & {
   [rootScenesKey]?: RootReservations
@@ -172,15 +183,22 @@ interface CoordinatorOptions {
   completeFrame(): boolean
   reportError(error: GradientError): void
   renderLeaseChanged?(needed: boolean): void
+  borrowedOutput?: SelectedOutput
 }
 
 export interface CanvasCoordinator {
   readonly lifecycle: CanvasLifecycleContext
   readonly sceneContext: SceneContext
   hasActiveWork(): boolean
+  isSelecting(): boolean
   runPhase(phase: FramePhase, delta: number): void
   render(delta: number, draw: () => void): void
   deactivate(): void
+}
+
+interface SelectedOutput {
+  receipt(): number
+  isCurrent(receipt: number): boolean
 }
 
 function rendererError(message: string, cause: unknown): GradientError {
@@ -208,23 +226,26 @@ export function createCanvasCoordinator(
   let environment: EnvironmentState = disabledEnvironment
   let live = true
   let rendering = false
-  const initialCanvas = options.canvas()
-  if (!initialCanvas) {
+  let selecting = false
+  const canvas = options.canvas()
+  if (!canvas) {
     throw {
       code: 'missing-context',
       message: 'A Canvas lifecycle requires an initialized native canvas.',
     } satisfies GradientError
   }
-  const frame = { canvas: initialCanvas, width: 0, height: 0, sequence: 0 }
+  const frame = { canvas, width: 0, height: 0, sequence: 0 }
 
   function usable(): boolean {
     const state = options.state()
     return live && (state.status === 'initialized' || state.status === 'ready')
   }
+  const binding = options.binding()
   const ownedCompletion =
-    options.ownership === 'canvas'
-      ? observeOwnedOutput(options.binding()?.renderer, usable)
+    options.ownership === 'canvas' && binding?.kind === 'common'
+      ? observeOwnedOutput(binding.renderer, canvas, usable, () => selecting)
       : undefined
+  const output = ownedCompletion ?? options.borrowedOutput
 
   function invalidate(): void {
     if (usable()) options.invalidate()
@@ -255,7 +276,7 @@ export function createCanvasCoordinator(
       return live && options.active()
     },
     get canvas() {
-      return options.canvas()
+      return canvas
     },
     get renderer() {
       return options.binding()?.renderer
@@ -306,11 +327,9 @@ export function createCanvasCoordinator(
     subscribeAfterRender(listener) {
       const slot = { listener, registration: ++listenerRegistration }
       listeners.add(slot)
-      updateRenderLease()
       invalidate()
       return () => {
-        if (!listeners.delete(slot)) return
-        updateRenderLease()
+        listeners.delete(slot)
       }
     },
     get environmentState() {
@@ -391,12 +410,11 @@ export function createCanvasCoordinator(
         )
       }
     },
+    isSelecting: () => selecting,
     render(delta, draw) {
       if (!usable() || rendering) return
       const size = options.size()
-      const canvas = options.canvas()
       if (
-        !canvas ||
         size.width <= 0 ||
         size.height <= 0 ||
         canvas.width <= 0 ||
@@ -406,10 +424,11 @@ export function createCanvasCoordinator(
       rendering = true
       try {
         const selected = replacement
-        ownedCompletion?.begin()
+        ownedCompletion?.clear()
+        selecting = true
+        let result: void
         try {
-          if (selected) selected.value.render(delta)
-          else draw()
+          result = selected ? selected.value.render(delta) : draw()
         } catch (cause) {
           const error = rendererError('Selected Fiber frame failed.', cause)
           if (options.ownership === 'host') {
@@ -425,49 +444,44 @@ export function createCanvasCoordinator(
           }
           options.reportError(error)
           return
+        } finally {
+          selecting = false
         }
         // Publications are consumer work, not graphics failures. Preserve
         // their original exception without retiring a healthy renderer.
-        if (
-          replacement !== selected ||
-          (options.ownership === 'canvas' &&
-            ownedCompletion?.complete() !== true)
-        )
-          return
+        const receipt = output?.receipt() ?? 0
+        if (replacement !== selected || !output?.isCurrent(receipt))
+          return result
         const boundary = listenerRegistration
         const width = canvas.width
-        const outputSequence = ownedCompletion?.sequence
         const height = canvas.height
         if (
-          !usable() ||
-          canvas.width <= 0 ||
-          canvas.height <= 0 ||
+          width <= 0 ||
+          height <= 0 ||
           !options.completeFrame() ||
           !usable() ||
           canvas.width !== width ||
           canvas.height !== height ||
           replacement !== selected ||
-          ownedCompletion?.sequence !== outputSequence ||
-          (options.ownership === 'canvas' &&
-            ownedCompletion?.complete() !== true)
+          !output.isCurrent(receipt)
         )
-          return
-        frame.canvas = canvas
-        frame.width = canvas.width
-        frame.height = canvas.height
+          return result
+        frame.width = width
+        frame.height = height
         frame.sequence += 1
         for (const slot of listeners) {
           if (
             !usable() ||
             replacement !== selected ||
-            ownedCompletion?.sequence !== outputSequence ||
-            (options.ownership === 'canvas' &&
-              ownedCompletion?.complete() !== true) ||
+            canvas.width !== width ||
+            canvas.height !== height ||
+            !output.isCurrent(receipt) ||
             slot.registration > boundary
           )
             break
           slot.listener(frame)
         }
+        return result
       } finally {
         rendering = false
       }
@@ -497,7 +511,9 @@ interface BorrowedBridge {
   animation(delta: number): void
 }
 
-type SceneCompletionCallback = (
+type NativeRender = WebGPURenderer['render']
+type RootCallback = Object3D['onAfterRender']
+type SceneCallback = (
   this: Object3D,
   renderer: GradientRenderer,
   scene: Object3D,
@@ -505,43 +521,98 @@ type SceneCompletionCallback = (
   target: unknown
 ) => unknown
 
-interface RootCompletionObserver {
-  readonly blocked: false
-  readonly root: WeakRef<Object3D>
-  epoch: number
-  sceneRoot: boolean
-  readonly original: Object3D['onAfterRender']
+function dataDescriptor(
+  object: object,
+  key: string
+): PropertyDescriptor | undefined {
+  let owner: object | null = object
+  while (owner) {
+    const descriptor = Object.getOwnPropertyDescriptor(owner, key)
+    if (descriptor) return 'value' in descriptor ? descriptor : undefined
+    owner = Object.getPrototypeOf(owner)
+  }
+  return undefined
+}
+
+function restoreMethod(
+  object: object,
+  key: string,
+  installed: unknown,
+  original: unknown,
   descriptor: PropertyDescriptor | undefined
-  readonly afterRender: Object3D['onAfterRender']
-  installed: boolean
-  missInspected: boolean
-  reference: WeakRef<RootCompletionObserver> | undefined
-  call: NativeCompletionCall | undefined
-  onPhysical:
-    | ((
-        observer: RootCompletionObserver,
-        receiver: Object3D,
-        renderer: unknown
-      ) => void)
-    | undefined
-  onInvalid: (() => void) | undefined
+): void {
+  const current = Object.getOwnPropertyDescriptor(object, key)
+  if (!current || !('value' in current) || current.value !== installed) return
+  if (
+    current.configurable === (descriptor?.configurable ?? true) &&
+    current.enumerable === (descriptor?.enumerable ?? false) &&
+    current.writable === true
+  ) {
+    if (descriptor) Object.defineProperty(object, key, descriptor)
+    else Reflect.deleteProperty(object, key)
+  } else if (current.configurable || current.writable) {
+    // The host owns its newer flags and slot even if our value is still there.
+    Object.defineProperty(object, key, { value: original })
+  }
 }
 
-interface BlockedRootCompletion {
-  readonly blocked: true
-  epoch: number
+interface NativeRenderLease {
+  current(): boolean
+  release(): void
 }
 
-interface NativeCompletionCall {
-  root: Object3D | undefined
-  observer: RootCompletionObserver | undefined
-  previousObserverCall: NativeCompletionCall | undefined
-  version: number
-  epoch: number
-  calls: number
-  defaultOutput: boolean
-  sceneRoot: boolean
-  callbackHit: boolean
+function leaseNativeRender(
+  renderer: WebGPURenderer,
+  invoke: NativeRender
+): NativeRenderLease | undefined {
+  const findGetter = lookupGetter
+  const nativeRender = nativeMethods.render
+  if (!findGetter || dataDescriptor(renderer, 'render')?.value !== nativeRender)
+    return undefined
+  const descriptor = Object.getOwnPropertyDescriptor(renderer, 'render')
+  const forwarder: { invoke?: NativeRender } = { invoke }
+  const render: NativeRender = function (this: WebGPURenderer, root, camera) {
+    // A retained/frozen wrapper remains a native forwarder when retired.
+    return (forwarder.invoke ?? nativeRender).call(this, root, camera)
+  }
+  Object.defineProperty(renderer, 'render', {
+    configurable: descriptor?.configurable ?? true,
+    enumerable: descriptor?.enumerable ?? false,
+    writable: true,
+    value: render,
+  })
+  return {
+    current() {
+      return (
+        forwarder.invoke !== undefined &&
+        findGetter.call(renderer, 'render') === undefined &&
+        renderer.render === render
+      )
+    },
+    release() {
+      forwarder.invoke = undefined
+      restoreMethod(renderer, 'render', render, nativeRender, descriptor)
+    },
+  }
+}
+
+function hasDefaultTargets(renderer: WebGPURenderer): boolean {
+  return (
+    nativeMethods.getRenderTarget.call(renderer) === null &&
+    nativeMethods.getOutputRenderTarget.call(renderer) === null
+  )
+}
+
+interface RootCompletionObserver {
+  readonly root: WeakRef<Object3D>
+  readonly original: RootCallback
+  readonly descriptor: PropertyDescriptor | undefined
+  readonly callback: RootCallback
+  hit?: (
+    observer: RootCompletionObserver,
+    renderer: unknown,
+    camera: Camera
+  ) => void
 }
 
 function currentObservedRoot(
@@ -550,302 +621,265 @@ function currentObservedRoot(
   const root = observer.root.deref()
   if (
     root &&
-    lookupRootGetter &&
-    lookupRootGetter.call(root, 'onAfterRender') === undefined &&
-    root.onAfterRender === observer.afterRender
+    observer.hit &&
+    lookupGetter &&
+    lookupGetter.call(root, 'onAfterRender') === undefined &&
+    root.onAfterRender === observer.callback
   )
     return root
   return undefined
 }
 
-function createRootObserver(
+function rootObserver(
   root: Object3D,
-  original: Object3D['onAfterRender']
+  original: RootCallback,
+  descriptor: PropertyDescriptor | undefined
 ): RootCompletionObserver {
-  // The persistent callback closes only over this record, never a renderer or
-  // Fiber root. A host may legally freeze/retain it; retirement detaches the
-  // SDK delegates without changing that host-owned descriptor.
+  const sceneRoot = 'isScene' in root && root.isScene === true
   const observer: RootCompletionObserver = {
-    blocked: false,
     root: new WeakRef(root),
-    epoch: 0,
-    sceneRoot: 'isScene' in root && root.isScene === true,
     original,
-    descriptor: undefined,
-    installed: false,
-    missInspected: false,
-    reference: undefined,
-    call: undefined,
-    onPhysical: undefined,
-    onInvalid: undefined,
-    afterRender: function (
+    descriptor,
+    callback: function (
       this: Object3D,
-      nativeRenderer,
-      renderScene,
-      renderCamera,
+      renderer,
+      scene,
+      camera,
       geometryOrTarget,
       material,
       group
     ) {
-      const call = observer.call
-      const sceneRoot =
-        call?.root === this ? call.sceneRoot : observer.sceneRoot
-      const previous = observer.original
-      const root = currentObservedRoot(observer)
-      const directlyChosen =
-        root !== undefined && this === root && observer.installed
-      if (directlyChosen) {
-        if (call?.root === this && call.observer === observer) {
-          call.callbackHit = true
-          observer.missInspected = false
-        }
-        observer.onPhysical?.(observer, this, nativeRenderer)
+      if (
+        observer.hit &&
+        currentObservedRoot(observer) === this &&
+        (!sceneRoot || scene === this)
+      )
+        observer.hit(observer, renderer, camera)
+      if (sceneRoot) {
+        // Three calls Scene with four arguments; Object3D declares the six
+        // arguments of a renderable object (including the grain quad).
+        const callback = original as unknown as SceneCallback
+        return callback.call(this, renderer, scene, camera, geometryOrTarget)
       }
-      try {
-        if (sceneRoot) {
-          // r186 calls Scene with four arguments; Object3D's declaration
-          // describes only the six-argument renderable-object callback.
-          const sceneCallback = previous as unknown as SceneCompletionCallback
-          return sceneCallback.call(
-            this,
-            nativeRenderer,
-            renderScene,
-            renderCamera,
-            geometryOrTarget
-          )
-        }
-        return previous.call(
-          this,
-          nativeRenderer,
-          renderScene,
-          renderCamera,
-          geometryOrTarget,
-          material,
-          group
-        )
-      } catch (cause) {
-        if (directlyChosen) observer.onInvalid?.()
-        throw cause
-      }
+      return original.call(
+        this,
+        renderer,
+        scene,
+        camera,
+        geometryOrTarget,
+        material,
+        group
+      )
     },
   }
   return observer
 }
 
-/**
- * Observe native selected output, not normal returns or renderer family.
- * Stable records cover nested grain passes without a second render.
- */
-function observeOwnedOutput(
-  renderer: GradientRenderer | undefined,
-  usable: () => boolean
-) {
-  if (!renderer || !('getOutputRenderTarget' in renderer)) return undefined
-  const common = renderer as WebGPURenderer
-  const nativeRender = common.render
-  const descriptor = Object.getOwnPropertyDescriptor(common, 'render')
-  const roots = new WeakMap<Object3D, RootCompletionObserver>()
+interface NativeOutput extends SelectedOutput {
+  clear(): void
+  forward(root: Object3D, camera: Camera, selected: boolean): void
+  release(): void
+}
+
+function observeNativeOutput(
+  renderer: WebGPURenderer,
+  canvas: HTMLCanvasElement,
+  owned: boolean,
+  authorized: () => boolean,
+  onHandover?: () => void
+): NativeOutput | undefined {
+  const witness = createCanvasOutputWitness(renderer, canvas)
+  if (!witness) return undefined
+  const roots = new WeakMap<Object3D, RootCompletionObserver | null>()
   const observers = new Set<WeakRef<RootCompletionObserver>>()
-  const calls: NativeCompletionCall[] = []
-  let depth = 0
-  let version = 0
-  let boundary = 0
-  let completedVersion = 0
-  let completedCall: NativeCompletionCall | undefined
-  let released = false
+  let inNative = false
+  let activeObserver: RootCompletionObserver | undefined
+  let activeCamera: Camera | undefined
+  let callbackHit = false
+  let completedReceipt = 0
+  let completedObserver: RootCompletionObserver | undefined
 
   function clear(): void {
-    completedVersion = 0
-    completedCall = undefined
+    completedReceipt = 0
+    completedObserver = undefined
   }
 
-  function observe(root: Object3D): RootCompletionObserver | undefined {
-    const cached = roots.get(root)
-    if (cached && currentObservedRoot(cached) === root) return cached
-    if (!lookupRootGetter || lookupRootGetter.call(root, 'onAfterRender'))
-      return
-    const own = Object.getOwnPropertyDescriptor(root, 'onAfterRender')
-    if (own && (!('value' in own) || !own.writable)) return
-    const previous = root.onAfterRender
-    if (typeof previous !== 'function') return
-    const observer = createRootObserver(root, previous)
-    observer.descriptor = own
+  function markRoot(
+    observer: RootCompletionObserver,
+    callbackRenderer: unknown,
+    callbackCamera: Camera
+  ): void {
+    if (
+      observer === activeObserver &&
+      callbackRenderer === renderer &&
+      callbackCamera === activeCamera
+    )
+      callbackHit = true
+  }
+
+  function observe(root: Object3D, inspectHandover = false) {
+    const previous = roots.get(root)
+    if (previous !== undefined && !inspectHandover) {
+      if (onHandover || (previous && currentObservedRoot(previous) === root))
+        return previous ?? undefined
+    }
+    const effective = dataDescriptor(root, 'onAfterRender')
+    if (previous) previous.hit = undefined
+    const original: RootCallback | undefined = effective?.value
+    if (
+      typeof original !== 'function' ||
+      !effective?.writable ||
+      original === previous?.callback
+    ) {
+      roots.set(root, null)
+      return undefined
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(root, 'onAfterRender')
+    const observer = rootObserver(root, original, descriptor)
     try {
       Object.defineProperty(root, 'onAfterRender', {
-        configurable: own?.configurable ?? true,
-        enumerable: own?.enumerable ?? false,
+        configurable: descriptor?.configurable ?? true,
+        enumerable: descriptor?.enumerable ?? false,
         writable: true,
-        value: observer.afterRender,
+        value: observer.callback,
       })
     } catch {
-      return
+      roots.set(root, null)
+      return undefined
     }
-    observer.installed = true
-    observer.onInvalid = clear
-    observer.onPhysical = (_observer, receiver, callbackRenderer) => {
-      const call = observer.call
-      if (
-        !released &&
-        usable() &&
-        common.render === render &&
-        callbackRenderer === common &&
-        receiver === root &&
-        call &&
-        call === calls[depth - 1] &&
-        call.defaultOutput &&
-        common.info.render.calls > call.calls
-      ) {
-        completedVersion = version
-        completedCall = call
-      } else clear()
-    }
-    observer.reference = new WeakRef(observer)
-    observers.add(observer.reference)
+    if (owned) trackOwnedCanvasCompletion(observer.callback, original)
+    observer.hit = markRoot
     roots.set(root, observer)
+    observers.add(new WeakRef(observer))
     return observer
   }
 
-  const render: WebGPURenderer['render'] = function (
-    this: WebGPURenderer,
-    root,
-    camera
-  ) {
-    version++
-    clear()
-    // A newer opaque method may retain this wrapper, but cannot inherit its
-    // selected final-output authority.
-    if (
-      released ||
-      this !== common ||
-      common.render !== render ||
-      nativeRender !== WebGPURenderer.prototype.render ||
-      !usable()
-    )
-      return nativeRender.call(this, root, camera)
-    const observer = observe(root)
-    let call = calls[depth]
-    if (!call) {
-      call = {
-        root: undefined,
-        observer: undefined,
-        previousObserverCall: undefined,
-        version: 0,
-        epoch: 0,
-        calls: 0,
-        defaultOutput: false,
-        sceneRoot: false,
-        callbackHit: false,
-      }
-      calls.push(call)
-    }
-    call.root = root
-    call.observer = observer
-    call.previousObserverCall = observer?.call
-    call.sceneRoot = 'isScene' in root && root.isScene === true
-    call.callbackHit = false
-    call.calls = common.info.render.calls
-    call.defaultOutput =
-      common.getRenderTarget() === null &&
-      common.getOutputRenderTarget() === null
-    if (observer) observer.call = call
-    depth++
-    try {
-      const result = nativeRender.call(this, root, camera)
-      if (
-        !observer ||
-        !call.callbackHit ||
-        currentObservedRoot(observer) !== root ||
-        completedCall !== call ||
-        completedVersion !== version ||
-        !usable() ||
-        common.render !== render ||
-        common.getRenderTarget() !== null ||
-        common.getOutputRenderTarget() !== null
-      )
-        clear()
-      return result
-    } catch (cause) {
-      clear()
-      throw cause
-    } finally {
-      depth--
-      if (observer?.call === call) observer.call = call.previousObserverCall
-      call.previousObserverCall = undefined
-      call.root = undefined
-      call.observer = undefined
-    }
-  }
-  if (nativeRender === WebGPURenderer.prototype.render) common.render = render
-
   return {
-    get sequence() {
-      return completedVersion
-    },
-    begin() {
-      boundary = version
-      clear()
-    },
-    complete() {
+    clear,
+    receipt: () => completedReceipt,
+    isCurrent(receipt: number) {
       return (
-        !released &&
-        usable() &&
-        common.render === render &&
-        completedVersion > boundary &&
-        completedVersion === version &&
-        common.getRenderTarget() === null &&
-        common.getOutputRenderTarget() === null
+        receipt !== 0 &&
+        completedReceipt === receipt &&
+        authorized() &&
+        completedObserver !== undefined &&
+        currentObservedRoot(completedObserver) !== undefined &&
+        hasDefaultTargets(renderer) &&
+        witness.isCurrent(receipt)
       )
     },
-    release() {
-      if (released) return
-      released = true
+    forward(root: Object3D, camera: Camera, selected: boolean) {
       clear()
-      const current = Object.getOwnPropertyDescriptor(common, 'render')
-      if (current && 'value' in current && current.value === render) {
-        if (
-          current.configurable === (descriptor?.configurable ?? true) &&
-          current.enumerable === (descriptor?.enumerable ?? true) &&
-          current.writable
-        ) {
-          if (descriptor) Object.defineProperty(common, 'render', descriptor)
-          else Reflect.deleteProperty(common, 'render')
-        } else if (current.configurable || current.writable) {
-          Object.defineProperty(common, 'render', { value: nativeRender })
+      const nested = inNative
+      const previousObserver = activeObserver
+      const observer =
+        !nested && selected && authorized() && hasDefaultTargets(renderer)
+          ? observe(root)
+          : undefined
+      // A nested native render is a distinct physical invocation. It cannot
+      // supply the enclosing invocation's root callback or publication.
+      activeObserver = observer
+      if (observer) {
+        activeCamera = camera
+        callbackHit = false
+      }
+      inNative = true
+      let returned = false
+      const invocation = witness.begin()
+      try {
+        const result = nativeMethods.render.call(renderer, root, camera)
+        returned = true
+        return result
+      } finally {
+        const receipt = witness.end(invocation, returned)
+        inNative = nested
+        activeObserver = previousObserver
+        if (observer) {
+          activeCamera = undefined
+          if (
+            returned &&
+            receipt !== 0 &&
+            authorized() &&
+            hasDefaultTargets(renderer)
+          ) {
+            const callbackCurrent = currentObservedRoot(observer) === root
+            if (callbackHit && callbackCurrent) {
+              completedReceipt = receipt
+              completedObserver = observer
+            } else if (!callbackCurrent && onHandover && observe(root, true)) {
+              // Retry only a sole callback handover on a proved canvas draw.
+              // A newer offscreen tail has already revoked physical authority.
+              onHandover()
+            }
+          }
         }
       }
+    },
+    release() {
+      clear()
+      witness.dispose()
       for (const reference of observers) {
         const observer = reference.deref()
         if (!observer) continue
-        observer.installed = false
-        observer.onPhysical = undefined
-        observer.onInvalid = undefined
+        observer.hit = undefined
         const root = observer.root.deref()
-        if (!root) continue
-        const current = Object.getOwnPropertyDescriptor(root, 'onAfterRender')
-        if (
-          !current ||
-          !('value' in current) ||
-          current.value !== observer.afterRender
-        )
-          continue
-        if (
-          current.configurable ===
-            (observer.descriptor?.configurable ?? true) &&
-          current.enumerable === (observer.descriptor?.enumerable ?? false) &&
-          current.writable
-        ) {
-          if (observer.descriptor)
-            Object.defineProperty(root, 'onAfterRender', observer.descriptor)
-          else Reflect.deleteProperty(root, 'onAfterRender')
-        } else if (current.configurable || current.writable) {
-          Object.defineProperty(root, 'onAfterRender', {
-            value: observer.original,
-          })
-        }
+        if (root)
+          restoreMethod(
+            root,
+            'onAfterRender',
+            observer.callback,
+            observer.original,
+            observer.descriptor
+          )
       }
       observers.clear()
     },
   }
+}
+
+function observeOwnedOutput(
+  renderer: WebGPURenderer,
+  canvas: HTMLCanvasElement,
+  usable: () => boolean,
+  selecting: () => boolean
+) {
+  let lease: NativeRenderLease | undefined
+  const output = observeNativeOutput(
+    renderer,
+    canvas,
+    true,
+    () => usable() && lease?.current() === true
+  )
+  if (!output) return undefined
+  try {
+    lease = leaseNativeRender(
+      renderer,
+      function (this: WebGPURenderer, root, camera) {
+        if (this === renderer && lease?.current())
+          return output.forward(root, camera, selecting())
+        return nativeMethods.render.call(this, root, camera)
+      }
+    )
+    const acquired = lease
+    if (acquired) {
+      return {
+        clear: output.clear,
+        receipt: output.receipt,
+        isCurrent: output.isCurrent,
+        release() {
+          try {
+            output.release()
+          } finally {
+            acquired.release()
+          }
+        },
+      }
+    }
+  } catch {
+    // An unleaseable method can still render, but cannot establish a receipt.
+  }
+  output.release()
+  return undefined
 }
 
 function observeBorrowedDevice(
@@ -869,6 +903,22 @@ function observeBorrowedDevice(
   }
 }
 
+function topLevelStore(store: FiberStore): FiberStore {
+  for (;;) {
+    const parent = store.getState().previousRoot
+    if (!parent) return store
+    store = parent
+  }
+}
+
+function registeredCanvas(store: FiberStore): HTMLCanvasElement | undefined {
+  // Fiber's root key is independent of renderer.domElement and eventSource.
+  for (const [canvas, root] of _roots) {
+    if (root.store === store && 'ownerDocument' in canvas) return canvas
+  }
+  return undefined
+}
+
 function borrowedBridge(store: FiberStore, scene: Scene): BorrowedBridge {
   const root = rootReservations(store)
   const reservation = sceneReservation(root, scene)
@@ -887,6 +937,15 @@ function borrowedBridge(store: FiberStore, scene: Scene): BorrowedBridge {
         'The /webgpu entry requires an initialized Three common renderer. Use the legacy entry for a classic WebGL Fiber host.',
     } satisfies GradientError
   }
+  const canvasStore = topLevelStore(store)
+  const canvas = registeredCanvas(canvasStore)
+  if (!canvas) {
+    throw {
+      code: 'missing-context',
+      message:
+        'A borrowed Canvas lifecycle requires a registered Fiber canvas.',
+    } satisfies GradientError
+  }
   const lifecycle = createLifecycle()
   lifecycle.dispatch({ type: 'initialize' })
   const token = lifecycle.token
@@ -899,24 +958,10 @@ function borrowedBridge(store: FiberStore, scene: Scene): BorrowedBridge {
   let pendingDemand = false
   let observationRetryUsed = false
   let delta = 0
-  let wrapped = false
-  let insideRender = false
-  let originalRender = renderer.render
-  let originalRenderDescriptor: PropertyDescriptor | undefined
-  let renderInvocationVersion = 0
-  let selectedEntryVersion = 0
-  let completedDefaultVersion = 0
-  let completedCallVersion = 0
-  let completedNativeReturned = false
-  let completedObserver: RootCompletionObserver | undefined
-  let renderLeaseEpoch = 0
-  let nativeDepth = 0
-  const nativeCalls: NativeCompletionCall[] = []
-  const rootObservers = new WeakMap<
-    Object3D,
-    RootCompletionObserver | BlockedRootCompletion
-  >()
-  const activeObservers = new Set<WeakRef<RootCompletionObserver>>()
+  let renderLease: NativeRenderLease | undefined
+  let output: NativeOutput | undefined
+  let selectedCamera: Camera | undefined
+  let forwarding = false
   let detachLoss: Dispose | undefined
   let detachError: Dispose | undefined
 
@@ -928,15 +973,17 @@ function borrowedBridge(store: FiberStore, scene: Scene): BorrowedBridge {
     size.width = current.size.width
     size.height = current.size.height
     size.dpr = current.viewport.dpr
-    size.bufferWidth = renderer.domElement.width
-    size.bufferHeight = renderer.domElement.height
+    size.bufferWidth = canvas.width
+    size.bufferHeight = canvas.height
     return size
   }
-  function usable(): boolean {
+  function usable(current = state()): boolean {
     return (
       connected &&
-      state().gl === initial.gl &&
-      state().scene === scene &&
+      retained.size > 0 &&
+      current.gl === initial.gl &&
+      current.scene === scene &&
+      _roots.get(canvas)?.store === canvasStore &&
       (lifecycle.state.status === 'initialized' ||
         lifecycle.state.status === 'ready')
     )
@@ -975,393 +1022,140 @@ function borrowedBridge(store: FiberStore, scene: Scene): BorrowedBridge {
     lifecycle.dispatch({ type: 'fail', token: lifecycle.token, error })
   }
 
-  function clearPhysicalCompletion(): void {
-    completedDefaultVersion = 0
-    completedCallVersion = 0
-    completedNativeReturned = false
-    completedObserver = undefined
-  }
-
-  function markPhysicalCompletion(
-    observer: RootCompletionObserver,
-    receiver: Object3D,
-    callbackRenderer: unknown
-  ): void {
-    const call = observer.call
-    const root = observer.root.deref()
-    if (
-      !insideRender ||
-      !wrapped ||
-      !usable() ||
-      renderer.render !== render ||
-      callbackRenderer !== renderer ||
-      !root ||
-      receiver !== root ||
-      !observer.installed ||
-      observer.epoch !== renderLeaseEpoch ||
-      !call ||
-      call.root !== root ||
-      call.observer !== observer ||
-      call !== nativeCalls[nativeDepth - 1] ||
-      call.epoch !== renderLeaseEpoch ||
-      !call.defaultOutput ||
-      renderer.info.render.calls <= call.calls ||
-      renderer.domElement.width <= 0 ||
-      renderer.domElement.height <= 0
-    ) {
-      clearPhysicalCompletion()
-      return
-    }
-    // ENTRY classification covers Three's temporary internal framebuffer.
-    // Stamp physical completion before the host callback: native tails revoke
-    // it. Entire native/selected returns must still restore default targets.
-    completedDefaultVersion = renderInvocationVersion
-    completedCallVersion = call.version
-    completedNativeReturned = false
-    completedObserver = observer
-  }
-
-  function observeRoot(
-    root: Object3D,
-    inspectMiss = false
-  ): RootCompletionObserver | undefined {
-    if (!lookupRootGetter) return undefined
-    const cached = rootObservers.get(root)
-    if (!inspectMiss && cached?.epoch === renderLeaseEpoch) {
-      // A displaced observer is never reinstalled over a newer host callback.
-      return cached.blocked === false && cached.installed ? cached : undefined
-    }
-    const descriptor = Object.getOwnPropertyDescriptor(root, 'onAfterRender')
-    let owner: object | null = root
-    let effective = descriptor
-    while (!effective && owner) {
-      owner = Object.getPrototypeOf(owner)
-      if (owner)
-        effective = Object.getOwnPropertyDescriptor(owner, 'onAfterRender')
-    }
-    if (
-      cached &&
-      cached.blocked === false &&
-      cached.installed &&
-      cached.epoch === renderLeaseEpoch &&
-      effective &&
-      'value' in effective &&
-      effective.value === cached.afterRender
+  function authorizedOutput(): boolean {
+    const current = state()
+    return (
+      selectedCamera !== undefined &&
+      current.camera === selectedCamera &&
+      usable(current) &&
+      renderLease?.current() === true
     )
-      return cached
-    if (
-      !effective ||
-      !('value' in effective) ||
-      typeof effective.value !== 'function' ||
-      effective.writable === false ||
-      (cached &&
-        cached.blocked === false &&
-        effective.value === cached.afterRender)
-    ) {
-      // Accessors/non-writable callbacks stay entirely host-owned. Their final
-      // physical completion is unobservable, not a fabricated successful loan.
-      if (cached) {
-        cached.epoch = renderLeaseEpoch
-        if (cached.blocked === false) cached.installed = false
-        if (cached.blocked === false) {
-          cached.onPhysical = undefined
-          cached.onInvalid = undefined
-        }
-      } else {
-        rootObservers.set(root, { blocked: true, epoch: renderLeaseEpoch })
-      }
-      return undefined
-    }
-    const original: Object3D['onAfterRender'] = effective.value
-    if (cached && cached.blocked === false) {
-      cached.installed = false
-      cached.onPhysical = undefined
-      cached.onInvalid = undefined
-    }
-    // A newer host wrapper may retain the old hook. Never retarget that hook's
-    // original callback and create a forwarding cycle through the new wrapper.
-    const observer: RootCompletionObserver =
-      cached && cached.blocked === false && cached.original === original
-        ? cached
-        : createRootObserver(root, original)
-    observer.epoch = renderLeaseEpoch
-    observer.sceneRoot = 'isScene' in root && root.isScene === true
-    observer.descriptor = descriptor
-    observer.installed = false
-    observer.missInspected = false
-    observer.onPhysical = undefined
-    observer.onInvalid = undefined
-    rootObservers.set(root, observer)
+  }
+
+  function retryHandover(): void {
+    if (observationRetryUsed) return
+    observationRetryUsed = true
+    queueDemand()
+  }
+
+  function forwardNative(root: Object3D, camera: Camera) {
+    const nested = forwarding
+    forwarding = true
     try {
-      Object.defineProperty(root, 'onAfterRender', {
-        configurable: descriptor?.configurable ?? true,
-        enumerable: descriptor?.enumerable ?? false,
-        writable: true,
-        value: observer.afterRender,
-      })
-    } catch {
-      return undefined
-    }
-    observer.installed = true
-    observer.onPhysical = markPhysicalCompletion
-    observer.onInvalid = clearPhysicalCompletion
-    observer.reference ??= new WeakRef(observer)
-    activeObservers.add(observer.reference)
-    return observer
-  }
-
-  function inspectObserverMiss(
-    root: Object3D,
-    observer: RootCompletionObserver
-  ): void {
-    if (
-      observer.missInspected ||
-      !observer.installed ||
-      observer.epoch !== renderLeaseEpoch ||
-      !wrapped ||
-      renderer.render !== render ||
-      !usable()
-    )
-      return
-    observer.missInspected = true
-    // Native has already selected/called the host callback. Reflection here
-    // never evaluates an accessor and runs only on a first miss/real handover.
-    const replacement = observeRoot(root, true)
-    if (replacement && replacement !== observer && !observationRetryUsed) {
-      observationRetryUsed = true
-      queueDemand()
-    }
-  }
-
-  function restoreRootObservers(): void {
-    clearPhysicalCompletion()
-    for (const reference of activeObservers) {
-      const observer = reference.deref()
-      if (!observer) continue
-      observer.installed = false
-      observer.onPhysical = undefined
-      observer.onInvalid = undefined
-      const root = observer.root.deref()
-      if (!root) continue
-      const current = Object.getOwnPropertyDescriptor(root, 'onAfterRender')
-      // Never invoke or overwrite a newer getter/setter/function.
-      if (
-        !current ||
-        !('value' in current) ||
-        current.value !== observer.afterRender
-      )
-        continue
-      const unchangedAttributes =
-        current.configurable === (observer.descriptor?.configurable ?? true) &&
-        current.enumerable === (observer.descriptor?.enumerable ?? false) &&
-        current.writable === true
-      if (unchangedAttributes) {
-        if (observer.descriptor) {
-          Object.defineProperty(root, 'onAfterRender', observer.descriptor)
-        } else {
-          Reflect.deleteProperty(root, 'onAfterRender')
-        }
-      } else if (current.configurable || current.writable) {
-        // The host changed attributes while retaining our value. Restore only
-        // the callback value, preserving its newer flags and own-property slot.
-        Object.defineProperty(root, 'onAfterRender', {
-          value: observer.original,
-        })
-      }
-      // A non-configurable/non-writable retained observer is immutable host
-      // state. Its detached callback still forwards the original, without SDK
-      // publication or a strong reference to this renderer/Fiber coordinator.
-    }
-    activeObservers.clear()
-  }
-
-  function forwardNative(
-    root: Object3D,
-    camera: Camera,
-    invocationVersion: number
-  ): void {
-    const observer = observeRoot(root)
-    let call = nativeCalls[nativeDepth]
-    if (!call) {
-      call = {
-        root: undefined,
-        observer: undefined,
-        previousObserverCall: undefined,
-        version: 0,
-        epoch: 0,
-        calls: 0,
-        defaultOutput: false,
-        sceneRoot: false,
-        callbackHit: false,
-      }
-      nativeCalls.push(call)
-    }
-    call.root = root
-    call.observer = observer
-    call.previousObserverCall = observer?.call
-    if (observer) observer.call = call
-    call.version = invocationVersion
-    call.epoch = renderLeaseEpoch
-    call.calls = renderer.info.render.calls
-    call.defaultOutput =
-      renderer.getRenderTarget() === null &&
-      renderer.getOutputRenderTarget() === null
-    call.sceneRoot = 'isScene' in root && root.isScene === true
-    call.callbackHit = false
-    nativeDepth++
-    try {
-      originalRender.call(renderer, root, camera)
-      const callbackStillOwned =
-        observer !== undefined && currentObservedRoot(observer) === root
-      if (
-        !observer ||
-        !call.callbackHit ||
-        !callbackStillOwned ||
-        !call.defaultOutput ||
-        call.epoch !== renderLeaseEpoch ||
-        !usable() ||
-        renderer.render !== render ||
-        renderer.getRenderTarget() !== null ||
-        renderer.getOutputRenderTarget() !== null ||
-        completedCallVersion !== call.version ||
-        completedObserver !== observer ||
-        completedDefaultVersion !== renderInvocationVersion
-      ) {
-        // The enclosing native call must supply its OWN final physical proof.
-        // An unobservable/missed outer root cannot inherit an inner scene loan.
-        clearPhysicalCompletion()
-        if (
-          observer &&
-          call.defaultOutput &&
-          call.epoch === renderLeaseEpoch &&
-          (!call.callbackHit || !callbackStillOwned)
-        ) {
-          inspectObserverMiss(root, observer)
-        }
-      } else {
-        completedNativeReturned = true
-      }
+      if (output)
+        return output.forward(
+          root,
+          camera,
+          selectedCamera !== undefined && bridge.coordinator.isSelecting()
+        )
+      return nativeMethods.render.call(renderer, root, camera)
     } catch (cause) {
-      clearPhysicalCompletion()
-      try {
-        reportError(rendererError('Borrowed native render failed.', cause))
-      } catch (secondary) {
-        queueMicrotask(() => {
-          throw secondary
-        })
+      if (selectedCamera !== undefined) {
+        try {
+          reportError(rendererError('Borrowed native render failed.', cause))
+        } catch (secondary) {
+          queueMicrotask(() => {
+            throw secondary
+          })
+        }
       }
       throw cause
     } finally {
-      nativeDepth--
-      if (observer && observer.call === call)
-        observer.call = call.previousObserverCall
-      call.previousObserverCall = undefined
-      call.root = undefined
-      call.observer = undefined
+      forwarding = nested
     }
   }
 
   function completeBorrowedFrame(): boolean {
-    if (
-      !usable() ||
-      !insideRender ||
-      !wrapped ||
-      renderer.render !== render ||
-      !completedNativeReturned ||
-      !completedObserver ||
-      !completedObserver.installed ||
-      completedObserver.epoch !== renderLeaseEpoch ||
-      currentObservedRoot(completedObserver) === undefined ||
-      completedDefaultVersion <= selectedEntryVersion ||
-      completedDefaultVersion !== renderInvocationVersion ||
-      renderer.getRenderTarget() !== null ||
-      renderer.getOutputRenderTarget() !== null
-    )
-      return false
     observationRetryUsed = false
     return lifecycle.dispatch({ type: 'frame', token })
   }
-  function drawOriginal(): void {
-    originalRender.call(renderer, state().scene, state().camera)
+
+  function drawOriginal() {
+    return selectedCamera === undefined
+      ? undefined
+      : forwardNative(scene, selectedCamera)
   }
-  const render: WebGPURenderer['render'] = function (
-    this: WebGPURenderer,
-    scene,
-    camera
-  ) {
-    // Public native entry revokes the previous physical completion candidate.
-    const invocationVersion = ++renderInvocationVersion
-    clearPhysicalCompletion()
-    if (insideRender) {
-      if (this !== renderer) return originalRender.call(this, scene, camera)
-      return forwardNative(scene, camera, invocationVersion)
-    }
+
+  const render: NativeRender = function (this: WebGPURenderer, root, camera) {
+    if (this !== renderer || !renderLease?.current() || !output)
+      return nativeMethods.render.call(this, root, camera)
+    if (selectedCamera !== undefined || forwarding)
+      return forwardNative(root, camera)
+    const current = state()
     if (
-      !wrapped ||
-      renderer.render !== render ||
-      this !== renderer ||
-      scene !== state().scene ||
-      camera !== state().camera ||
-      renderer.getRenderTarget() !== null ||
-      renderer.getOutputRenderTarget() !== null ||
-      !usable()
-    ) {
-      return originalRender.call(this, scene, camera)
-    }
-    // Only the explicitly leased callback is a known selected boundary.
-    // Foreign passes and displaced/newer host wrappers stay authoritative.
-    selectedEntryVersion = renderInvocationVersion
-    insideRender = true
+      root !== current.scene ||
+      camera !== current.camera ||
+      !usable(current) ||
+      !hasDefaultTargets(renderer)
+    )
+      return forwardNative(root, camera)
+    // Only the matched Fiber scene/camera admits the selected replacement.
+    // Its authorized native output may use a different root, e.g. a grain quad.
+    output.clear()
+    selectedCamera = camera
     try {
-      bridge.coordinator.render(delta, drawOriginal)
+      return bridge.coordinator.render(delta, drawOriginal)
     } finally {
-      insideRender = false
+      selectedCamera = undefined
     }
   }
-  function renderLeaseChanged(needed: boolean): void {
-    if (needed && !wrapped) {
-      const previous = renderer.render
-      // An opaque wrapper can route a default-target call offscreen, restore
-      // null and return without ever painting this canvas.
-      if (previous !== WebGPURenderer.prototype.render) {
-        throw {
-          code: 'unsupported-renderer',
-          message:
-            'A borrowed final render lease requires the public native renderer.render method, not an opaque host wrapper.',
-        } satisfies GradientError
-      }
-      const descriptor = Object.getOwnPropertyDescriptor(renderer, 'render')
-      try {
-        Object.defineProperty(renderer, 'render', {
-          configurable: descriptor?.configurable ?? true,
-          enumerable: descriptor?.enumerable ?? false,
-          writable: true,
-          value: render,
-        })
-      } catch (cause) {
-        throw {
-          code: 'unsupported-renderer',
-          message:
-            'The host renderer does not permit a conditional public render-method lease.',
-          cause,
-        } satisfies GradientError
-      }
-      originalRender = previous
-      originalRenderDescriptor = descriptor
-      wrapped = true
-      renderLeaseEpoch++
-    } else if (!needed && wrapped) {
-      restoreRootObservers()
-      // A newer host assignment always wins over this conditional loan.
-      if (renderer.render === render) {
-        if (originalRenderDescriptor) {
-          Object.defineProperty(renderer, 'render', originalRenderDescriptor)
-        } else {
-          Reflect.deleteProperty(renderer, 'render')
-        }
-      }
-      wrapped = false
+
+  function releaseRenderLease(): void {
+    if (root.retireStaleRender === retireStaleRender)
+      root.retireStaleRender = undefined
+    const lease = renderLease
+    const observation = output
+    renderLease = undefined
+    output = undefined
+    try {
+      observation?.release()
+    } finally {
+      lease?.release()
     }
+  }
+
+  function retireStaleRender(): void {
+    if (!usable()) releaseRenderLease()
+  }
+
+  function renderLeaseChanged(needed: boolean): void {
+    if (!needed) {
+      releaseRenderLease()
+      return
+    }
+    if (renderLease) return
+    root.retireStaleRender?.()
+    try {
+      renderLease = leaseNativeRender(renderer, render)
+    } catch (cause) {
+      throw {
+        code: 'unsupported-renderer',
+        message:
+          'The host renderer does not permit a conditional public render-method lease.',
+        cause,
+      } satisfies GradientError
+    }
+    if (!renderLease) {
+      throw {
+        code: 'unsupported-renderer',
+        message:
+          'A borrowed final render lease requires the public native renderer.render method, not an opaque host wrapper.',
+      } satisfies GradientError
+    }
+    try {
+      output = observeNativeOutput(
+        renderer,
+        canvas,
+        false,
+        authorizedOutput,
+        retryHandover
+      )
+    } catch (cause) {
+      releaseRenderLease()
+      throw cause
+    }
+    if (output) root.retireStaleRender = retireStaleRender
+    else releaseRenderLease()
   }
   const settings: CanvasSettings = {
     get pixelDensity() {
@@ -1380,7 +1174,7 @@ function borrowedBridge(store: FiberStore, scene: Scene): BorrowedBridge {
     settings,
     active: usable,
     reducedMotion: () => false,
-    canvas: () => renderer.domElement,
+    canvas: () => canvas,
     binding: () => (state().gl === initial.gl ? binding : undefined),
     state: () => lifecycle.state,
     size: updateSize,
@@ -1389,6 +1183,10 @@ function borrowedBridge(store: FiberStore, scene: Scene): BorrowedBridge {
     completeFrame: completeBorrowedFrame,
     reportError,
     renderLeaseChanged,
+    borrowedOutput: {
+      receipt: () => output?.receipt() ?? 0,
+      isCurrent: (receipt) => output?.isCurrent(receipt) === true,
+    },
   })
   const bridge: BorrowedBridge = {
     coordinator,
@@ -1431,7 +1229,6 @@ function borrowedBridge(store: FiberStore, scene: Scene): BorrowedBridge {
           }
           renderer.onError = previous
         }
-        const canvas = renderer.domElement
         const lost = (cause: Event) => {
           if (!usable()) return
           lifecycle.dispatch({

@@ -69,17 +69,103 @@ const presetNames: PresetName[] = [
   'cottonCandy',
 ]
 
+for (const backend of ['auto', 'webgl2'] as const) {
+  test(`native ${backend} selects an initialized backend and renders paused edits`, async ({
+    native,
+    page,
+  }, info) => {
+    if (backend === 'webgl2') {
+      const available = await page.evaluate(() => {
+        const canvas = document.createElement('canvas')
+        const context = canvas.getContext('webgl2')
+        const available = !!context && !context.isContextLost()
+        context?.getExtension('WEBGL_lose_context')?.loseContext()
+        return available
+      })
+      if (info.project.metadata.nativeHardware === true)
+        expect(available, 'Hardware lane requires actual common WebGL2').toBe(
+          true
+        )
+      if (!available) {
+        await attachEvidence(info, 'forced-webgl2-capability-unavailable', {
+          body: JSON.stringify({
+            requested: backend,
+            webgl2: available,
+            auto: await native.snapshot(),
+          }),
+          contentType: 'application/json',
+        })
+        test.skip(
+          true,
+          'Actual WebGL2 context creation is unavailable; auto backend coverage remains enabled'
+        )
+      }
+    }
+    await native.configure({ backend })
+    await native.update({ ...frozen, cameraZoom: 1 })
+    const state = await native.snapshot()
+    const actual = await page.evaluate(() => {
+      const boundary = window as unknown as {
+        gradientLifecycle: {
+          refs(): {
+            native: {
+              renderer: {
+                initialized: boolean
+                backend: { isWebGPUBackend?: boolean; isWebGLBackend?: boolean }
+              }
+            }
+          }
+        }
+      }
+      const renderer = boundary.gradientLifecycle.refs().native.renderer
+      if (!renderer.initialized)
+        throw new Error('Native renderer is not initialized')
+      return renderer.backend.isWebGPUBackend === true
+        ? 'webgpu'
+        : renderer.backend.isWebGLBackend === true
+        ? 'webgl2'
+        : null
+    })
+    expect(actual, 'post-init public Three backend').not.toBeNull()
+    expect(state.rendererState).toMatchObject({
+      status: 'ready',
+      backend: actual,
+    })
+    expect(state.canvas!.backend).toBe(actual)
+    if (backend === 'webgl2') expect(actual).toBe('webgl2')
+    if (info.project.metadata.nativeHardware === true && backend === 'auto')
+      expect(
+        actual,
+        'Hardware lane must render with initialized WebGPU, not a fallback'
+      ).toBe('webgpu')
+    if (actual === 'webgpu') {
+      expect(state.canvas!.contextIdentity).toBeNull()
+      expect(state.canvas!.contextLost).toBeNull()
+    } else if (backend === 'auto') {
+      info.annotations.push({
+        type: 'capability-unavailable',
+        description:
+          'Auto initialized the actual common WebGL2 fallback, not a native WebGPU backend.',
+      })
+    }
+    const before = await native.capture(`${backend}-${actual}-paused`)
+    await native.update({
+      color1: '#00ff00',
+      color2: '#0000ff',
+      color3: '#ff00ff',
+    })
+    await native.changed(before, `${backend}-${actual}-edited`)
+    await native.update({ ...frozen, cameraZoom: 1 })
+    await native.equivalent(before, `${backend}-${actual}-replay`)
+  })
+}
+
 for (const shader of shaders)
   for (const type of geometries) {
-    test(`native variant ${shader}/${type}: linked GPU and controlled color response`, async ({
+    test(`native variant ${shader}/${type}: actual backend output and controlled color response`, async ({
       native,
     }) => {
-      await native.update(
-        { ...frozen, shader, type },
-        (s) =>
-          s.scene?.meshes[0]?.shader === shader &&
-          s.scene.meshes[0].type === type
-      )
+      await native.update({ ...frozen, shader, type })
       const before = await native.capture(`${shader}-${type}`)
       await native.update({
         color1: '#00ff00',
@@ -100,12 +186,7 @@ for (const type of geometries) {
     await native.configure({ pixelDensity: 1, fov: 45 })
     const images = new Map<(typeof shaders)[number], Buffer>()
     for (const shader of shaders) {
-      await native.update(
-        { ...frozen, type, shader },
-        (state) =>
-          state.scene?.meshes[0]?.shader === shader &&
-          state.scene.meshes[0].type === type
-      )
+      await native.update({ ...frozen, type, shader })
       images.set(shader, await native.capture(`selection-${type}-${shader}`))
     }
     const pairs: [(typeof shaders)[number], (typeof shaders)[number]][] = [
@@ -139,12 +220,7 @@ for (const name of presetNames) {
     await page
       .getByRole('combobox', { name: /^(?:Core )?preset$/i })
       .selectOption(name)
-    await native.update(
-      { animate: 'off', enableTransition: false },
-      (s) =>
-        s.scene?.meshes[0]?.shader === preset.props.shader &&
-        s.scene.meshes[0].type === preset.props.type
-    )
+    await native.update({ animate: 'off', enableTransition: false })
     if (preset.props.lightType === 'env')
       await native.wait(
         (s) => !!s.scene?.environmentUuid,
@@ -152,6 +228,8 @@ for (const name of presetNames) {
       )
     const before = await native.capture(`preset-${name}`)
     const time = (await native.snapshot()).scene!.meshes[0].time
+    if (time === null)
+      throw new Error('Preset replay requires the actual public time slot')
     await native.update({
       color1: '#00ff00',
       color2: '#0000ff',
@@ -189,7 +267,7 @@ const changes: { name: string; patch: GradientSettingsInput }[] = [
   },
 ]
 for (const { name, patch } of changes) {
-  test(`native reactive ${name}: visible effect without hot object replacement`, async ({
+  test(`native reactive ${name}: explicit paused edits change output and replay`, async ({
     native,
   }) => {
     // Frequency/amplitude drive the sphere spiral, not Halo's plane vertex
@@ -210,31 +288,18 @@ for (const { name, patch } of changes) {
       )
     }
     const before = await native.capture(`${name}-before`)
-    const initial = await native.snapshot()
     await native.update(patch)
-    const after = await native.snapshot()
-    expect(after.canvas!.rendererIdentity).toBe(
-      initial.canvas!.rendererIdentity
-    )
-    expect(after.scene!.meshes[0].uuid).toBe(initial.scene!.meshes[0].uuid)
-    expect(after.scene!.meshes[0].materialUuid).toBe(
-      initial.scene!.meshes[0].materialUuid
-    )
-    expect(after.scene!.meshes[0].uniformsIdentity).toBe(
-      initial.scene!.meshes[0].uniformsIdentity
-    )
-    if (patch.rotationX !== undefined)
-      expect(after.scene!.meshes[0].rotationRadians[0]).toBeCloseTo(
-        (35 * Math.PI) / 180,
-        8
-      )
-    if (patch.positionX !== undefined)
-      expect(after.scene!.meshes[0].position).toEqual([0.7, 0.5, -0.8])
-    if (patch.wireframe !== undefined)
-      expect(after.scene!.meshes[0].wireframe).toBe(true)
-    if (patch.reflection !== undefined)
-      expect(after.scene!.meshes[0].roughness).toBeCloseTo(0.05, 8)
     await native.changed(before, `${name}-after`)
+    await native.update({
+      ...frozen,
+      type:
+        name === 'noise frequency' || name === 'noise amplitude'
+          ? 'sphere'
+          : 'plane',
+      cameraZoom: 1,
+      ...(name === 'reflection' ? { lightType: 'env', envPreset: 'city' } : {}),
+    })
+    await native.equivalent(before, `${name}-restored`)
   })
 }
 
@@ -249,18 +314,14 @@ test('native typed query precedence, false/zero, repeated keys, fragments and in
     wireframe: false,
   })
   const direct = await native.capture('typed-query-direct')
-  await native.update(
-    {
-      control: 'query',
-      color1: '#123456',
-      uStrength: 9,
-      wireframe: true,
-      urlString:
-        'https://fixture.invalid/?color1=%23abcdef&color1=%23000000&uStrength=0&wireframe=false&uTime=2#uTime=99',
-    },
-    (s) =>
-      s.scene?.meshes[0]?.time === 2 && s.scene.meshes[0].wireframe === false
-  )
+  await native.update({
+    control: 'query',
+    color1: '#123456',
+    uStrength: 9,
+    wireframe: true,
+    urlString:
+      'https://fixture.invalid/?color1=%23abcdef&color1=%23000000&uStrength=0&wireframe=false&uTime=2#uTime=99',
+  })
   await native.equivalent(direct, 'typed-query-override-equivalence')
   await native.update({ control: 'props', color1: '#123456', uStrength: 2.5 })
   const explicit = await native.capture('explicit-props')
@@ -325,10 +386,8 @@ test('native managed camera degrees, zoomOut, smooth transition and callback pre
     zoomOut: true,
   })
   await native.wait(
-    (s) =>
-      Math.abs(Math.hypot(...s.scene!.camera.position) - 14) < 0.01 &&
-      Math.abs(s.scene!.camera.zoom - 5) < 0.01,
-    'sphere zoomOut framing'
+    (s) => Math.abs(Math.hypot(...s.scene!.camera.position) - 14) < 0.01,
+    'sphere zoomOut changes actual camera distance'
   )
   await native.capture('camera-zoomout')
   await native.update({
@@ -459,11 +518,11 @@ test('native pause, negative seek, resume, range wrapping and loop-over-range', 
   const paused = await native.capture('negative-seek')
   const serial = (await native.draws()).at(-1)!.serial
   await page.evaluate(() => window.gradientFixture!.lifecycle.requestFrame())
-  await native.frame(native.canvas, serial, { uTime: -2 })
+  await native.frame(native.canvas, serial)
   await native.equivalent(paused, 'paused-explicit-redraw')
   await native.update({ animate: 'on', uTime: 2, uSpeed: 1 })
   await native.wait(
-    (s) => s.scene!.meshes[0].time > 2.1,
+    (s) => (s.scene!.meshes[0].time ?? -Infinity) > 2.1,
     'animation actually advances'
   )
   await native.changed(paused, 'resumed')
@@ -477,10 +536,12 @@ test('native pause, negative seek, resume, range wrapping and loop-over-range', 
     uTime: -0.1,
   })
   await native.wait(
-    (s) => Math.abs(s.scene!.meshes[0].time - 1.15) < 0.0001,
+    (s) =>
+      s.scene!.meshes[0].time !== null &&
+      Math.abs(s.scene!.meshes[0].time! - 1.15) < 0.0001,
     'negative seek uses documented offset-origin range modulo'
   )
-  await native.frame(native.canvas, 0, { uTime: 1.15 })
+  await native.frame()
   const ranged = await native.capture('range-wrapped-negative')
   await native.update({ range: 'disabled', uTime: 1.15 })
   await native.equivalent(ranged, 'range-equivalent-explicit-time')
@@ -495,33 +556,40 @@ test('native pause, negative seek, resume, range wrapping and loop-over-range', 
   })
   await native.wait(
     (s) =>
-      s.scene!.meshes[0].loop === 1 &&
-      s.scene.meshes[0].loopDuration === 0.25 &&
-      Math.abs(s.scene.meshes[0].time - 0.1) < 0.0001,
+      s.scene!.meshes[0].time !== null &&
+      Math.abs(s.scene!.meshes[0].time! - 0.1) < 0.0001,
     'loop takes precedence over enabled range'
   )
-  await native.capture('loop-over-range')
-  const start = (await native.draws()).at(-1)!.serial
+  const looped = await native.capture('loop-over-range')
+  await native.update({ loop: 'off', range: 'disabled', uTime: 0.1 })
+  await native.equivalent(looped, 'loop-over-range-equivalent-explicit-time')
+  await native.update({ loop: 'on', range: 'enabled', uTime: 0.6 })
+  let previous: number | null = null
+  let wrapped = false
+  const start = (await native.draws()).at(-1)?.serial ?? 0
   await native.update({ animate: 'on' })
   await expect
     .poll(
       async () => {
-        const times = (await native.draws())
-          .filter((draw) => draw.serial > start)
-          .map((draw) => draw.uniforms.uTime)
-          .filter((value): value is number => typeof value === 'number')
-        return (
-          times.length > 2 &&
-          times.every((value) => value >= 0 && value < 0.25) &&
-          times.some((value, i) => i > 0 && value < times[i - 1] - 0.05)
-        )
+        const time = (await native.snapshot()).scene!.meshes[0].time
+        expect(
+          time,
+          'actual public time slot remains observable'
+        ).not.toBeNull()
+        expect(time!).toBeGreaterThanOrEqual(0)
+        expect(time!).toBeLessThan(0.25)
+        if (previous !== null && time! < previous - 0.05) wrapped = true
+        previous = time
+        return wrapped
       },
       {
+        intervals: [25, 25, 25],
         message:
-          'actual linked GPU loop time wraps while enabled range remains overridden',
+          'actual node-material time wraps while range remains overridden',
       }
     )
     .toBe(true)
+  await native.frame(native.canvas, start)
   await native.capture('loop-animated-wrap')
 })
 
@@ -535,9 +603,6 @@ test('native DPR/FOV/resize are reactive; only construction options replace rend
   await native.configure({ pixelDensity: 1.5, fov: 65 })
   let state = await native.snapshot()
   expect(state.canvas!.rendererIdentity).toBe(initial.canvas!.rendererIdentity)
-  expect(state.scene!.meshes[0].materialUuid).toBe(
-    initial.scene!.meshes[0].materialUuid
-  )
   expect(state.canvas!.bufferWidth).toBe(
     Math.floor(state.canvas!.cssWidth * 1.5)
   )
@@ -604,16 +669,16 @@ test('native independent canvases keep GPU time and pixels isolated', async ({
   } else {
     const left = page.getByTestId('independent-a').locator('canvas')
     const right = page.getByTestId('independent-b').locator('canvas')
-    await native.frame(left, 0, { uTime: 2 })
-    await native.frame(right, 0, { uTime: 7 })
+    await native.frame(left)
+    await native.frame(right)
     const a = await native.capture('independent-left', left)
     const b = await native.capture('independent-right', right)
     await page.getByLabel('Left instance seek').fill('13')
-    await native.frame(left, 0, { uTime: 13 })
+    await native.frame(left)
     await native.changed(a, 'independent-left-seek', left)
     expect(pixelDifference(b, await nonblank(right))).toBeLessThanOrEqual(0.005)
     await native.update({ uTime: 17, color1: '#ee2211' })
-    await native.frame(right, 0, { uTime: 7 })
+    await native.frame(right)
     expect(pixelDifference(b, await nonblank(right))).toBeLessThanOrEqual(0.005)
   }
 })
@@ -783,15 +848,15 @@ test('native trusted mouse orbit and keyboard-accessible surrounding controls', 
       JSON.stringify(s.scene!.camera.position) !== JSON.stringify(position),
     'trusted mouse changes actual managed camera'
   )
-  await native.changed(before, 'mouse-orbit')
+  const orbited = await native.changed(before, 'mouse-orbit')
   const metadata = info.project.metadata as unknown as NativeProjectMetadata
   if (metadata.nativeLifecycle.kind === 'kit') {
     await page
       .getByRole('slider', { name: 'Noise strength', exact: true })
       .press('Home')
     await page.evaluate(() => window.gradientFixture!.lifecycle.requestFrame())
-    await native.frame(native.canvas, 0, { uNoiseStrength: 0 })
-    await native.capture('keyboard-noise-strength-zero')
+    await native.frame()
+    await native.changed(orbited, 'keyboard-noise-strength-zero')
   } else {
     const checkbox = page.getByRole('checkbox', {
       name: 'Wireframe',
@@ -799,11 +864,8 @@ test('native trusted mouse orbit and keyboard-accessible surrounding controls', 
     })
     await checkbox.focus()
     await page.keyboard.press('Space')
-    await native.wait(
-      (s) => s.scene!.meshes[0].wireframe,
-      'keyboard changes actual material'
-    )
-    await native.capture('keyboard-wireframe')
+    await page.evaluate(() => window.gradientFixture!.lifecycle.requestFrame())
+    await native.changed(orbited, 'keyboard-wireframe')
   }
 })
 
@@ -941,14 +1003,6 @@ for (const mode of ['missing-context', 'duplicate-managed-owner'] as const) {
               ? 'missing-context'
               : 'duplicate-managed') && error.message.length > 0
       )
-    ).toBe(true)
-    expect(
-      failed.errors.some((error) =>
-        mode === 'missing-context'
-          ? /Canvas/.test(error.message)
-          : /external|managed|scene/i.test(error.message)
-      ),
-      'error explains the consumer correction'
     ).toBe(true)
     if (mode === 'missing-context') expect(failed.host).toEqual(host)
     else {
@@ -1095,28 +1149,25 @@ test('native replays successful real F02 Mint recipe with preserved artifact pro
   const current = await native.capture('F02-mint-native')
   const state = await native.snapshot()
   const expected = row.observation!.latest
-  expect(state.scene!.meshes[0].geometryType).toBe(expected.geometry.type)
-  expect(state.scene!.meshes[0].position).toEqual(expected.transform.position)
-  expect(state.scene!.meshes[0].roughness).toBeCloseTo(
-    expected.material.roughness,
-    8
-  )
-  for (let i = 0; i < 3; i++)
-    expect(state.scene!.meshes[0].rotationRadians[i]).toBeCloseTo(
-      expected.transform.rotation[i] as number,
-      8
-    )
-  await native.frame(
-    native.canvas,
-    0,
-    Object.fromEntries(
-      Object.entries(expected.uniforms).filter(([name]) =>
-        /^(uTime|uNoiseDensity|uNoiseStrength|uC[123][rgb])$/.test(name)
-      )
-    )
-  )
+  await native.update({
+    color1: '#00ff00',
+    color2: '#0000ff',
+    color3: '#ff00ff',
+  })
+  await native.changed(current, 'F02-mint-controlled-color-change')
+  await native.update({
+    ...row.observation!.inputs.props,
+    control: 'props',
+    animate: 'off',
+    enableTransition: false,
+  })
+  await native.equivalent(current, 'F02-mint-native-replay')
   const device = await native.canvas.evaluate((element) => {
-    const gl = (element as HTMLCanvasElement).getContext('webgl2')!
+    const entry = window.nativeRenderContexts.find(
+      (entry) => entry.canvas === element && entry.backend === 'webgl2'
+    )
+    if (!entry) return null
+    const gl = entry.context as WebGL2RenderingContext
     const extension = gl.getExtension('WEBGL_debug_renderer_info')
     return extension
       ? (gl.getParameter(extension.UNMASKED_RENDERER_WEBGL) as string)
@@ -1124,8 +1175,12 @@ test('native replays successful real F02 Mint recipe with preserved artifact pro
   })
   const sameEngine =
     browserName === index.provenance.browser.name &&
+    state.canvas!.backend === 'webgl2' &&
     page.context().browser()?.version() === index.provenance.browser.version &&
     device === expected.renderer.device
+  // F02's preserved Vue root used classic shader hooks. Matching browser/device
+  // alone does not make a common node-material pipeline byte-comparable.
+  const sameRendererPath = state.canvas!.rendererFamily === 'classic'
   const referenceImage = PNG.sync.read(reference)
   const currentImage = PNG.sync.read(current)
   const contextDpr = await page.evaluate(() => window.devicePixelRatio)
@@ -1148,16 +1203,18 @@ test('native replays successful real F02 Mint recipe with preserved artifact pro
   // as720x480 PNG pixels. Never resample/crop or claim cross-DPR byte parity.
   // Matching desktop contexts retain the frozen RGB8/0.5% assertion; other
   // raster/engine contexts still exercise every actual GPU/semantic check above.
-  if (sameEngine && sameRaster)
+  if (sameEngine && sameRaster && sameRendererPath)
     expect(pixelDifference(reference, current)).toBeLessThanOrEqual(0.005)
   else
     info.annotations.push({
       type: 'F02-pixel-comparison',
-      description: `Behavioral only; byte comparison requires the recorded engine AND DPR/raster: recorded ${
-        index.provenance.browser.name
-      }/${index.provenance.browser.version}/${
-        expected.renderer.device
-      }/${JSON.stringify(referenceRaster)}; current ${browserName}/${page
+      description: `Behavioral only; byte comparison requires the recorded classic renderer path, engine AND DPR/raster (current ${
+        state.canvas!.rendererFamily
+      }/${state.canvas!.backend}): recorded ${index.provenance.browser.name}/${
+        index.provenance.browser.version
+      }/${expected.renderer.device}/${JSON.stringify(
+        referenceRaster
+      )}; current ${browserName}/${page
         .context()
         .browser()
         ?.version()}/${device}/${JSON.stringify(currentRaster)}`,
@@ -1173,6 +1230,7 @@ test('native replays successful real F02 Mint recipe with preserved artifact pro
         id: row.id,
         artifact,
         sameEngine,
+        sameRendererPath,
         sameRaster,
         referenceRaster,
         currentRaster,

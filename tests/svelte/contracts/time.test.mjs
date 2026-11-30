@@ -1,12 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-// UNIT ONLY: actual built internal math, not a public subpath API or a rendered
-// scheduler acceptance test. Parent builds core/native before this Node suite.
-import {
-  advanceElapsed,
-  resolveTime,
-} from '../../../packages/shadergradient-svelte/dist/time.js'
+// Pure-domain behavior through Core's public API, not rendered scheduler proof.
+import { advanceElapsed, resolveTime } from '@shadergradient/core'
 
 // Independent caller settings, deliberately different from native defaults.
 const free = Object.freeze({

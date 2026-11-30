@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { useThrelte } from '@threlte/core'
+  import { T, useThrelte } from '@threlte/core'
   import {
     ShaderGradient,
     type ExternalSettingsInput,
@@ -7,7 +7,6 @@
   import {
     DataTexture,
     EquirectangularReflectionMapping,
-    PerspectiveCamera,
     RGBAFormat,
   } from 'three'
   import { untrack } from 'svelte'
@@ -22,9 +21,6 @@
     $props()
   const owner = untrack(() => observer)
   const context = useThrelte()
-  const camera = new PerspectiveCamera(48, 1, 0.1, 100)
-  camera.position.set(0, 0, 8)
-  context.camera.set(camera)
   const pixels = new Uint8Array(64 * 32 * 4)
   for (let index = 0; index < pixels.length; index += 4) {
     pixels[index] = 80
@@ -35,15 +31,17 @@
   const environment = new DataTexture(pixels, 64, 32, RGBAFormat)
   environment.mapping = EquirectangularReflectionMapping
   environment.needsUpdate = true
+  const previousEnvironment = context.scene.environment
   context.scene.environment = environment
   $effect.pre(() => () => {
     if (context.scene.environment === environment)
-      context.scene.environment = null
+      context.scene.environment = previousEnvironment
     environment.dispose()
   })
 </script>
 
 <!-- Observe before creating the host mesh and native resource children. -->
+<T.PerspectiveCamera makeDefault position={[0, 0, 8]} fov={48} />
 <SceneProbe observer={owner} kind="host" />
 <HostMesh />
 {#each gradients as gradient, index (index)}

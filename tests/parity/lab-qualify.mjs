@@ -1541,6 +1541,12 @@ export async function qualifyLab(page, options = {}) {
     retainSourceSelection(outcome, label, entry)
     const observation = entry.observation,
       native = root(entry)
+    const request = entry.fixture.request
+    const joined = entry.completion.joinedPhysicalFrame
+    const generation = joined?.rendererGeneration ?? entry.completion.generation
+    const sequence = joined?.rendererSequence ?? entry.completion.sequence
+    const projection = entry.settingsProjection
+    const observedUniforms = mesh(entry)?.material.uniforms ?? null
     let evidence = null
     const provenance = {
       policyId: report.policyId,
@@ -1548,8 +1554,8 @@ export async function qualifyLab(page, options = {}) {
       framework: report.framework,
       preference: report.preference,
       recipeId: recipe?.id ?? observation?.requested.recipeId,
-      fullRequestedSettings: entry.fixture.request.gradient,
-      fullRequest: entry.fixture.request,
+      fullRequestedSettings: request.gradient,
+      fullRequest: request,
       frozenRecipe: recipe,
       publicArtifactHashes: entry.fixture.metadata.artifacts,
       contractSHA256: entry.fixture.metadata.contractSHA256,
@@ -1559,9 +1565,9 @@ export async function qualifyLab(page, options = {}) {
       browserVersion,
       osAndGraphicsAdapterEvidence: evidence,
       rendererGeneration: observation?.rendererState.generation,
-      finalFrameSequence: entry.completion.sequence ?? null,
+      finalFrameSequence: sequence,
       rawElapsed: observation?.rawElapsed,
-      resolvedTime: mesh(entry)?.material.uniforms.uTime ?? null,
+      resolvedTime: observedUniforms?.uTime ?? null,
       logicalCSSDimensions: observation?.size,
       effectiveDPR: observation?.size?.dpr ?? null,
       actualRasterDimensions: {
@@ -1583,9 +1589,26 @@ export async function qualifyLab(page, options = {}) {
       consoleErrors: outcome.console,
       pageErrors: outcome.pageErrors,
     }
+    const nativeProvenance = {
+      ...provenance,
+      resolvedSettings: projection?.settings ?? null,
+      resolvedSettingsProvenance: projection
+        ? {
+            authority:
+              'deterministic-public-core-resolution-of-captured-request',
+            resolver: projection.resolver,
+            revision: projection.revision,
+            rendererGeneration: projection.generation,
+            finalFrameSequence: projection.sequence,
+          }
+        : { authority: 'no-gradient-after-unmount' },
+      observedUniforms,
+      observedUniformsAuthority:
+        'selected native Three material.userData slots; not a GPU readback',
+    }
     // Preserve originals BEFORE any later numeric assertion can fail.
     for (const [target, image] of Object.entries(entry.originals))
-      retainOriginal(outcome, label, target, image, provenance)
+      retainOriginal(outcome, label, target, image, nativeProvenance)
     outcome.captures.push({
       label,
       boundary: entry.boundary,
@@ -1627,6 +1650,7 @@ export async function qualifyLab(page, options = {}) {
     evidence = await browserFacts(tab)
     provenance.osAndGraphicsAdapterEvidence = evidence
     provenance.HDRResponseURLStatusSHA256 = evidence?.hdr ?? []
+    Object.assign(nativeProvenance, provenance)
     if (viewport) {
       const originalBytes = await bounded(
         () =>
@@ -1692,6 +1716,37 @@ export async function qualifyLab(page, options = {}) {
       )
     }
     const images = Object.values(entry.originals)
+    check(
+      outcome,
+      label + ': settings provenance and original physical-frame identity',
+      request.revision === observation.revision &&
+        request.mode === observation.requested.mode &&
+        generation === observation.rendererState.generation &&
+        (hostOnly
+          ? entry.fixture.gradientUnmounted === true && !projection
+          : projection?.revision === request.revision &&
+            projection.generation === generation &&
+            projection.sequence === sequence &&
+            projection.resolver ===
+              (request.mode === 'external'
+                ? 'resolveExternalSettings'
+                : 'resolveGradientSettings') &&
+            !!projection.settings &&
+            Number.isFinite(observedUniforms?.uTime)) &&
+        Object.entries(entry.originals).every(
+          ([target, image]) =>
+            (target !== 'canvas' && target !== 'producer') ||
+            (image.width === entry.completion.width &&
+              image.height === entry.completion.height)
+        ),
+      {
+        requestRevision: request.revision,
+        observedRevision: observation.revision,
+        physicalFrame: { generation, sequence },
+        settings: nativeProvenance.resolvedSettingsProvenance,
+        selectedUniformTime: provenance.resolvedTime,
+      }
+    )
     check(
       outcome,
       label + ': original PNG/IHDR and actual raster integrity',
@@ -2333,13 +2388,11 @@ export async function qualifyLab(page, options = {}) {
       cleanupErrors: [],
       cleanupStatus: 'pending',
       limits:
-        'Latest 16 samples at 500ms; JS heap/DOM metrics are not GPU memory. Pending CDP acquisition/detach is never reported released.',
+        'CDP crash listeners stay live for the case. JS heap/DOM snapshots bracket navigation and verified native retirement; they are not GPU memory.',
     }
     outcome.crashDiagnostics = diagnostics
     let target,
       browser,
-      timer,
-      sampling,
       released = false,
       releasePromise
     const sessions = new Set()
@@ -2389,6 +2442,40 @@ export async function qualifyLab(page, options = {}) {
     tab.on('crash', onPageCrash)
     browserInstance?.on('disconnected', onDisconnect)
     context.on('close', onContextClose)
+    async function sample(boundary) {
+      if (!diagnostics.available || released || diagnostics.samplingError)
+        return
+      try {
+        const { metrics } = await bounded(
+          () => target.send('Performance.getMetrics'),
+          'owned target metrics: ' + boundary,
+          {
+            cleanup: boundary === 'after-retirement',
+            limitMs: cleanupMs,
+            record,
+          }
+        )
+        diagnostics.samples.push({
+          boundary,
+          at: Date.now(),
+          metrics: Object.fromEntries(
+            metrics
+              .filter(({ name }) =>
+                [
+                  'JSHeapUsedSize',
+                  'JSHeapTotalSize',
+                  'Documents',
+                  'Nodes',
+                  'Frames',
+                ].includes(name)
+              )
+              .map(({ name, value }) => [name, value])
+          ),
+        })
+      } catch (error) {
+        diagnostics.samplingError = errorFact(error)
+      }
+    }
     const issue = (phase, error) => {
       diagnostics.cleanupErrors.push(errorFact(error))
       cleanupIssue(record, phase, error, true)
@@ -2451,22 +2538,11 @@ export async function qualifyLab(page, options = {}) {
     const release = () => {
       if (releasePromise) return releasePromise
       released = true
-      clearInterval(timer)
       tab.off('crash', onPageCrash)
       browserInstance?.off('disconnected', onDisconnect)
       context.off('close', onContextClose)
       browser?.off('Target.targetCrashed', onTargetCrash)
       releasePromise = (async () => {
-        if (sampling)
-          try {
-            await bounded(
-              () => sampling,
-              'owned diagnostic sample settlement',
-              { cleanup: true, record }
-            )
-          } catch (error) {
-            issue('owned diagnostic sample settlement', error)
-          }
         if (browser)
           try {
             await bounded(
@@ -2523,58 +2599,17 @@ export async function qualifyLab(page, options = {}) {
           'owned target metrics enable',
           { record }
         )
-        const sample = () => {
-          if (released) return Promise.resolve()
-          if (sampling) return sampling
-          sampling = bounded(
-            () => target.send('Performance.getMetrics'),
-            'owned target metrics',
-            {
-              cleanup: true,
-              record,
-            }
-          )
-            .then(({ metrics }) => {
-              if (released) return
-              diagnostics.samples.push({
-                at: Date.now(),
-                metrics: Object.fromEntries(
-                  metrics
-                    .filter(({ name }) =>
-                      [
-                        'JSHeapUsedSize',
-                        'JSHeapTotalSize',
-                        'Documents',
-                        'Nodes',
-                        'Frames',
-                      ].includes(name)
-                    )
-                    .map(({ name, value }) => [name, value])
-                ),
-              })
-              if (diagnostics.samples.length > 16) diagnostics.samples.shift()
-            })
-            .catch((error) => {
-              diagnostics.samplingError = errorFact(error)
-              clearInterval(timer)
-            })
-            .finally(() => {
-              sampling = undefined
-            })
-          return sampling
-        }
-        await sample()
-        if (!released) {
-          timer = setInterval(sample, 500)
-          diagnostics.available = true
-        }
+        diagnostics.available = true
+        // A timer-driven CDP sample can queue behind a software GPU draw or
+        // synchronous native readback. Measure at quiet lifetime boundaries.
+        await sample('before-navigation')
       } catch (error) {
         diagnostics.unavailable = errorFact(error)
         if (record.cancelled) throw record.cancelReason
         await release()
       }
     }
-    return { start, release }
+    return { start, sample, release }
   }
   async function withPage(
     name,
@@ -3115,6 +3150,8 @@ export async function qualifyLab(page, options = {}) {
               )
             }
           }
+          if (!record.cancelled && outcome.nativeRetirementStatus === 'settled')
+            await diagnostics?.sample('after-retirement')
           await checkpoint('diagnostics-release-started', outcome)
           await diagnostics?.release()
           await checkpoint('page-close-started', outcome)
@@ -3223,6 +3260,7 @@ export async function qualifyLab(page, options = {}) {
       ? [
           'source:center-cover-pause-reentry-reset-isolation',
           'source:late-first-producer-cancelled-request',
+          'source:portable-glass-at-odd-raster',
         ]
       : []),
     ...(selected.includes('external')
@@ -4033,6 +4071,62 @@ export async function qualifyLab(page, options = {}) {
         },
         { mode: 'source', producer: false }
       )
+      const glass = recipes.find(
+        (recipe) => recipe.id === 'variant:glass:waterPlane'
+      )
+      await withPage(
+        'source:portable-glass-at-odd-raster',
+        async (tab, outcome) => {
+          const width = 513
+          const height = 509
+          await op(tab, 'update', { source: { width, height } })
+          const sourceFrame = await capture(
+            tab,
+            outcome,
+            'source:portable-glass',
+            glass
+          )
+          sourceChecks(outcome, sourceFrame, [
+            'square',
+            'wide',
+            'tall',
+            'capped',
+          ])
+
+          await op(tab, 'update', {
+            mode: 'managed',
+            viewport: { width, height, dpr: 1 },
+          })
+          await ready(tab)
+          const canvasFrame = await capture(
+            tab,
+            outcome,
+            'managed:portable-glass',
+            glass
+          )
+          actual(
+            outcome,
+            canvasFrame.label,
+            canvasFrame,
+            glass.settings,
+            glass.geometry
+          )
+          const producer = sourceFrame.originals.producer
+          const canvas = canvasFrame.originals.canvas
+          check(
+            outcome,
+            'The odd-sized Source publishes the same portable glass as its independently mounted managed Canvas',
+            producer?.width === width &&
+              producer.height === height &&
+              canvas?.width === width &&
+              canvas.height === height &&
+              typeof producer.rgbaSHA256 === 'string' &&
+              producer.rgbaSHA256 === canvas.rgbaSHA256,
+            { producer: sourceFrame.completion, canvas: canvasFrame.completion }
+          )
+        },
+        { mode: 'source', recipe: glass }
+      )
     }
     if (selected.includes('external'))
       await withPage(
@@ -4192,6 +4286,9 @@ export async function qualifyLab(page, options = {}) {
             {
               requestedFog,
               callerFog,
+              requestMounted: callerFogHost.fixture.request.mounted,
+              gradientUnmounted: callerFogHost.fixture.gradientUnmounted,
+              boundary: callerFogHost.boundary,
               completedFrame: callerFogHost.completion,
               native: callerFogHost.native,
               absentFogSnapshot,
@@ -4740,11 +4837,39 @@ export async function qualifyLab(page, options = {}) {
             }
             const paused = (label) =>
               idle(tab, outcome, label, mode === 'source', mode === 'external')
+            // Keep caller-owned geometry in the host from the first sample.
+            // A background clear alone does not submit a backend draw.
+            const backdrop =
+              mode === 'external'
+                ? {
+                    id: 'elapsed-host-sibling',
+                    geometry: 'plane',
+                    size: [0.35, 0.35, 1],
+                    position: [-1.2, 1.2, 4],
+                    color: '#ff2000',
+                    material: 'MeshBasicMaterial',
+                    opaque: true,
+                  }
+                : null
             await op(tab, 'update', {
               // Source/external have no Canvas active option: animate='off'
               // genuinely pauses their existing native temporal owner.
               active: true,
               elapsedTimeHandler: 'first',
+              ...(backdrop
+                ? {
+                    recipe: {
+                      ...neutral,
+                      capture: {
+                        ...neutral.capture,
+                        scene: {
+                          ...neutral.capture.scene,
+                          opaqueBackdrop: [backdrop],
+                        },
+                      },
+                    },
+                  }
+                : {}),
               gradient: {
                 animate: 'off',
                 uTime: 1.25,
@@ -5057,14 +5182,66 @@ export async function qualifyLab(page, options = {}) {
             )
             await op(tab, 'unmountGradient')
             await op(tab, 'invalidate')
-            if (mode === 'external')
-              await capture(
+            if (backdrop) {
+              const hostOnly = await capture(
                 tab,
                 outcome,
                 'elapsed:host-after-removal',
-                neutral,
+                null,
                 { hostOnly: true }
               )
+              const before = root(beforeRetire.entry, 'external')
+              const after = root(hostOnly, 'external')
+              const siblingPixel = async (entry, camera) => {
+                const { width, height, rgba } = await op(
+                  tab,
+                  'pixels',
+                  entry.label
+                )
+                const [x, y, z] = backdrop.position
+                const depth = camera.position[2] - z
+                const column = Math.round(
+                  (width / 2) * (1 + (camera.projectionMatrix[0] * x) / depth)
+                )
+                const row = Math.round(
+                  (height / 2) * (1 - (camera.projectionMatrix[5] * y) / depth)
+                )
+                if (column < 0 || column >= width || row < 0 || row >= height)
+                  return []
+                const index = (row * width + column) * 4
+                return rgba.slice(index, index + 4)
+              }
+              const beforePixel = await siblingPixel(
+                beforeRetire.entry,
+                before.camera
+              )
+              const afterPixel = await siblingPixel(hostOnly, after.camera)
+              check(
+                outcome,
+                'same native caller completes a fresh draw of its opaque sibling after Gradient retirement',
+                hostOnly.boundary ===
+                  'actual-external-host-after-gradient-unmount' &&
+                  after.meshes.length === 0 &&
+                  after.renderer.identity === before.renderer.identity &&
+                  after.renderer.canvas === before.renderer.canvas &&
+                  after.scene === before.scene &&
+                  after.camera.identity === before.camera.identity &&
+                  hostOnly.completion.generation ===
+                    beforeRetire.entry.completion.generation &&
+                  hostOnly.completion.sequence >
+                    beforeRetire.entry.completion.sequence &&
+                  afterPixel[0] > afterPixel[1] &&
+                  afterPixel[0] > afterPixel[2] &&
+                  afterPixel[3] === 255 &&
+                  equal(beforePixel, afterPixel),
+                {
+                  before: beforeRetire.entry.completion,
+                  after: hostOnly.completion,
+                  beforePixel,
+                  afterPixel,
+                }
+              )
+            }
             const afterRemoval = await snapshot(tab)
             check(
               outcome,

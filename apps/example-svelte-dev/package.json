@@ -10,6 +10,8 @@
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
+    "@shadergradient/core": "workspace:*",
+    "@shadergradient/three": "workspace:*",
     "@shadergradient/svelte": "workspace:*",
     "@threlte/core": "8.6.1",
     "svelte": "5.57.3",

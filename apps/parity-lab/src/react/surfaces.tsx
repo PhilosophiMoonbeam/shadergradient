@@ -268,6 +268,7 @@ function ManagedSurface({
       pixelDensity={request.viewport.dpr}
       fov={request.recipe.capture.fov}
       active={request.active}
+      portableTransmission
       respectReducedMotion={false}
       lazyLoad={false}
       pointerEvents='none'
@@ -385,6 +386,7 @@ function SourceProducer({
       backend: request.backend,
       fov: request.recipe.capture.fov,
       envBasePath: request.recipe.capture.envBasePath,
+      portableTransmission: true,
       respectReducedMotion: false,
       lazyLoad: false,
       onRendererState: observer.state,

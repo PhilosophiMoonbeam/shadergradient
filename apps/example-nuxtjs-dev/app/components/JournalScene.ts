@@ -1,299 +1,305 @@
 import { useTresContext } from '@tresjs/core'
-import type { ShaderGradientProps } from '@shadergradient/vue'
+import { useGradientCanvas } from '@shadergradient/vue/webgpu'
+import type { ManagedGradientProps } from '@shadergradient/vue/webgpu'
 import {
   BoxGeometry,
-  Color,
   Group,
   MathUtils,
-  Matrix4,
   Mesh,
-  MeshBasicMaterial,
-  PerspectiveCamera,
-  PlaneGeometry,
+  MeshBasicNodeMaterial,
   Spherical,
   Vector3,
-} from 'three'
-import type { WebGLRenderer } from 'three'
-import {
-  defineComponent,
-  h,
-  nextTick,
-  onMounted,
-  onScopeDispose,
-  watch,
-} from 'vue'
-import type { PropType } from 'vue'
+} from 'three/webgpu'
+import { defineComponent, onScopeDispose, watch, type PropType } from 'vue'
 
 export type JournalSettings = {
-  -readonly [Key in keyof ShaderGradientProps]: ShaderGradientProps[Key]
-} & {
-  fov?: number
-  pixelDensity?: number
-}
-
+  -readonly [Key in keyof ManagedGradientProps]: ManagedGradientProps[Key]
+} & { fov?: number; pixelDensity?: number }
 export type JournalSceneHandle = {
-  readCamera: () => Partial<JournalSettings> | undefined
+  identity: symbol
+  recordElapsedTime: (elapsedTime: number) => void
+  readElapsedTime: () => number | undefined
+  readCamera: () => JournalSceneSnapshot['camera']
 }
-
 export type JournalSceneSnapshot = {
-  camera?: Partial<JournalSettings>
-  time?: number
+  identity: symbol
+  camera?: Partial<
+    Pick<
+      JournalSettings,
+      'cAzimuthAngle' | 'cPolarAngle' | 'cDistance' | 'cameraZoom'
+    >
+  >
+  cameraSettings?: Partial<
+    Pick<
+      JournalSettings,
+      'cAzimuthAngle' | 'cPolarAngle' | 'cDistance' | 'cameraZoom'
+    >
+  >
+  elapsedTime?: number
+  declaredTime?: number
 }
-
-/** Scene-owned glass context and lifecycle observation; the SDK owns its material. */
+export type JournalObservation = {
+  backend: string
+  generation: number | null
+  sequence: number | null
+  width: number
+  height: number
+  dpr: number
+  time: number | null
+  camera: string
+  material: string
+}
 export default defineComponent({
   name: 'JournalScene',
   props: {
     settings: { type: Object as PropType<JournalSettings>, required: true },
-    paused: { type: Boolean, required: true },
-    failed: { type: Boolean, default: false },
+    paused: Boolean,
+    failed: Boolean,
   },
   emits: {
-    frame: (_environmentReady: boolean) => true,
+    frame: (_environment: boolean) => true,
+    cameraIntent: () => true,
+    observation: (_value: JournalObservation) => true,
     failure: (_message: string) => true,
     restored: () => true,
     initializing: () => true,
     suspended: (_snapshot: JournalSceneSnapshot) => true,
   },
   setup(props, { emit, expose }) {
-    const context = useTresContext()
-    const renderer = context.renderer.instance as WebGLRenderer
+    const root = useTresContext()
+    const lifecycle = useGradientCanvas()
+    const qualificationFrames =
+      typeof window !== 'undefined' &&
+      '__SG_STUDIO_COMPLETED_FRAME_PROBE__' in window &&
+      window.__SG_STUDIO_COMPLETED_FRAME_PROBE__ === true
+    const position = new Vector3()
+    const spherical = new Spherical()
+    const completedCamera: NonNullable<JournalSceneSnapshot['camera']> = {}
+    const completedCameraSettings: NonNullable<
+      JournalSceneSnapshot['cameraSettings']
+    > = {}
+    let completed = false
+    function captureCamera() {
+      const camera = root.camera.activeCamera.value
+      if (!camera) return
+      camera.getWorldPosition(position)
+      spherical.setFromVector3(position)
+      completedCamera.cAzimuthAngle = MathUtils.radToDeg(spherical.theta)
+      completedCamera.cPolarAngle = MathUtils.radToDeg(spherical.phi)
+      completedCamera.cameraZoom =
+        props.settings.type === 'sphere' ? camera.zoom : undefined
+      completedCamera.cDistance =
+        props.settings.type === 'sphere' ? undefined : spherical.radius
+      completedCameraSettings.cAzimuthAngle = props.settings.cAzimuthAngle
+      completedCameraSettings.cPolarAngle = props.settings.cPolarAngle
+      completedCameraSettings.cDistance = props.settings.cDistance
+      completedCameraSettings.cameraZoom = props.settings.cameraZoom
+      completed = true
+    }
+    const readCamera = (): JournalSceneSnapshot['camera'] =>
+      completed ? completedCamera : undefined
+    function readTime(): number | undefined {
+      const mesh = root.scene.value.getObjectByName('shadergradient-mesh')
+      if (!(mesh instanceof Mesh) || Array.isArray(mesh.material)) return
+      const uniform: unknown = mesh.material.userData.uTime
+      if (
+        uniform &&
+        typeof uniform === 'object' &&
+        'value' in uniform &&
+        typeof uniform.value === 'number'
+      )
+        return uniform.value
+    }
+    const identity = Symbol('journal-scene')
+    let retired = false
+    let elapsedTime: number | undefined
+    let declaredTime: number | undefined
+    watch(
+      () => props.settings.uTime,
+      () => {
+        elapsedTime = undefined
+        declaredTime = undefined
+      },
+      { flush: 'sync' }
+    )
+    expose({
+      identity,
+      readCamera,
+      readElapsedTime: () => elapsedTime,
+      recordElapsedTime(value: number) {
+        if (retired) return
+        elapsedTime = value
+        declaredTime = props.settings.uTime
+      },
+    } satisfies JournalSceneHandle)
+    const canvas = root.renderer.instance.domElement
+    const cameraIntent = (event: PointerEvent | WheelEvent) => {
+      if (event.type === 'wheel' || event.button === 0 || event.button === 1)
+        emit('cameraIntent')
+    }
+    canvas.addEventListener('pointerdown', cameraIntent)
+    canvas.addEventListener('wheel', cameraIntent, { passive: true })
     const group = new Group()
     group.name = 'journal-opaque-glass-context'
-    const backGeometry = new PlaneGeometry(40, 40)
-    const barGeometry = new BoxGeometry(0.32, 18, 0.12)
-    const backMaterial = new MeshBasicMaterial({ color: '#e7ddce' })
-    const darkMaterial = new MeshBasicMaterial({ color: '#182b38' })
-    const coralMaterial = new MeshBasicMaterial({ color: '#de7759' })
-    const backdrop = new Mesh(backGeometry, backMaterial)
+    const geometry = new BoxGeometry(1, 1, 1)
+    const materials = ['#e7ddce', '#182b38', '#de7759'].map(
+      (color) => new MeshBasicNodeMaterial({ color })
+    )
+    const backdrop = new Mesh(geometry, materials[0])
+    backdrop.scale.set(40, 40, 0.08)
     group.add(backdrop)
     for (let index = -5; index <= 5; index++) {
-      const bar = new Mesh(
-        barGeometry,
-        index % 3 === 0 ? coralMaterial : darkMaterial
-      )
+      const bar = new Mesh(geometry, materials[index % 3 === 0 ? 2 : 1])
+      bar.scale.set(0.32, 18, 0.12)
       bar.position.set(index * 1.25, 0, 0.1)
       bar.rotation.z = -0.28
       group.add(bar)
     }
-    const previousBackground = context.scene.value.background
-    const background = new Color('#111b24')
+    root.scene.value.add(group)
     const direction = new Vector3()
-    const origin = new Vector3()
-    const previousCameraWorld = new Matrix4()
-    const previousProjection = new Matrix4()
-    const cameraPosition = new Vector3()
-    const cameraSpherical = new Spherical()
-    const sceneCamera = context.camera.activeCamera.value
-    let gradientMesh: Mesh | undefined
-    const readCamera = (): Partial<JournalSettings> | undefined => {
-      const camera = context.camera.activeCamera.value ?? sceneCamera
-      if (!(camera instanceof PerspectiveCamera)) return
-      camera.getWorldPosition(cameraPosition)
-      cameraSpherical.setFromVector3(cameraPosition)
-      return {
-        cAzimuthAngle: MathUtils.radToDeg(cameraSpherical.theta),
-        cPolarAngle: MathUtils.radToDeg(cameraSpherical.phi),
-        ...(props.settings.type === 'sphere'
-          ? { cameraZoom: camera.zoom }
-          : { cDistance: cameraSpherical.radius }),
+    const subjectPosition = new Vector3()
+    const contextCameraPosition = new Vector3()
+    function positionBacking() {
+      const camera = root.camera.activeCamera.value
+      if (!camera) return
+      camera.getWorldDirection(direction)
+      group.position
+        .set(
+          props.settings.positionX ?? 0,
+          props.settings.positionY ?? 0,
+          props.settings.positionZ ?? 0
+        )
+        .addScaledVector(direction, 3)
+      group.quaternion.copy(camera.quaternion)
+      group.scale.set(1, 1, 1)
+      if (props.settings.type === 'sphere') {
+        camera.getWorldPosition(contextCameraPosition)
+        const subject = root.scene.value.getObjectByName('shadergradient-mesh')
+        if (subject instanceof Mesh) subject.getWorldPosition(subjectPosition)
+        else
+          subjectPosition.set(
+            props.settings.positionX ?? 0,
+            props.settings.positionY ?? 0,
+            props.settings.positionZ ?? 0
+          )
+        // Same rear-world framing as the Vue clear study: keep the solid bars
+        // beyond the sphere, centered on the viewing axis, and fit XY to zoom.
+        const depth =
+          Math.max(
+            camera.near,
+            subjectPosition.sub(contextCameraPosition).dot(direction)
+          ) +
+          1.45 +
+          2
+        group.position
+          .copy(contextCameraPosition)
+          .addScaledVector(direction, depth)
+        camera.getWorldQuaternion(group.quaternion)
+        const projection = camera.projectionMatrix.elements
+        const scale =
+          Math.min(
+            depth / Math.abs(projection[0]!),
+            depth / Math.abs(projection[5]!)
+          ) / 3
+        group.scale.set(scale, scale, 1)
       }
+      group.visible = props.settings.shader === 'glass'
     }
-    const readShaderTime = (): number | undefined => {
-      const material = gradientMesh?.material
-      if (!material || Array.isArray(material)) return
-      const uniform: unknown = material.userData.uTime
-      if (
-        typeof uniform === 'object' &&
-        uniform !== null &&
-        'value' in uniform &&
-        typeof uniform.value === 'number' &&
-        Number.isFinite(uniform.value)
-      )
-        return uniform.value
-    }
-    expose({ readCamera } satisfies JournalSceneHandle)
-    onMounted(() => emit('initializing'))
-    let disposed = false
-    let frameReported = false
-    let environmentReported = false
-    let contextLost = false
-    let interacting = false
-    let stableCameraFrames = 0
-    let supersededEnvironment = context.scene.value.environment
-
-    // Wake only Tres's existing loop; paused edits also allow camera damping to settle.
-    const invalidate = () => {
-      stableCameraFrames = 0
-      void nextTick(() => {
-        if (!disposed && !contextLost) context.renderer.loop.start()
-      })
-    }
+    const before = root.renderer.loop.onBeforeLoop(positionBacking)
+    let revision = 0
     watch(
       () => props.settings,
       () => {
-        frameReported = false
-        environmentReported = false
-        group.visible = props.settings.shader === 'glass'
-        context.scene.value.background = group.visible
-          ? background
-          : previousBackground
-        invalidate()
+        revision++
+        positionBacking()
+        lifecycle.invalidate()
       },
-      { deep: true, immediate: true, flush: 'post' }
+      { deep: true, flush: 'post', immediate: true }
     )
-    watch(() => [props.paused, props.failed], invalidate, { flush: 'post' })
-    watch([context.sizes.width, context.sizes.height], invalidate, {
-      flush: 'post',
-    })
-    watch(
-      () => [props.settings.lightType, props.settings.envPreset] as const,
-      (selection, previous) => {
-        if (
-          previous &&
-          selection[0] === previous[0] &&
-          selection[1] === previous[1]
-        )
-          return
-        // A non-null texture from the previous selection is not the requested HDR.
-        supersededEnvironment = context.scene.value.environment
-        frameReported = false
-        environmentReported = false
-        invalidate()
-      },
-      { immediate: true, flush: 'sync' }
-    )
-    const pointerStart = () => {
-      interacting = true
-      invalidate()
-    }
-    const pointerEnd = () => {
-      if (!interacting) return
-      interacting = false
-      invalidate()
-    }
-    renderer.domElement.addEventListener('pointerdown', pointerStart)
-    renderer.domElement.addEventListener('wheel', invalidate, { passive: true })
-    window.addEventListener('pointerup', pointerEnd)
-    window.addEventListener('pointercancel', pointerEnd)
-    window.addEventListener('blur', pointerEnd)
-
-    // The backing is real opaque geometry, kept behind the gradient relative to the camera.
-    const beforeFrame = context.renderer.loop.onBeforeLoop(() => {
-      if (!group.visible) return
-      const camera = context.camera.activeCamera.value
-      if (!camera) return
-      origin.set(
-        props.settings.positionX ?? 0,
-        props.settings.positionY ?? 0,
-        props.settings.positionZ ?? 0
-      )
-      camera.getWorldDirection(direction)
-      group.position.copy(origin).addScaledVector(direction, 3)
-      group.quaternion.copy(camera.quaternion)
-    })
-    const rendered = context.renderer.onRender(() => {
-      if (contextLost) return
-      const mesh = context.scene.value.getObjectByName('shadergradient-mesh')
+    let lastReport = -Infinity
+    let lastEnvironment: boolean | undefined
+    let reportedRevision = -1
+    let reportedWidth = 0
+    let reportedHeight = 0
+    const release = lifecycle.subscribeAfterRender((frame) => {
+      const environment = lifecycle.environmentState.status === 'ready'
+      const now = performance.now()
+      const reportObservation =
+        props.paused ||
+        now - lastReport >= 250 ||
+        environment !== lastEnvironment ||
+        revision !== reportedRevision ||
+        frame.width !== reportedWidth ||
+        frame.height !== reportedHeight
+      // Private scalar receipt: sample the live scene only after selected output completes.
+      const mesh = root.scene.value.getObjectByName('shadergradient-mesh')
       if (!(mesh instanceof Mesh)) return
-      gradientMesh = mesh
-      const environment = context.scene.value.environment
-      const environmentReady =
-        props.settings.lightType !== 'env' ||
-        (environment !== null && environment !== supersededEnvironment)
-      if (!frameReported || environmentReady !== environmentReported) {
-        frameReported = true
-        environmentReported = environmentReady
-        emit('frame', environmentReady)
-      }
-      if (props.paused) {
-        const camera = context.camera.activeCamera.value
-        if (camera) {
-          let moved = false
-          // Matrix4 elements always contain exactly 16 entries.
-          for (let index = 0; index < 16; index++) {
-            if (
-              Math.abs(
-                camera.matrixWorld.elements[index]! -
-                  previousCameraWorld.elements[index]!
-              ) > 0.000001 ||
-              Math.abs(
-                camera.projectionMatrix.elements[index]! -
-                  previousProjection.elements[index]!
-              ) > 0.000001
-            ) {
-              moved = true
-              break
-            }
-          }
-          stableCameraFrames = moved ? 0 : stableCameraFrames + 1
-          previousCameraWorld.copy(camera.matrixWorld)
-          previousProjection.copy(camera.projectionMatrix)
-        }
-        if (
-          !interacting &&
-          stableCameraFrames >= 2 &&
-          (environmentReady || props.failed)
+      captureCamera()
+      if (!qualificationFrames && !reportObservation) return
+      const material = Array.isArray(mesh.material)
+        ? mesh.material[0]
+        : mesh.material
+      const time = readTime() ?? null
+      if (qualificationFrames) {
+        const canvas = root.renderer.instance.domElement
+        canvas.dispatchEvent(
+          new CustomEvent('sg-studio-completed-frame', {
+            detail: {
+              generation: lifecycle.rendererState.generation,
+              sequence: frame.sequence,
+              time,
+              frame: {
+                environmentTextureUUID:
+                  root.scene.value.environment?.uuid ?? null,
+              },
+            },
+          })
         )
-          context.renderer.loop.stop()
       }
+      if (!reportObservation) return
+      lastReport = now
+      lastEnvironment = environment
+      reportedRevision = revision
+      reportedWidth = frame.width
+      reportedHeight = frame.height
+      const camera = root.camera.activeCamera.value
+      emit('frame', environment)
+      emit('observation', {
+        backend: lifecycle.rendererState.backend ?? 'unknown',
+        generation: lifecycle.rendererState.generation,
+        sequence: frame.sequence,
+        width: frame.width,
+        height: frame.height,
+        dpr: lifecycle.size.dpr,
+        time,
+        camera: camera
+          ? `${camera.position.x.toFixed(2)}, ${camera.position.y.toFixed(
+              2
+            )}, ${camera.position.z.toFixed(2)} · zoom ${camera.zoom.toFixed(
+              2
+            )}`
+          : 'unavailable',
+        material: material?.type ?? 'unavailable',
+      })
     })
-    const rendererError = context.renderer.onError((error) => {
-      emit(
-        'failure',
-        `The WebGL renderer could not initialize: ${error.message}`
-      )
-    })
-    const previousShaderError = renderer.debug.onShaderError
-    renderer.debug.onShaderError = (gl, program, vertex, fragment) => {
-      previousShaderError?.(gl, program, vertex, fragment)
-      console.error(
-        'Scene Journal shader error:',
-        gl.getProgramInfoLog(program)
-      )
-      emit(
-        'failure',
-        'The selected shader could not compile on this graphics device. Try another shader or reload the scene.'
-      )
-    }
-    const lost = (event: Event) => {
-      event.preventDefault()
-      contextLost = true
-      context.renderer.loop.stop()
-      emit(
-        'failure',
-        'The WebGL context was lost. Reload the scene to create a fresh renderer.'
-      )
-    }
-    const restored = () => {
-      contextLost = false
-      emit('restored')
-      invalidate()
-    }
-    renderer.domElement.addEventListener('webglcontextlost', lost)
-    renderer.domElement.addEventListener('webglcontextrestored', restored)
+    emit('initializing')
     onScopeDispose(() => {
-      emit('suspended', { camera: readCamera(), time: readShaderTime() })
-      disposed = true
-      beforeFrame.off()
-      rendered.off()
-      rendererError.off()
-      renderer.domElement.removeEventListener('webglcontextlost', lost)
-      renderer.domElement.removeEventListener('webglcontextrestored', restored)
-      renderer.domElement.removeEventListener('pointerdown', pointerStart)
-      renderer.domElement.removeEventListener('wheel', invalidate)
-      window.removeEventListener('pointerup', pointerEnd)
-      window.removeEventListener('pointercancel', pointerEnd)
-      window.removeEventListener('blur', pointerEnd)
-      renderer.debug.onShaderError = previousShaderError
-      if (context.scene.value.background === background)
-        context.scene.value.background = previousBackground
-      backGeometry.dispose()
-      barGeometry.dispose()
-      backMaterial.dispose()
-      darkMaterial.dispose()
-      coralMaterial.dispose()
+      retired = true
+      canvas.removeEventListener('pointerdown', cameraIntent)
+      canvas.removeEventListener('wheel', cameraIntent)
+      emit('suspended', {
+        identity,
+        elapsedTime,
+        declaredTime,
+        camera: completed ? completedCamera : undefined,
+        cameraSettings: completed ? completedCameraSettings : undefined,
+      })
+      release()
+      before.off()
+      group.removeFromParent()
+      geometry.dispose()
+      for (const material of materials) material.dispose()
     })
-    return () => h('primitive', { object: group, dispose: null })
+    return () => null
   },
 })

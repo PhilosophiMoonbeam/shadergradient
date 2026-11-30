@@ -7,13 +7,12 @@ import {
   Vector2,
   Texture,
   type Camera,
-  type MeshPhysicalMaterial,
   type Scene,
-  type WebGLRenderer,
 } from 'three'
 import type {
   CameraUpdate,
   GradientError,
+  RendererState,
   GradientType,
   ShaderName,
 } from '@shadergradient/svelte'
@@ -21,10 +20,23 @@ import type {
   FixtureMeshObservation,
   FixtureObservation,
 } from './fixture-types'
+import type { GradientRenderer, GradientUniforms } from '@shadergradient/three'
+import {
+  isCommonRenderer,
+  selectedBackend,
+  webglContext,
+} from './renderer-observation'
+import { observeOwnedRendererDisposals } from './renderer-disposal-observer'
+import {
+  resolveExternalSettings,
+  resolveGradientSettings,
+  type ExternalSettingsInput,
+  type GradientSettingsInput,
+} from '@shadergradient/core'
 
 export interface SceneProbe {
   scene: Scene
-  renderer: WebGLRenderer
+  renderer: GradientRenderer
   camera(): Camera
   invalidate(): void
   frames: number
@@ -34,10 +46,23 @@ export interface SceneProbe {
   initialEnvironmentUuid: string | null
 }
 
+export interface NativeCanvasCallbacks {
+  readonly token: object
+  error(error: GradientError): void
+  cameraUpdate(update: CameraUpdate): void
+}
+
 export interface FixtureObserver {
   counters: FixtureObservation['counters']
   identity(object: object): number
-  connect(probe: SceneProbe, kind: 'native' | 'host'): () => void
+  beginCanvas(token: object): void
+  endCanvas(token: object): void
+  isCurrentCanvas(token: object): boolean
+  connect(
+    probe: SceneProbe,
+    kind: 'native' | 'host',
+    token?: object
+  ): () => void
   complete(probe: SceneProbe): void
   snapshot(): FixtureObservation
   operation(
@@ -46,7 +71,9 @@ export interface FixtureObserver {
     teardown?: boolean,
     expectedVisible?: boolean
   ): Promise<FixtureObservation>
-  error(error: GradientError, target?: 'native' | 'host'): void
+  error(error: GradientError, target?: 'native' | 'host', token?: object): void
+  rendererState(state: RendererState, token: object): void
+  rendererReady(token?: object): boolean
   observeVisibility(
     element: HTMLElement,
     options: IntersectionObserverInit
@@ -63,11 +90,15 @@ export function createFixtureObserver(read: {
   lazyLoad(): boolean
   density(): number
   fov(): number
+  settings(): GradientSettingsInput
+  externalSettings(): ExternalSettingsInput[]
 }): FixtureObserver {
   let revision = 0
   let disposed = false
   let native: SceneProbe | undefined
   let host: SceneProbe | undefined
+  let currentCanvas: object | undefined
+  let latestCanvas: object | undefined
   // These are the consumer's real public Three refs, not package-private state.
   const lifecycle = {
     refs: () => ({ native: native ?? null, host: host ?? null }),
@@ -85,8 +116,10 @@ export function createFixtureObserver(read: {
   let media: MediaQueryList | undefined
   let currentError: GradientError | undefined
   let currentErrorTarget: 'native' | 'host' = 'native'
+  let rendererState: RendererState | null = null
   const cameraUpdates: CameraUpdate[] = []
   const errors: { code: string; message: string }[] = []
+  const nativePhases = new WeakMap<object, RendererState['status']>()
   const listeners = new Set<() => void>()
   const identities = new WeakMap<object, number>()
   let nextIdentity = 1
@@ -99,9 +132,14 @@ export function createFixtureObserver(read: {
     textureDisposals: 0,
     passDisposals: null,
     targetDisposals: null,
-    rendererDisposals: 0,
+    rendererDisposals: null,
+    rendererDisposalSettlements: null,
+    rendererDisposalErrors: null,
+    classicRendererDisposals: 0,
     contextLosses: 0,
   }
+  // This precedes child Canvas owner construction, not its later instance disposal gate.
+  const disposalObservation = observeOwnedRendererDisposals(counters)
   const size = new Vector2()
   function identity(object: object): number {
     let value = identities.get(object)
@@ -114,38 +152,120 @@ export function createFixtureObserver(read: {
   function notify() {
     for (const listener of listeners) listener()
   }
-  function error(error: GradientError, target: 'native' | 'host' = 'native') {
+  function error(
+    error: GradientError,
+    target: 'native' | 'host' = 'native',
+    token?: object
+  ) {
+    if (
+      disposed ||
+      (target === 'native' && (!token || token !== currentCanvas))
+    ) {
+      // A retired native scope may still report its genuine aggregate failure.
+      // Preserve diagnostics, never the current surface's error or fallback.
+      if (
+        target === 'native' &&
+        token &&
+        nativePhases.get(token) === 'retiring'
+      )
+        errors.push({ code: error.code, message: error.message })
+      return
+    }
     currentError = error
     currentErrorTarget = target
     errors.push({ code: error.code, message: error.message })
     void tick().then(notify)
   }
   function meshObservation(mesh: Mesh): FixtureMeshObservation {
-    const material = mesh.material as MeshPhysicalMaterial
-    const uniforms = material.userData as Record<string, { value: number }>
-    const variant = material.customProgramCacheKey().split(':')
-    const scalar = (name: string) => Number(uniforms[name]?.value)
+    const material = Array.isArray(mesh.material)
+      ? mesh.material[0]
+      : mesh.material
+    const uniforms = material.userData as GradientUniforms
+    const scalar = (name: keyof GradientUniforms): number | null => {
+      const slot = uniforms[name]
+      return slot &&
+        'value' in slot &&
+        typeof slot.value === 'number' &&
+        Number.isFinite(slot.value)
+        ? slot.value
+        : null
+    }
+    const rgb = (
+      r: keyof GradientUniforms,
+      g: keyof GradientUniforms,
+      b: keyof GradientUniforms
+    ): [number | null, number | null, number | null] => [
+      scalar(r),
+      scalar(g),
+      scalar(b),
+    ]
+    const uniformSlotIdentities: Record<string, number> = {}
+    const scalarUniforms: Record<string, number> = {}
+    for (const [key, slot] of Object.entries(uniforms)) {
+      if (typeof slot === 'object' && slot !== null && 'value' in slot) {
+        uniformSlotIdentities[key] = identity(slot)
+        if (typeof slot.value === 'number' && Number.isFinite(slot.value))
+          scalarUniforms[key] = slot.value
+      }
+    }
+    const materialFamily: FixtureMeshObservation['materialFamily'] =
+      'isNodeMaterial' in material && material.isNodeMaterial === true
+        ? 'node'
+        : 'isMeshPhysicalMaterial' in material &&
+          material.isMeshPhysicalMaterial === true
+        ? 'classic'
+        : 'unknown'
+    // Only the native classic material exposes its actual compilation-key variant.
+    const variant =
+      materialFamily === 'classic'
+        ? /^(defaults|positionMix|cosmic|glass):(plane|sphere|waterPlane)$/.exec(
+            material.customProgramCacheKey()
+          )
+        : null
+    const optical = (
+      name:
+        | 'roughness'
+        | 'transmission'
+        | 'thickness'
+        | 'ior'
+        | 'metalness'
+        | 'side'
+    ): number | null => {
+      const value: unknown = Reflect.get(material, name)
+      return typeof value === 'number' && Number.isFinite(value) ? value : null
+    }
     return {
       uuid: mesh.uuid,
       geometryUuid: mesh.geometry.uuid,
       materialUuid: material.uuid,
       geometryType: mesh.geometry.type,
       materialType: material.type,
-      shader: variant[0] as ShaderName,
-      type: variant[1] as GradientType,
+      shader: variant ? (variant[1] as ShaderName) : null,
+      type: variant ? (variant[2] as GradientType) : null,
+      materialFamily,
+      vertexCount: mesh.geometry.getAttribute('position')?.count ?? 0,
       position: [mesh.position.x, mesh.position.y, mesh.position.z],
       rotationRadians: [mesh.rotation.x, mesh.rotation.y, mesh.rotation.z],
-      wireframe: material.wireframe,
-      roughness: material.roughness,
+      wireframe: 'wireframe' in material && material.wireframe === true,
+      roughness: optical('roughness'),
+      transmission: optical('transmission'),
+      thickness: optical('thickness'),
+      ior: optical('ior'),
+      metalness: optical('metalness'),
+      side: optical('side'),
+      transparent: material.transparent,
       time: scalar('uTime'),
       loop: scalar('uLoop'),
       loopDuration: scalar('uLoopDuration'),
       colors: [
-        [scalar('uC1r'), scalar('uC1g'), scalar('uC1b')],
-        [scalar('uC2r'), scalar('uC2g'), scalar('uC2b')],
-        [scalar('uC3r'), scalar('uC3g'), scalar('uC3b')],
+        rgb('uC1r', 'uC1g', 'uC1b'),
+        rgb('uC2r', 'uC2g', 'uC2b'),
+        rgb('uC3r', 'uC3g', 'uC3b'),
       ],
       uniformsIdentity: identity(uniforms),
+      uniformSlotIdentities,
+      timeSlotIdentity: identity(uniforms.uTime),
+      scalarUniforms,
     }
   }
   function meshes(scene: Scene): FixtureMeshObservation[] {
@@ -175,6 +295,7 @@ export function createFixtureObserver(read: {
       probe.scene.traverse((object) => {
         if (object.type === 'AxesHelper' && object.visible) axesVisible = true
       })
+      const context = webglContext(renderer)
       canvas = {
         identity: identity(element),
         rendererIdentity: identity(renderer),
@@ -183,7 +304,10 @@ export function createFixtureObserver(read: {
         bufferWidth: element.width,
         bufferHeight: element.height,
         dpr: renderer.getPixelRatio(),
-        contextLost: renderer.getContext().isContextLost(),
+        backend: selectedBackend(renderer) ?? null,
+        rendererFamily: isCommonRenderer(renderer) ? 'common' : 'classic',
+        contextIdentity: context ? identity(context) : null,
+        contextLost: context?.isContextLost() ?? null,
       }
       scene = {
         uuid: probe.scene.uuid,
@@ -204,6 +328,8 @@ export function createFixtureObserver(read: {
       visible,
       reducedMotion: read.respectReducedMotion() && (media?.matches ?? false),
       fallback: fallback(),
+      rendererState,
+      requestedSettings: resolveGradientSettings(read.settings()),
       canvas,
       scene,
       externalHost: host
@@ -216,6 +342,9 @@ export function createFixtureObserver(read: {
             rendererIdentity: identity(host.renderer),
             initialRendererIdentity: identity(host.renderer),
             gradientMeshCount: meshes(host.scene).length,
+            requestedSettings: read
+              .externalSettings()
+              .map(resolveExternalSettings),
           }
         : null,
       cameraUpdates: cameraUpdates.slice(),
@@ -290,6 +419,9 @@ export function createFixtureObserver(read: {
         disposed ||
         (teardown && !probe) ||
         terminal ||
+        (target === 'native' &&
+          rendererState &&
+          ['lost', 'error', 'unsupported'].includes(rendererState.status)) ||
         (probe &&
           (probe !== before || probe.frames > beforeFrames) &&
           finalSize(probe))
@@ -322,9 +454,13 @@ export function createFixtureObserver(read: {
       listeners.delete(inspect)
     }
   }
-  function connect(probe: SceneProbe, kind: 'native' | 'host') {
-    if (kind === 'native') native = probe
-    else host = probe
+  function connect(probe: SceneProbe, kind: 'native' | 'host', token?: object) {
+    if (disposed || (kind === 'native' && (!token || token !== currentCanvas)))
+      return () => {}
+    if (kind === 'native') {
+      native = probe
+      disposalObservation?.track(probe.renderer, token!)
+    } else host = probe
     exposeLifecycle()
     notify()
     return () => {
@@ -334,6 +470,7 @@ export function createFixtureObserver(read: {
     }
   }
   function complete(probe: SceneProbe) {
+    if (disposed || (probe !== native && probe !== host)) return
     probe.frames++
     counters.completedFrames++
     probe.renderer.getSize(size)
@@ -383,11 +520,45 @@ export function createFixtureObserver(read: {
   return {
     counters,
     identity,
+    beginCanvas(token) {
+      if (disposed) return
+      currentCanvas = latestCanvas = token
+      native = undefined
+      rendererState = null
+      if (currentErrorTarget === 'native') currentError = undefined
+      disposalObservation?.begin(token)
+      notify()
+    },
+    endCanvas(token) {
+      disposalObservation?.end(token)
+      if (currentCanvas === token) currentCanvas = undefined
+      notify()
+    },
+    isCurrentCanvas: (token) => !disposed && token === currentCanvas,
     connect,
     complete,
     snapshot,
     operation,
     error,
+    rendererState(state, token) {
+      nativePhases.set(token, state.status)
+      // Retired Canvas callbacks can settle only their own numeric coverage record.
+      disposalObservation?.rendererState(state, token)
+      if (
+        disposed ||
+        (token !== currentCanvas &&
+          (currentCanvas !== undefined || token !== latestCanvas))
+      )
+        return
+      rendererState = state
+      if (state.status === 'initializing') currentError = undefined
+      notify()
+    },
+    rendererReady: (token) =>
+      !disposed &&
+      token !== undefined &&
+      token === currentCanvas &&
+      rendererState?.status === 'ready',
     observeVisibility,
     cameraUpdate(update: CameraUpdate) {
       cameraUpdates.push(update)
@@ -395,6 +566,7 @@ export function createFixtureObserver(read: {
     notify,
     dispose() {
       disposed = true
+      disposalObservation?.stop()
       void tick().then(notify)
       if (typeof window !== 'undefined') {
         const target = window as LifecycleWindow

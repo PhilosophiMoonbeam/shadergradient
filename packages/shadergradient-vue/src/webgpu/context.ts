@@ -6,7 +6,12 @@ import type {
   Dispose,
   GradientError,
 } from '@shadergradient/core'
-import { createLifecycle, getRendererBackend } from '@shadergradient/three'
+import {
+  createCanvasOutputWitness,
+  createLifecycle,
+  getRendererBackend,
+  trackOwnedCanvasCompletion,
+} from '@shadergradient/three'
 import type {
   CanvasLifecycleContext,
   CanvasSettings,
@@ -21,7 +26,7 @@ import type {
   ScheduledWork,
 } from '@shadergradient/three'
 import { WebGPURenderer } from 'three/webgpu'
-import type { Object3D } from 'three/webgpu'
+import type { Camera, Object3D } from 'three/webgpu'
 import {
   effectScope,
   inject,
@@ -41,14 +46,64 @@ const disabledEnvironment: EnvironmentState = Object.freeze({
   status: 'disabled',
 })
 
-// Public legacy intrinsic: inspect accessors without invoking them or creating
-// a JavaScript descriptor object at every physical completion.
+// Check a live data lease without executing host accessors or allocating a
+// property descriptor for every native call and frame subscriber.
 const getterLookupValue = Object.getOwnPropertyDescriptor(
   Object.prototype,
   '__lookupGetter__'
 )?.value
 const lookupGetter: ((this: object, key: PropertyKey) => unknown) | undefined =
   typeof getterLookupValue === 'function' ? getterLookupValue : undefined
+
+function dataDescriptor(
+  target: object,
+  key: PropertyKey,
+  own: PropertyDescriptor | undefined
+): PropertyDescriptor | undefined {
+  let descriptor = own
+  let prototype: object | null = Object.getPrototypeOf(target)
+  while (!descriptor && prototype) {
+    descriptor = Object.getOwnPropertyDescriptor(prototype, key)
+    prototype = Object.getPrototypeOf(prototype)
+  }
+  return descriptor && 'value' in descriptor ? descriptor : undefined
+}
+
+function ownsDataValue<T extends object, K extends keyof T>(
+  target: T,
+  key: K,
+  value: T[K]
+): boolean {
+  return (
+    !!lookupGetter &&
+    Object.hasOwn(target, key) &&
+    lookupGetter.call(target, key) === undefined &&
+    target[key] === value
+  )
+}
+
+function restoreDataLease(
+  target: object,
+  key: PropertyKey,
+  original: PropertyDescriptor | undefined,
+  installed: PropertyDescriptor,
+  previous: unknown
+): void {
+  const current = Object.getOwnPropertyDescriptor(target, key)
+  if (!current || !('value' in current) || current.value !== installed.value)
+    return
+  if (
+    current.configurable === installed.configurable &&
+    current.enumerable === installed.enumerable &&
+    current.writable === installed.writable
+  ) {
+    if (original) Object.defineProperty(target, key, original)
+    else Reflect.deleteProperty(target, key)
+  } else if (current.configurable || current.writable) {
+    // A host that changed our flags keeps its new flags and its own slot.
+    Object.defineProperty(target, key, { value: previous })
+  }
+}
 
 export function gradientError(message: string, cause?: unknown): GradientError {
   return { code: 'renderer', message, cause }
@@ -80,6 +135,7 @@ function observeBorrowedLoss(
 
 export interface CanvasBridgeOptions {
   owner?: RendererOwner
+  canvas?: HTMLCanvasElement
   settings: CanvasSettings
   active(): boolean
   rendererState?(): RendererState
@@ -116,11 +172,7 @@ function getRootRegistry(root: TresContext): RootRegistry {
   return registry
 }
 
-interface PhysicalRenderAuthority {
-  renderMethod?: WebGPURenderer['render']
-}
-
-interface SelectedRenderLease extends PhysicalRenderAuthority {
+interface SelectedRenderLease {
   readonly owner: symbol
   readonly value: RenderReplacement
 }
@@ -131,7 +183,15 @@ interface FrameSubscription {
 }
 
 interface PhysicalCompletionSignal {
-  observe: ((receiver: Object3D, renderer: unknown) => void) | undefined
+  observe:
+    | ((
+        receiver: Object3D,
+        renderer: unknown,
+        scene: unknown,
+        camera: unknown,
+        isSceneCallback: boolean
+      ) => void)
+    | undefined
 }
 
 interface PhysicalCompletionHook {
@@ -140,28 +200,61 @@ interface PhysicalCompletionHook {
   readonly installDescriptor: PropertyDescriptor
   readonly signal: PhysicalCompletionSignal
   active: boolean
-  hadOwn: boolean
-}
-
-interface PhysicalCompletionRecord {
-  hook: PhysicalCompletionHook | undefined
-  defaultOutput: boolean
-  callsBefore: number
-  callbackHit: boolean
-  recovery: boolean
-  lease: PhysicalRenderAuthority | undefined
+  original: PropertyDescriptor | undefined
 }
 
 interface PhysicalCompletionObserver {
   readonly root: WeakRef<Object3D>
   readonly hooks: WeakMap<Object3D['onAfterRender'], PhysicalCompletionHook>
-  readonly records: PhysicalCompletionRecord[]
   currentHook: PhysicalCompletionHook | undefined
-  lease: PhysicalRenderAuthority | undefined
-  attemptedLease: PhysicalRenderAuthority | undefined
-  handover: boolean
-  recoveryPending: boolean
-  depth: number
+  attempted: boolean
+}
+
+interface PhysicalOutput {
+  receipt: number
+  generation: number
+  lease: SelectedRenderLease | undefined
+  observer: PhysicalCompletionObserver | undefined
+  hook: PhysicalCompletionHook | undefined
+  camera: Camera | undefined
+  width: number
+  height: number
+}
+
+interface PhysicalRecovery {
+  readonly observer: PhysicalCompletionObserver
+  readonly hook: PhysicalCompletionHook
+  readonly lease: SelectedRenderLease | undefined
+  readonly generation: number
+  readonly camera: Camera | undefined
+  readonly mode: TresContext['renderer']['mode']
+  readonly receipt: number
+  notified: boolean
+}
+
+interface NativeRenderSignal {
+  invoke:
+    | ((
+        this: WebGPURenderer,
+        scene: Object3D,
+        camera: Camera,
+        forwarded?: IArguments
+      ) => void)
+    | undefined
+}
+
+function createNativeRenderCallback(
+  previous: WebGPURenderer['render'],
+  signal: NativeRenderSignal
+): WebGPURenderer['render'] {
+  return function (this: WebGPURenderer, scene, camera) {
+    const invoke = signal.invoke
+    if (arguments.length !== 2)
+      return invoke
+        ? invoke.call(this, scene, camera, arguments)
+        : Reflect.apply(previous, this, arguments)
+    return Function.prototype.call.call(invoke ?? previous, this, scene, camera)
+  }
 }
 
 // Saved host callbacks must not retain the bridge or a scene graph. Only this
@@ -179,7 +272,14 @@ function createPhysicalAfterRenderCallback(
     material?: unknown,
     group?: unknown
   ) {
-    signal.observe?.(this, nativeRenderer)
+    if (arguments.length === 4 || arguments.length === 6)
+      signal.observe?.(
+        this,
+        nativeRenderer,
+        nativeScene,
+        nativeCamera,
+        arguments.length === 4
+      )
     if (arguments.length === 4)
       return Function.prototype.call.call(
         previous,
@@ -189,16 +289,18 @@ function createPhysicalAfterRenderCallback(
         nativeCamera,
         geometryOrTarget
       )
-    return Function.prototype.call.call(
-      previous,
-      this,
-      nativeRenderer,
-      nativeScene,
-      nativeCamera,
-      geometryOrTarget,
-      material,
-      group
-    )
+    if (arguments.length === 6)
+      return Function.prototype.call.call(
+        previous,
+        this,
+        nativeRenderer,
+        nativeScene,
+        nativeCamera,
+        geometryOrTarget,
+        material,
+        group
+      )
+    return Reflect.apply(previous, this, arguments)
   }
 }
 
@@ -211,6 +313,7 @@ export function createCanvasBridge(
   const existing = (root as CanvasRoot)[rootKey]?.get(scene)
   if (existing) return existing
   const manager = root.renderer
+  const loop = manager.loop
   const renderer = manager.instance
   const owned = options.owner
   let binding: RendererBinding
@@ -228,6 +331,25 @@ export function createCanvasBridge(
       'The modern ShaderGradient entry requires an initialized common renderer. Use the preserved root entry with a classic Tres host.'
     )
   }
+  // The factory supplies the owned Tres canvas. For a stock borrowed root
+  // the backend's construction element is stable even if CanvasTarget moved.
+  const element = options.canvas ?? renderer.backend.getDomElement()
+  const view =
+    'ownerDocument' in element ? element.ownerDocument.defaultView : null
+  const CanvasElement =
+    view && 'HTMLCanvasElement' in view
+      ? view.HTMLCanvasElement
+      : globalThis.HTMLCanvasElement
+  if (
+    !('ownerDocument' in element) ||
+    typeof CanvasElement !== 'function' ||
+    !(element instanceof CanvasElement)
+  )
+    throw contextError(
+      'unsupported-renderer',
+      'ShaderGradient requires a Tres host with an HTML canvas.'
+    )
+  const canvas: HTMLCanvasElement = element
   const registry = getRootRegistry(root)
 
   const host = owned ? undefined : createLifecycle()
@@ -252,7 +374,8 @@ export function createCanvasBridge(
   const managedOwner = shallowRef<symbol>()
   let environmentOwner: symbol | undefined
   let replacement: SelectedRenderLease | undefined
-  const nativeAuthority: PhysicalRenderAuthority = {}
+  let selection: SelectedRenderLease | undefined
+  let selecting = false
   let selected: RenderFunction | undefined
   let stopped = false
   let disposed = false
@@ -269,12 +392,22 @@ export function createCanvasBridge(
   let frameDemandVersion = 0
   let borrowedInLoop = false
   let borrowedConsumed = false
-  let renderInvocationVersion = 0
-  let borrowedOutput: PhysicalRenderAuthority | undefined
-  let borrowedOutputVersion = 0
-  let borrowedOutputCalls = 0
-  let borrowedOutputGeneration = 0
-  let completedDefaultVersion = 0
+  let nativeRender: WebGPURenderer['render'] | undefined
+  let nativeDepth = 0
+  let observing: PhysicalCompletionHook | undefined
+  let observingCamera: Camera | undefined
+  let callbackHit = false
+  let recovery: PhysicalRecovery | undefined
+  const output: PhysicalOutput = {
+    receipt: 0,
+    generation: 0,
+    lease: undefined,
+    observer: undefined,
+    hook: undefined,
+    camera: undefined,
+    width: 0,
+    height: 0,
+  }
   let physicalObservers:
     | WeakMap<Object3D, PhysicalCompletionObserver>
     | undefined
@@ -287,21 +420,31 @@ export function createCanvasBridge(
     bufferHeight: 0,
   })
   const frame = {
-    canvas: renderer.domElement,
+    canvas,
     width: 0,
     height: 0,
     sequence: 0,
   }
   const originalInvalidate = manager.invalidate
+  const originalAdvance = manager.advance
   const originalReplace = manager.replaceRenderFunction
   const state = () =>
     owned ? (options.rendererState?.() ?? owned.state) : hostState.value!
+  const ordinaryTargets = () =>
+    renderer.getRenderTarget() === null &&
+    renderer.getOutputRenderTarget() === null
+  const ownsNativeRender = () =>
+    nativeRender !== undefined &&
+    ownsDataValue(renderer, 'render', nativeRender)
   const usable = () => {
     const status = state().status
     return (
       !stopped &&
       !disposed &&
       root.scene.value === scene &&
+      root.renderer === manager &&
+      manager.instance === renderer &&
+      (!owned || owned.renderer === renderer) &&
       (status === 'initialized' || status === 'ready')
     )
   }
@@ -330,11 +473,57 @@ export function createCanvasBridge(
     else originalInvalidate()
   }
 
+  function currentRecovery(pending: PhysicalRecovery): boolean {
+    const renderRoot = pending.observer.root.deref()
+    return (
+      drawable() &&
+      manager.loop === loop &&
+      loop.isActive.value &&
+      manager.mode === pending.mode &&
+      manager.advance === originalAdvance &&
+      manager.invalidate === (owned ? trackInvalidation : originalInvalidate) &&
+      manager.replaceRenderFunction ===
+        (owned ? trackReplacement : originalReplace) &&
+      replacement === pending.lease &&
+      (!owned || selected === coordinatedRender) &&
+      state().generation === pending.generation &&
+      root.camera.activeCamera.value === pending.camera &&
+      ownsNativeRender() &&
+      !!renderRoot &&
+      pending.observer.currentHook === pending.hook &&
+      ownsDataValue(renderRoot, 'onAfterRender', pending.hook.callback) &&
+      !!nativeObservation?.witness.isCurrent(pending.receipt) &&
+      ordinaryTargets()
+    )
+  }
+
   function flushInvalidation(): void {
     queued = false
-    if (!deferredInvalidation || !usable()) return
+    const demand = deferredInvalidation
     deferredInvalidation = false
-    requestFrame()
+    const pending = recovery
+    const retry = pending?.notified && currentRecovery(pending)
+    if (pending?.notified && !retry) recovery = undefined
+    if (!usable()) return
+    if (demand) requestFrame()
+    else if (pending && retry && pending.mode === 'on-demand') {
+      // An intervening real demand already owns the next frame.
+      if (manager.canBeInvalidated.value) originalInvalidate()
+    } else if (pending && retry && pending.mode === 'manual') {
+      // 5.10.1 snapshots manager.mode while advance checks the reactive prop.
+      // A mode change in the host can thus cancel this optional retry.
+      try {
+        manager.advance()
+      } catch {
+        recovery = undefined
+      }
+    }
+  }
+
+  function queuePostRender(): void {
+    if (queued) return
+    queued = true
+    queueMicrotask(flushInvalidation)
   }
 
   function invalidate(): void {
@@ -347,10 +536,7 @@ export function createCanvasBridge(
     dirty = true
     if (drawing) {
       deferredInvalidation = true
-      if (!queued) {
-        queued = true
-        queueMicrotask(flushInvalidation)
-      }
+      queuePostRender()
     } else requestFrame()
   }
 
@@ -364,11 +550,11 @@ export function createCanvasBridge(
     size.bufferWidth =
       owned && width > 0
         ? Math.max(1, Math.floor(width * size.dpr))
-        : renderer.domElement.width
+        : canvas.width
     size.bufferHeight =
       owned && height > 0
         ? Math.max(1, Math.floor(height * size.dpr))
-        : renderer.domElement.height
+        : canvas.height
     if (owned && usable()) owned.resize(size)
   }
 
@@ -381,31 +567,44 @@ export function createCanvasBridge(
     }
   }
 
+  function clearOutput(): void {
+    output.receipt = 0
+    output.lease = undefined
+    output.observer = undefined
+    output.hook = undefined
+    output.camera = undefined
+  }
+
+  function currentOutput(receipt: number): boolean {
+    const hook = output.hook
+    const recipient = output.observer?.root.deref()
+    return (
+      receipt !== 0 &&
+      output.receipt === receipt &&
+      drawable() &&
+      (!owned || (selected === coordinatedRender && drawing)) &&
+      replacement === output.lease &&
+      state().generation === output.generation &&
+      root.camera.activeCamera.value === output.camera &&
+      ownsNativeRender() &&
+      !!hook &&
+      output.observer?.currentHook === hook &&
+      !!recipient &&
+      ownsDataValue(recipient, 'onAfterRender', hook.callback) &&
+      ordinaryTargets() &&
+      canvas.width > 0 &&
+      canvas.height > 0 &&
+      canvas.width === output.width &&
+      canvas.height === output.height &&
+      !!nativeObservation?.witness.isCurrent(receipt)
+    )
+  }
+
   function publish(): void {
-    if (!drawable()) return
-    if (
-      renderer.getRenderTarget() !== null ||
-      (binding.kind === 'common' &&
-        binding.renderer.getOutputRenderTarget() !== null)
-    )
-      return
-    if (owned && (selected !== coordinatedRender || !drawing)) return
-    if (
-      !borrowedOutput ||
-      borrowedOutput !== (replacement ?? nativeAuthority) ||
-      renderer.render !== borrowedOutput.renderMethod ||
-      state().generation !== borrowedOutputGeneration ||
-      renderInvocationVersion !== borrowedOutputVersion ||
-      renderer.info.render.calls !== borrowedOutputCalls
-    )
-      return
-    frame.width = renderer.domElement.width
-    frame.height = renderer.domElement.height
-    if (frame.width < 1 || frame.height < 1) return
-    const generation = state().generation
-    const authority = borrowedOutput
-    const outputVersion = borrowedOutputVersion
-    const outputCalls = borrowedOutputCalls
+    const receipt = output.receipt
+    if (!currentOutput(receipt)) return
+    frame.width = output.width
+    frame.height = output.height
     const listenerBoundary = frameSubscriptionSequence
     if (
       owned
@@ -413,29 +612,11 @@ export function createCanvasBridge(
         : !host!.dispatch({ type: 'frame', token: host!.token })
     )
       return
-    if (
-      !usable() ||
-      state().generation !== generation ||
-      borrowedOutput !== authority ||
-      (replacement ?? nativeAuthority) !== authority ||
-      renderer.render !== authority.renderMethod ||
-      renderInvocationVersion !== outputVersion ||
-      renderer.info.render.calls !== outputCalls
-    )
-      return
+    if (!currentOutput(receipt)) return
     frame.sequence = ++sequence
     for (const subscription of frames) {
       if (subscription.sequence > listenerBoundary) break
-      if (
-        !usable() ||
-        state().generation !== generation ||
-        borrowedOutput !== authority ||
-        (replacement ?? nativeAuthority) !== authority ||
-        renderer.render !== authority.renderMethod ||
-        renderInvocationVersion !== outputVersion ||
-        renderer.info.render.calls !== outputCalls
-      )
-        break
+      if (!currentOutput(receipt)) break
       try {
         subscription.listener(frame)
       } catch (cause) {
@@ -443,7 +624,11 @@ export function createCanvasBridge(
         // Re-arm that same public Tres driver before the original exception
         // escapes; otherwise its active flag survives with no scheduled cycle.
         // An intentional host pause during dispatch remains authoritative.
-        resumeInterruptedLoop()
+        try {
+          resumeInterruptedLoop()
+        } catch {
+          // The subscriber's original failure takes precedence.
+        }
         throw cause
       }
     }
@@ -460,7 +645,8 @@ export function createCanvasBridge(
     drawing = true
     const generation = state().generation
     const lease = replacement
-    borrowedOutput = undefined
+    const hostCamera = root.camera.activeCamera.value
+    clearOutput()
     dirty = false
     try {
       try {
@@ -469,13 +655,18 @@ export function createCanvasBridge(
         // must propagate their original exceptions without failing this root.
         updateSize()
         if (!drawable() || state().generation !== generation) return
-        if (lease) lease.value.render(frameDelta)
-        else {
-          const camera = root.camera.activeCamera.value
-          if (!camera) return
-          renderer.render(root.scene.value, camera)
+        selecting = true
+        selection = lease
+        try {
+          if (lease) lease.value.render(frameDelta)
+          else if (hostCamera) renderer.render(scene, hostCamera)
+          else return
+        } finally {
+          selecting = false
+          selection = undefined
         }
       } catch (cause) {
+        recovery = undefined
         reportError(gradientError('Selected Tres final render failed.', cause))
         return
       }
@@ -483,16 +674,21 @@ export function createCanvasBridge(
         usable() &&
         state().generation === generation &&
         replacement === lease &&
-        borrowedOutput === (lease ?? nativeAuthority)
+        selected === coordinatedRender &&
+        root.camera.activeCamera.value === hostCamera
       )
         notify()
     } finally {
       drawing = false
-      borrowedOutput = undefined
+      clearOutput()
       frameWanted = false
     }
   }
   const trackReplacement: typeof manager.replaceRenderFunction = (next) => {
+    if (selected !== next) {
+      clearOutput()
+      recovery = undefined
+    }
     selected = next
     originalReplace(next)
   }
@@ -506,42 +702,31 @@ export function createCanvasBridge(
   }
 
   function acquirePhysicalHook(
-    common: WebGPURenderer,
     observer: PhysicalCompletionObserver,
-    renderRoot: Object3D,
-    lease: PhysicalRenderAuthority
+    renderRoot: Object3D
   ): PhysicalCompletionHook | undefined {
-    observer.handover = false
     // Inspect data descriptors before obtaining a callback value. Reading the
     // property itself would execute an own or inherited host accessor twice.
     const ownDescriptor = Object.getOwnPropertyDescriptor(
       renderRoot,
       'onAfterRender'
     )
-    let descriptor = ownDescriptor
-    let prototype: object | null = Object.getPrototypeOf(renderRoot)
-    while (!descriptor && prototype) {
-      descriptor = Object.getOwnPropertyDescriptor(prototype, 'onAfterRender')
-      prototype = Object.getPrototypeOf(prototype)
-    }
-    const current = observer.currentHook
-    if (
-      descriptor &&
-      'value' in descriptor &&
-      descriptor.value === current?.callback &&
-      current?.active &&
-      observer.lease === lease
+    const descriptor = dataDescriptor(
+      renderRoot,
+      'onAfterRender',
+      ownDescriptor
     )
+    const current = observer.currentHook
+    if (current && ownDescriptor?.value === current.callback && current.active)
       return current
     if (current) {
       current.active = false
       current.signal.observe = undefined
     }
     observer.currentHook = undefined
-    observer.lease = undefined
+    observer.attempted = true
     if (
       !descriptor ||
-      !('value' in descriptor) ||
       typeof descriptor.value !== 'function' ||
       (!ownDescriptor && !Object.isExtensible(renderRoot)) ||
       (ownDescriptor && !ownDescriptor.configurable && !ownDescriptor.writable)
@@ -555,7 +740,7 @@ export function createCanvasBridge(
         previous,
         signal,
         active: false,
-        hadOwn: false,
+        original: undefined,
         callback: createPhysicalAfterRenderCallback(previous, signal),
         installDescriptor: {
           configurable: true,
@@ -566,7 +751,7 @@ export function createCanvasBridge(
       hook.installDescriptor.value = hook.callback
       observer.hooks.set(previous, hook)
     }
-    hook.hadOwn = ownDescriptor !== undefined
+    hook.original = ownDescriptor
     hook.installDescriptor.configurable = ownDescriptor?.configurable ?? true
     hook.installDescriptor.enumerable = ownDescriptor?.enumerable ?? false
     hook.installDescriptor.writable = ownDescriptor?.writable ?? true
@@ -576,50 +761,40 @@ export function createCanvasBridge(
       // The original native call still runs, unchanged and unpublished.
       return undefined
     }
+    if (owned) trackOwnedCanvasCompletion(hook.callback, previous)
     const installed = hook
-    installed.signal.observe = (receiver, nativeRenderer) => {
-      const record = observer.records[observer.depth - 1]
+    installed.signal.observe = (
+      receiver,
+      nativeRenderer,
+      nativeScene,
+      nativeCamera,
+      isSceneCallback
+    ) => {
       const renderRoot = observer.root.deref()
+      if (!renderRoot || receiver !== renderRoot) return
+      const isScene = 'isScene' in renderRoot && renderRoot.isScene === true
       if (
+        nativeDepth !== 1 ||
+        observing !== installed ||
         !installed.active ||
         observer.currentHook !== installed ||
-        record?.hook !== installed ||
-        record.lease !== (replacement ?? nativeAuthority) ||
-        !renderRoot ||
-        receiver !== renderRoot ||
-        nativeRenderer !== common ||
-        !lookupGetter ||
-        lookupGetter.call(renderRoot, 'onAfterRender') !== undefined ||
-        renderRoot.onAfterRender !== installed.callback
+        isSceneCallback !== isScene ||
+        (isScene && nativeScene !== renderRoot) ||
+        nativeRenderer !== renderer ||
+        nativeCamera !== observingCamera ||
+        !ownsDataValue(renderRoot, 'onAfterRender', installed.callback)
       )
         return
-      record.callbackHit = true
-      if (
-        record.defaultOutput &&
-        usable() &&
-        common.info.render.calls > record.callsBefore &&
-        common.domElement.width > 0 &&
-        common.domElement.height > 0
-      ) {
-        // Internal conversion targets may still be bound here. The complete
-        // native return checks restoration; host after-output tails revoke it.
-        completedDefaultVersion = renderInvocationVersion
-      }
+      callbackHit = true
     }
     installed.active = true
     observer.currentHook = installed
-    observer.lease = lease
-    observer.handover = true
     return installed
   }
 
   function observePhysicalCompletion(
-    common: WebGPURenderer,
-    renderRoot: Object3D,
-    lease: PhysicalRenderAuthority,
-    defaultOutput: boolean
-  ): PhysicalCompletionObserver | undefined {
-    if (!lookupGetter || typeof WeakRef !== 'function') return undefined
+    renderRoot: Object3D
+  ): PhysicalCompletionObserver {
     physicalObservers ??= new WeakMap()
     physicalObserverRefs ??= new Set()
     let observer = physicalObservers.get(renderRoot)
@@ -627,88 +802,75 @@ export function createCanvasBridge(
       observer = {
         root: new WeakRef(renderRoot),
         hooks: new WeakMap(),
-        records: [],
-        depth: 0,
         currentHook: undefined,
-        lease: undefined,
-        attemptedLease: undefined,
-        handover: false,
-        recoveryPending: false,
+        attempted: false,
       }
       physicalObservers.set(renderRoot, observer)
       for (const reference of physicalObserverRefs)
         if (!reference.deref()) physicalObserverRefs.delete(reference)
       physicalObserverRefs.add(new WeakRef(observer))
     }
-    if (observer.attemptedLease !== lease) {
-      observer.attemptedLease = lease
-      acquirePhysicalHook(common, observer, renderRoot, lease)
-    }
-    // A healthy persistent lease does not read the callback property or its
-    // descriptor per frame. Native callback misses detect actual handovers.
-    let record = observer.records[observer.depth]
-    if (!record) {
-      record = {
-        hook: undefined,
-        defaultOutput: false,
-        callsBefore: 0,
-        callbackHit: false,
-        recovery: false,
-        lease: undefined,
-      }
-      observer.records.push(record)
-    }
-    record.hook = observer.currentHook
-    record.defaultOutput = defaultOutput
-    record.callsBefore = common.info.render.calls
-    record.callbackHit = false
-    record.recovery = defaultOutput && observer.recoveryPending
-    if (defaultOutput) observer.recoveryPending = false
-    record.lease = lease
-    observer.depth++
+    if (!observer.attempted) acquirePhysicalHook(observer, renderRoot)
     return observer
   }
 
   function completePhysicalInvocation(
-    common: WebGPURenderer,
+    renderRoot: Object3D,
     observer: PhysicalCompletionObserver,
-    lease: PhysicalRenderAuthority
+    hook: PhysicalCompletionHook | undefined,
+    hit: boolean,
+    receipt: number,
+    generation: number,
+    hostCamera: Camera | undefined,
+    lease: SelectedRenderLease | undefined,
+    allowRecovery: boolean,
+    mode: TresContext['renderer']['mode']
   ): boolean {
-    const record = observer.records[observer.depth - 1]
-    if (record.callbackHit) return true
-    const renderRoot = observer.root.deref()
     if (
-      renderRoot &&
-      usable() &&
-      (replacement ?? nativeAuthority) === lease &&
-      common.render === lease.renderMethod
+      !drawable() ||
+      replacement !== lease ||
+      (owned && selected !== coordinatedRender) ||
+      state().generation !== generation ||
+      root.camera.activeCamera.value !== hostCamera ||
+      !ownsNativeRender() ||
+      !ordinaryTargets() ||
+      !nativeObservation?.witness.isCurrent(receipt)
+    )
+      return false
+    if (
+      hit &&
+      hook?.active &&
+      observer.currentHook === hook &&
+      ownsDataValue(renderRoot, 'onAfterRender', hook.callback)
+    )
+      return true
+    const next = acquirePhysicalHook(observer, renderRoot)
+    if (
+      next &&
+      next !== hook &&
+      next.installDescriptor.writable &&
+      allowRecovery &&
+      loop.isActive.value
     ) {
-      const hook = acquirePhysicalHook(common, observer, renderRoot, lease)
-      if (
-        hook &&
-        observer.handover &&
-        record.defaultOutput &&
-        !record.recovery &&
-        !observer.recoveryPending
-      ) {
-        // One coalesced stock-loop frame after a data-hook handover. A failed
-        // recovery cannot request another recovery; accessors never retry.
-        observer.recoveryPending = true
-        queueInvalidation()
+      // Wait for the host's onRender confirmation before asking for another
+      // frame; stock Tres decrements its pending count after render returns.
+      recovery = {
+        observer,
+        hook: next,
+        lease,
+        generation,
+        camera: hostCamera,
+        mode,
+        receipt,
+        notified: false,
       }
     }
     return false
   }
 
-  function releasePhysicalCompletion(
-    observer: PhysicalCompletionObserver
-  ): void {
-    const record = observer.records[--observer.depth]
-    record.hook = undefined
-    record.lease = undefined
-  }
-
-  function retirePhysicalCompletions(lease: PhysicalRenderAuthority): void {
+  function retirePhysicalCompletions(): void {
+    clearOutput()
+    recovery = undefined
     if (!physicalObserverRefs) return
     for (const reference of physicalObserverRefs) {
       const observer = reference.deref()
@@ -716,37 +878,22 @@ export function createCanvasBridge(
         physicalObserverRefs.delete(reference)
         continue
       }
-      if (observer.lease !== lease && observer.attemptedLease !== lease)
-        continue
       const hook = observer.currentHook
       observer.currentHook = undefined
-      observer.lease = undefined
-      observer.attemptedLease = undefined
-      observer.recoveryPending = false
+      observer.attempted = false
       if (!hook) continue
       hook.active = false
       hook.signal.observe = undefined
       const renderRoot = observer.root.deref()
       if (!renderRoot) continue
       try {
-        const current = Object.getOwnPropertyDescriptor(
+        restoreDataLease(
           renderRoot,
-          'onAfterRender'
+          'onAfterRender',
+          hook.original,
+          hook.installDescriptor,
+          hook.previous
         )
-        if (
-          !current ||
-          !('value' in current) ||
-          current.value !== hook.callback
-        )
-          continue
-        // Callback identity, not old attributes, is our authority. Preserve
-        // hardening applied by the host while replacing only our data value.
-        if (!hook.hadOwn && current.configurable)
-          Reflect.deleteProperty(renderRoot, 'onAfterRender')
-        else if (current.configurable || current.writable)
-          Object.defineProperty(renderRoot, 'onAfterRender', {
-            value: hook.previous,
-          })
       } catch (cause) {
         // Retirement must never turn host callback constraints into a throw.
         try {
@@ -766,43 +913,63 @@ export function createCanvasBridge(
     }
   }
 
-  function observeNativeRender(): Dispose | undefined {
-    if (binding.kind !== 'common') return undefined
-    const common = binding.renderer
-    const previous = common.render
-    // Unknown instance wrappers can redirect a nominal default-target call
-    // offscreen. Leave them untouched; neither return nor notify proves output.
-    if (previous !== WebGPURenderer.prototype.render) return undefined
-    const descriptor = Object.getOwnPropertyDescriptor(common, 'render')
+  function observeNativeRender() {
     if (
-      (descriptor && !descriptor.configurable && !descriptor.writable) ||
-      (!descriptor && !Object.isExtensible(common))
+      binding.kind !== 'common' ||
+      !lookupGetter ||
+      typeof WeakRef !== 'function'
     )
       return undefined
-    let active = true
-    const interposed: WebGPURenderer['render'] = function (
+    const own = Object.getOwnPropertyDescriptor(renderer, 'render')
+    const previous: WebGPURenderer['render'] | undefined = dataDescriptor(
+      renderer,
+      'render',
+      own
+    )?.value
+    const prototype = WebGPURenderer.prototype
+    const stock = dataDescriptor(
+      prototype,
+      'render',
+      Object.getOwnPropertyDescriptor(prototype, 'render')
+    )?.value
+    // Never inspect a host getter or take over an opaque render method.
+    if (
+      typeof previous !== 'function' ||
+      previous !== stock ||
+      (own && !own.configurable && !own.writable) ||
+      (!own && !Object.isExtensible(renderer))
+    )
+      return undefined
+    const nativeWitness = createCanvasOutputWitness(binding.renderer, canvas)
+    if (!nativeWitness) return undefined
+    const signal: NativeRenderSignal = { invoke: undefined }
+    const interposed = createNativeRenderCallback(previous, signal)
+    signal.invoke = function (
       this: WebGPURenderer,
       renderScene,
-      renderCamera
+      renderCamera,
+      forwarded
     ) {
-      renderInvocationVersion++
-      completedDefaultVersion = 0
-      borrowedOutput = undefined
-      const lease = replacement
+      if (this !== renderer)
+        return forwarded
+          ? Reflect.apply(previous, this, forwarded)
+          : previous.call(this, renderScene, renderCamera)
+      const topLevel = nativeDepth === 0
+      if (topLevel) clearOutput()
+      const lease = topLevel ? replacement : undefined
+      const hostCamera = topLevel ? root.camera.activeCamera.value : undefined
+      const authorized =
+        topLevel && !forwarded && drawable() && ownsNativeRender()
+      const hostDraw = renderScene === scene && renderCamera === hostCamera
       if (
         !owned &&
+        authorized &&
         !drawing &&
-        active &&
-        usable() &&
         borrowedInLoop &&
         !borrowedConsumed &&
         lease &&
-        common.render === interposed &&
-        this === common &&
-        renderScene === root.scene.value &&
-        renderCamera === root.camera.activeCamera.value &&
-        common.getRenderTarget() === null &&
-        common.getOutputRenderTarget() === null
+        hostDraw &&
+        ordinaryTargets()
       ) {
         // Select exactly once at the host's real default-render invocation,
         // never by replacing Tres's opaque render function or adding a draw.
@@ -810,130 +977,166 @@ export function createCanvasBridge(
         dirty = false
         drawing = true
         const generation = state().generation
+        selecting = true
+        selection = lease
         try {
           lease.value.render(frameDelta)
           if (
-            !active ||
             !usable() ||
             replacement !== lease ||
-            common.render !== interposed ||
+            !ownsNativeRender() ||
             state().generation !== generation ||
-            root.scene.value !== renderScene ||
-            root.camera.activeCamera.value !== renderCamera
-          )
-            borrowedOutput = undefined
+            root.camera.activeCamera.value !== hostCamera
+          ) {
+            clearOutput()
+            recovery = undefined
+          }
         } catch (cause) {
-          completedDefaultVersion = 0
-          borrowedOutput = undefined
+          clearOutput()
+          recovery = undefined
           try {
-            reportError(
-              gradientError(
-                'Selected borrowed Tres final render failed.',
-                cause
+            try {
+              reportError(
+                gradientError(
+                  'Selected borrowed Tres final render failed.',
+                  cause
+                )
               )
-            )
-          } finally {
-            resumeInterruptedLoop()
+            } finally {
+              resumeInterruptedLoop()
+            }
+          } catch {
+            // Neither reporting nor loop recovery may mask the original throw.
           }
           throw cause
         } finally {
           drawing = false
+          selecting = false
+          selection = undefined
         }
         return
       }
 
-      const authority = lease ?? nativeAuthority
       const defaultOutput =
-        active &&
-        usable() &&
-        common.render === interposed &&
-        this === common &&
-        (owned
-          ? drawing
-          : borrowedInLoop &&
-            (drawing ||
-              (!lease &&
-                renderScene === root.scene.value &&
-                renderCamera === root.camera.activeCamera.value))) &&
-        common.getRenderTarget() === null &&
-        common.getOutputRenderTarget() === null
+        authorized &&
+        ordinaryTargets() &&
+        (selecting
+          ? selection === lease && (!!lease || hostDraw)
+          : !owned && !drawing && borrowedInLoop && !lease && hostDraw)
       const observer = defaultOutput
-        ? observePhysicalCompletion(common, renderScene, authority, true)
+        ? observePhysicalCompletion(renderScene)
         : undefined
-      const generation = state().generation
+      const generation = observer ? state().generation : 0
+      const mode = observer ? manager.mode : undefined
+      const width = observer ? canvas.width : 0
+      const height = observer ? canvas.height : 0
+      const pauseVersion = loopPauseVersion
+      const hook = observer?.currentHook
+      const retrying = !!observer && recovery?.observer === observer
+      if (topLevel) {
+        if (observer || !recovery?.notified) recovery = undefined
+        observing = hook
+        observingCamera = renderCamera
+        callbackHit = false
+      }
+      nativeDepth++
+      let returned = false
       try {
-        const result = previous.call(this, renderScene, renderCamera)
-        const observed =
-          observer && completePhysicalInvocation(common, observer, authority)
+        let receipt = 0
+        let result: void
+        const invocation = nativeWitness.begin()
+        try {
+          result = forwarded
+            ? Reflect.apply(previous, this, forwarded)
+            : previous.call(this, renderScene, renderCamera)
+          returned = true
+        } finally {
+          receipt = nativeWitness.end(invocation, returned)
+        }
         if (
-          observed &&
-          active &&
-          usable() &&
-          (replacement ?? nativeAuthority) === authority &&
-          common.render === interposed &&
-          state().generation === generation &&
-          completedDefaultVersion !== 0 &&
-          completedDefaultVersion === renderInvocationVersion &&
-          common.getRenderTarget() === null &&
-          common.getOutputRenderTarget() === null &&
-          common.domElement.width > 0 &&
-          common.domElement.height > 0
+          observer &&
+          width > 0 &&
+          height > 0 &&
+          canvas.width === width &&
+          canvas.height === height &&
+          completePhysicalInvocation(
+            renderScene,
+            observer,
+            hook,
+            callbackHit,
+            receipt,
+            generation,
+            hostCamera,
+            lease,
+            !retrying && loopPauseVersion === pauseVersion,
+            mode
+          )
         ) {
-          borrowedOutput = authority
-          borrowedOutputVersion = completedDefaultVersion
-          borrowedOutputCalls = common.info.render.calls
-          borrowedOutputGeneration = generation
-        } else {
-          completedDefaultVersion = 0
-          borrowedOutput = undefined
+          output.receipt = receipt
+          output.generation = generation
+          output.lease = lease
+          output.observer = observer
+          output.hook = hook
+          output.camera = hostCamera
+          output.width = width
+          output.height = height
         }
         return result
-      } catch (cause) {
-        completedDefaultVersion = 0
-        borrowedOutput = undefined
-        throw cause
       } finally {
-        if (observer) releasePhysicalCompletion(observer)
+        nativeDepth--
+        if (topLevel) {
+          observing = undefined
+          observingCamera = undefined
+        }
       }
     }
-    Object.defineProperty(common, 'render', {
-      configurable: descriptor?.configurable ?? true,
-      enumerable: descriptor?.enumerable ?? false,
-      writable: descriptor?.writable ?? true,
+    const installed = {
+      configurable: own?.configurable ?? true,
+      enumerable: own?.enumerable ?? false,
+      writable: own?.writable ?? true,
       value: interposed,
-    })
-    nativeAuthority.renderMethod = interposed
-    return () => {
-      if (!active) return
-      active = false
-      borrowedOutput = undefined
-      if (replacement) retirePhysicalCompletions(replacement)
-      retirePhysicalCompletions(nativeAuthority)
-      if (common.render === interposed) {
-        if (descriptor) Object.defineProperty(common, 'render', descriptor)
-        else Reflect.deleteProperty(common, 'render')
-      }
-      nativeAuthority.renderMethod = undefined
+    }
+    try {
+      Object.defineProperty(renderer, 'render', installed)
+    } catch {
+      nativeWitness.dispose()
+      return undefined
+    }
+    nativeRender = interposed
+    return {
+      witness: nativeWitness,
+      dispose() {
+        signal.invoke = undefined
+        nativeRender = undefined
+        retirePhysicalCompletions()
+        nativeWitness.dispose()
+        restoreDataLease(renderer, 'render', own, installed, previous)
+      },
     }
   }
-  const releaseNativeRender = observeNativeRender()
+  const nativeObservation = observeNativeRender()
 
   // A borrowed bridge belongs to its retained root, not the component which
   // happened to create it. Vue/Tres subscriptions must share that lifetime.
   const bridgeScope = effectScope(true)
-  const { before, after, rendered, sizeWatch, inputsWatch } = bridgeScope.run(
-    () => {
-      const before = manager.loop.onBeforeLoop(({ delta }) => {
+  let loopPauseVersion = 0
+  const { before, after, rendered, sizeWatch, inputsWatch, pauseWatch } =
+    bridgeScope.run(() => {
+      const before = loop.onBeforeLoop(({ delta }) => {
         if (!owned) {
           borrowedInLoop = true
           borrowedConsumed = false
-          borrowedOutput = undefined
+          clearOutput()
         }
         if (!usable()) return
         try {
           updateSize()
           const advancing = temporal()
-          frameWanted = drawable() && (dirty || advancing)
+          const pending = recovery
+          const retry = !!pending?.notified && currentRecovery(pending)
+          if (pending && !retry) recovery = undefined
+          const wanted = dirty || advancing
+          frameWanted = drawable() && (wanted || retry)
           frameDelta =
             advancing && wasTemporal && Number.isFinite(delta)
               ? Math.max(0, delta)
@@ -941,7 +1144,7 @@ export function createCanvasBridge(
           wasTemporal = advancing
           frameDemandVersion = demandVersion
           if (!frameWanted) return
-          requestFrame()
+          if (wanted) requestFrame()
           if (!advancing) return
           for (const work of controls) {
             if (!usable()) return
@@ -957,12 +1160,17 @@ export function createCanvasBridge(
       })
       const after = owned
         ? undefined
-        : manager.loop.onLoop(() => {
+        : loop.onLoop(() => {
             borrowedInLoop = false
-            borrowedOutput = undefined
+            clearOutput()
+            if (!recovery?.notified) recovery = undefined
             frameWanted = false
           })
       const rendered = manager.onRender(() => {
+        if (recovery && currentRecovery(recovery)) {
+          recovery.notified = true
+          queuePostRender()
+        } else recovery = undefined
         if (!owned) {
           if (demandVersion === frameDemandVersion) dirty = false
           drawing = true
@@ -970,7 +1178,7 @@ export function createCanvasBridge(
             publish()
           } finally {
             drawing = false
-            borrowedOutput = undefined
+            clearOutput()
           }
           return
         }
@@ -996,15 +1204,23 @@ export function createCanvasBridge(
         invalidate,
         { immediate: true }
       )
-      return { before, after, rendered, sizeWatch, inputsWatch }
-    }
-  )!
+      const pauseWatch = watch(
+        loop.isActive,
+        (active) => {
+          if (!active) {
+            loopPauseVersion++
+            recovery = undefined
+          }
+        },
+        { flush: 'sync' }
+      )
+      return { before, after, rendered, sizeWatch, inputsWatch, pauseWatch }
+    })!
 
   // Hosts retain their callbacks, device, context and disposal authority. These
   // observation leases restore only callbacks which are still ours.
   const releases: Dispose[] = []
   if (!owned) {
-    const canvas = renderer.domElement
     const lost = (cause: Event) => {
       if (binding.backend === 'webgl2') lose(cause)
     }
@@ -1137,7 +1353,7 @@ export function createCanvasBridge(
       return !stopped && !disposed && options.active()
     },
     get canvas() {
-      return usable() ? renderer.domElement : undefined
+      return usable() ? canvas : undefined
     },
     get renderer() {
       return usable() ? renderer : undefined
@@ -1183,10 +1399,7 @@ export function createCanvasBridge(
           'duplicate-managed',
           'The Tres Canvas already has a selected final render replacement.'
         )
-      if (
-        !nativeAuthority.renderMethod ||
-        renderer.render !== nativeAuthority.renderMethod
-      )
+      if (!ownsNativeRender())
         throw contextError(
           'unsupported-renderer',
           'A final render lease requires the observed public native renderer.render method, not an opaque host wrapper.'
@@ -1194,9 +1407,8 @@ export function createCanvasBridge(
       const lease: SelectedRenderLease = {
         owner,
         value,
-        renderMethod: nativeAuthority.renderMethod,
       }
-      retirePhysicalCompletions(nativeAuthority)
+      retirePhysicalCompletions()
       replacement = lease
       invalidate()
       let released = false
@@ -1205,7 +1417,7 @@ export function createCanvasBridge(
         released = true
         if (replacement !== lease) return
         replacement = undefined
-        retirePhysicalCompletions(lease)
+        retirePhysicalCompletions()
         invalidate()
       }
     },
@@ -1239,8 +1451,10 @@ export function createCanvasBridge(
     if (stopped) return
     stopped = true
     frameWanted = false
+    clearOutput()
+    recovery = undefined
     wasTemporal = false
-    if (owned) manager.loop.stop()
+    if (owned && manager.loop === loop) loop.stop()
   }
   function dispose(): void {
     if (disposed) return
@@ -1251,6 +1465,7 @@ export function createCanvasBridge(
     after?.off()
     sizeWatch()
     inputsWatch()
+    pauseWatch()
     bridgeScope.stop()
     detachHostState?.()
     for (const release of releases) release()
@@ -1258,7 +1473,7 @@ export function createCanvasBridge(
     animations.clear()
     frames.clear()
     environments.clear()
-    releaseNativeRender?.()
+    nativeObservation?.dispose()
     replacement = undefined
     if (owned) {
       if (manager.invalidate === trackInvalidation)

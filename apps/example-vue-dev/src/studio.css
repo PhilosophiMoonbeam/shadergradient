@@ -1,0 +1,109 @@
+/* Studio-local presentation; shared demos and SDK styles remain untouched. */
+:is(.vue-palette-studio, .journal, .journal-away) {
+  color-scheme: dark;
+}
+:is(.vue-palette-studio, .journal, .journal-away) .studio-field {
+  min-width: 0;
+}
+:is(.vue-palette-studio, .journal, .journal-away) :is(select, textarea, input) {
+  max-width: 100%;
+}
+:is(.vue-palette-studio, .journal)
+  :is(.palette-status, .journal-native-observations) {
+  overflow-wrap: anywhere;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+:is(.vue-palette-studio, .journal) .source-desk {
+  scroll-margin-top: 1rem;
+}
+@media (prefers-color-scheme: light) {
+  :is(.vue-palette-studio, .journal, .journal-away) {
+    color-scheme: light;
+    --studio-bg: #f6f3ec;
+    --studio-surface: #fffcf5;
+    --studio-raised: #e9e8dc;
+    --studio-line: #b9c2b5;
+    --studio-fg: #1d3028;
+    --studio-muted: #4d6155;
+    --studio-accent: #276b52;
+  }
+  :is(.journal, .journal-away) {
+    --studio-accent: #8a482a;
+  }
+  :is(.vue-palette-studio, .journal, .journal-away) .studio-badge {
+    background: var(--studio-raised);
+    border-color: var(--studio-line);
+    color: var(--studio-accent);
+  }
+  :is(.vue-palette-studio, .journal, .journal-away)
+    :is(
+      input[type='number'],
+      input[type='text'],
+      input[type='url'],
+      input[type='color'],
+      select,
+      textarea
+    ) {
+    background: #fffef9;
+    color: var(--studio-fg);
+    border-color: #8a9e8c;
+  }
+  :is(.vue-palette-studio, .journal, .journal-away) button {
+    background: #e5ecdf;
+    color: var(--studio-fg);
+    border-color: #8a9e8c;
+  }
+  :is(.vue-palette-studio, .journal, .journal-away) button:hover {
+    background: #d3e2ca;
+  }
+  :is(.vue-palette-studio, .journal, .journal-away) .studio-button {
+    color: #fff;
+    background: var(--studio-accent);
+  }
+  :is(.vue-palette-studio, .journal, .journal-away) .studio-note {
+    background: #e7eedf;
+    color: #345032;
+  }
+  :is(.vue-palette-studio, .journal, .journal-away) .studio-error {
+    background: #ffe8df;
+    color: #862d1c;
+  }
+  .journal
+    :is(
+      .journal-status,
+      .journal-color-inputs label,
+      .journal-preset-caption > span,
+      .journal-intro-links span
+    ) {
+    color: var(--studio-muted) !important;
+  }
+  :is(.journal, .journal-away) h1 em,
+  .journal .journal-intro-links a,
+  .journal .journal-control-label output,
+  .journal-away .journal-note-number {
+    color: var(--studio-accent) !important;
+  }
+  .journal :is(.journal-observation, .journal-navigation),
+  .journal-away :is(.journal-away-essay, .journal-away-end) {
+    border-color: var(--studio-line) !important;
+  }
+  .journal .journal-preset-selected {
+    border-color: var(--studio-accent) !important;
+    box-shadow: 0 0 0 1px var(--studio-accent) !important;
+  }
+  .vue-palette-studio {
+    --studio-accent: #276b52 !important;
+  }
+  :is(.journal, .journal-away) {
+    --studio-accent: #8a482a !important;
+  }
+}
+@media (max-width: 600px) {
+  :is(.vue-palette-studio, .journal) .studio-controls {
+    min-width: 0;
+  }
+  :is(.vue-palette-studio, .journal) .studio-panel-footer {
+    flex-wrap: wrap;
+  }
+}

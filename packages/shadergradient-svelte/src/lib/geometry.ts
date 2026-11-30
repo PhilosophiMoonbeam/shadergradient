@@ -1,9 +1,9 @@
+import type { MeshSettings } from '@shadergradient/core'
 import { IcosahedronGeometry, PlaneGeometry } from 'three'
 import type { BufferGeometry } from 'three'
-import type { ResolvedExternalSettings } from './types.js'
 
 export function createGeometry(
-  settings: Pick<ResolvedExternalSettings, 'type' | 'shader'>
+  settings: Pick<MeshSettings, 'type' | 'shader'>
 ): BufferGeometry {
   if (settings.type === 'sphere') return new IcosahedronGeometry(1, 64)
   const segments =

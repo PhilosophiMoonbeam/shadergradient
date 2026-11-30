@@ -1,5 +1,6 @@
-import type { GradientError } from '@shadergradient/svelte'
-import type { WebGLRenderer } from 'three'
+import type { GradientError, RendererState } from '@shadergradient/svelte'
+import type { GradientRenderer, RendererBackend } from '@shadergradient/three'
+import { isCommonRenderer, selectedBackend } from './renderer-observation'
 
 export type BindingMode = 'initialization' | 'render-path'
 export interface BindingSnapshot {
@@ -7,8 +8,12 @@ export interface BindingSnapshot {
   phase: 'loading' | 'initial-failure' | 'ready'
   failures: number
   rendererId: string | null
-  rendererDisposals: Record<string, number>
+  rendererDisposals: Record<string, number | null>
+  classicRendererDisposals: Record<string, number>
   hostAutoRender: boolean | null
+  backend: RendererBackend | null
+  rendererFamily: 'common' | 'classic' | null
+  rendererState: RendererState | null
 }
 export interface BindingFrame {
   sceneRenders: number
@@ -23,17 +28,19 @@ export interface BindingProbe {
   removeGradient(): Promise<void>
 }
 export interface BindingScene {
-  renderer: WebGLRenderer
+  renderer: GradientRenderer
   autoRender(): boolean
   setAutoRender(value: boolean): void
   frame(): Promise<BindingFrame>
 }
 
 export interface BindingController {
-  identity(renderer: WebGLRenderer): string
+  identity(renderer: GradientRenderer): string
   snapshot(): BindingSnapshot
   error(error: GradientError): void
-  disposed(renderer: WebGLRenderer): void
+  rendererState(state: RendererState): void
+  rendererReady(): boolean
+  disposed(renderer: GradientRenderer): void
   attach(scene: BindingScene): () => void
   completed(scene: BindingScene): void
   scene(): BindingScene
@@ -46,26 +53,29 @@ export function bindingMode(search: string): BindingMode | null {
   return mode === 'initialization' || mode === 'render-path' ? mode : null
 }
 export function createBindingController(mode: BindingMode): BindingController {
-  const identities = new WeakMap<WebGLRenderer, string>()
-  const failedRenderers = new WeakSet<WebGLRenderer>()
-  const rendererDisposals: Record<string, number> = {}
+  const identities = new WeakMap<GradientRenderer, string>()
+  const failedRenderers = new WeakSet<GradientRenderer>()
+  const rendererDisposals: Record<string, number | null> = {}
+  const classicRendererDisposals: Record<string, number> = {}
   let nextIdentity = 0
   let current: BindingScene | undefined
   let lastRendererId: string | null = null
   let phase: BindingSnapshot['phase'] = 'loading'
   let failures = 0
+  let rendererState: RendererState | null = null
   const attachments = new Set<{
     previous: string | null
     resolve(scene: BindingScene): void
     reject(error: Error): void
   }>()
 
-  function identity(renderer: WebGLRenderer) {
+  function identity(renderer: GradientRenderer) {
     let id = identities.get(renderer)
     if (!id) {
       id = `binding-renderer-${++nextIdentity}`
       identities.set(renderer, id)
-      rendererDisposals[id] = 0
+      rendererDisposals[id] = isCommonRenderer(renderer) ? null : 0
+      if (!isCommonRenderer(renderer)) classicRendererDisposals[id] = 0
     }
     return id
   }
@@ -79,7 +89,15 @@ export function createBindingController(mode: BindingMode): BindingController {
         failures,
         rendererId: lastRendererId,
         rendererDisposals: { ...rendererDisposals },
+        classicRendererDisposals: { ...classicRendererDisposals },
         hostAutoRender: current?.autoRender() ?? null,
+        backend: current ? selectedBackend(current.renderer) ?? null : null,
+        rendererFamily: current
+          ? isCommonRenderer(current.renderer)
+            ? 'common'
+            : 'classic'
+          : null,
+        rendererState,
       }
     },
     error(error: GradientError) {
@@ -90,8 +108,17 @@ export function createBindingController(mode: BindingMode): BindingController {
         waiter.reject(new Error(error.message, { cause: error }))
       attachments.clear()
     },
-    disposed(renderer: WebGLRenderer) {
-      rendererDisposals[identity(renderer)] += 1
+    rendererState(state) {
+      rendererState = state
+    },
+    rendererReady: () =>
+      mode === 'render-path' || rendererState?.status === 'ready',
+    disposed(renderer: GradientRenderer) {
+      const id = identity(renderer)
+      if (!isCommonRenderer(renderer)) {
+        classicRendererDisposals[id] += 1
+        rendererDisposals[id] = classicRendererDisposals[id]
+      }
       if (current?.renderer === renderer) current = undefined
     },
     attach(scene: BindingScene) {

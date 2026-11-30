@@ -387,6 +387,7 @@ export async function prepareModernSourceConsumer(argv) {
         'setProducer(name,{source:"A"|"B"})',
         'styleView(name,patch)',
         'setNativeTransparent(name,boolean)',
+        'armOutputTarget(name)',
         'probeConsumerThrow(name)',
         'probeReentrantView()',
         'versions()',
@@ -396,8 +397,13 @@ export async function prepareModernSourceConsumer(argv) {
               'drawIndependentHost()',
               'stopIndependentHost()',
               'probeHotCallbackTransition()',
+              'probeNativeFailure("rebind"|"layout",timeoutMs)',
+              'probePendingSourceUnmount(timeoutMs)',
             ]
-          : []),
+          : [
+              'probeWebGLRestoration(retainDemand,idleMs,timeoutMs) (forced webgl2)',
+              'probeVuePaintedViewRecovery(timeoutMs,idleMs)',
+            ]),
       ],
       inapplicable: [
         'Svelte rune-only native facade demand callback DOM probe: ' +
@@ -514,8 +520,6 @@ function createModernSourceRuntime(base, initial) {
     cause: null,
   }
   for (const view of Object.values(session.model.views)) view.style = {}
-  for (const [name, producer] of Object.entries(session.model.producers))
-    producer.source = name
   session.snapshot = () => {
     const result = snapshot()
     result.framework = fixtureFramework
@@ -621,11 +625,16 @@ function createModernSourceRuntime(base, initial) {
     'drawIndependentHost',
     'stopIndependentHost',
     'probeHotCallbackTransition',
+    'probePendingSourceUnmount',
   ]) {
     session[method] = (...args) => {
       if (!session.reactOps) throw Error('Actual React app has not mounted')
       return session.reactOps[method](...args)
     }
+  }
+  session.probeVuePaintedViewRecovery = (...args) => {
+    if (!session.vueOps) throw Error('Actual Vue app has not mounted')
+    return session.vueOps.probePaintedViewRecovery(...args)
   }
   session.teardown = async () => {
     const failures = []
@@ -687,15 +696,19 @@ const SourceScene = defineComponent({ props: ['runtime', 'name'], setup(props) {
 } })
 const Producer = defineComponent({ props: ['runtime', 'name', 'producer'], setup(props) {
   const runtime = props.runtime, name = props.name
-  let previousCanvas, canvas
-  const sourceError = error => runtime.report(error, 'actual Source ' + name + ' onError')
+  let previousCanvas, previousSource, canvas
   const duplicateError = error => runtime.report(error, 'actual duplicate Source onError')
   return () => {
     const producer = props.producer
     if (!producer.mounted) return null
     const source = markRaw(runtime.handles[producer.source])
-    if (previousCanvas !== producer.canvas) { previousCanvas = producer.canvas; canvas = { ...previousCanvas, onRendererState: runtime.callbacks.onRendererState, onError: runtime.callbacks.onError } }
-    return [h(Boundary, { key: 'primary', runtime, name }, { default: () => h(ShaderGradientSource, { 'data-source-producer': name, source, gradient: producer.gradient, canvas, width: producer.width, height: producer.height, pixelDensity: producer.pixelDensity, maxDimension: producer.maxDimension, onError: sourceError }, { default: () => h(SourceScene, { key: producer.source, runtime, name: producer.source }), fallback: ({ state }) => h('div', { 'data-source-producer-fallback': name, 'data-fallback': state.status }, state.status) }) }), producer.duplicate ? h(Boundary, { key: 'duplicate', runtime, name: 'duplicate-' + name }, { default: () => h(ShaderGradientSource, { 'data-source-duplicate': name, source, gradient: producer.gradient, canvas: producer.canvas, onError: duplicateError }) }) : null]
+    const owner = producer.source
+    if (previousCanvas !== producer.canvas || previousSource !== owner) {
+      previousCanvas = producer.canvas
+      previousSource = owner
+      canvas = { ...previousCanvas, onRendererState: state => runtime.producerState(owner, state), onError: error => runtime.producerError(owner, 'canvas', error) }
+    }
+    return [h(Boundary, { key: 'primary', runtime, name }, { default: () => h(ShaderGradientSource, { 'data-source-producer': name, source, gradient: producer.gradient, canvas, width: producer.width, height: producer.height, pixelDensity: producer.pixelDensity, maxDimension: producer.maxDimension, onError: error => runtime.producerError(owner, 'source', error) }, { default: () => h(SourceScene, { key: owner, runtime, name: owner }), fallback: ({ state }) => h('div', { 'data-source-producer-fallback': name, 'data-fallback': state.status }, state.status) }) }), producer.duplicate ? h(Boundary, { key: 'duplicate', runtime, name: 'duplicate-' + name }, { default: () => h(ShaderGradientSource, { 'data-source-duplicate': name, source, gradient: producer.gradient, canvas: producer.canvas, onError: duplicateError }) }) : null]
   }
 } })
 export const VueApp = defineComponent({ props: ['runtime'], setup(props) {
@@ -790,6 +803,68 @@ export const VueApp = defineComponent({ props: ['runtime'], setup(props) {
         }
         if (failures.length) throw new AggregateError(failures, 'Reentrant View probe cleanup failed')
       }
+    }, async probePaintedViewRecovery(timeoutMs, idleMs) {
+      const source = markRaw(createGradientSource({ label: 'caller-painted-View' }))
+      const container = document.createElement('div'), input = document.createElement('canvas')
+      container.style.cssText = 'position:fixed;left:0;top:800px;width:150px;height:90px'
+      document.body.append(container)
+      input.width = 64
+      input.height = 64
+      let token
+      return runtime.scopedSourceProbe(async () => {
+        const context = input.getContext('2d')
+        if (!context) throw Error('Caller-owned Canvas2D is unavailable')
+        const frame = { canvas: input, width: input.width, height: input.height, sequence: 0 }
+        const demand = [], publications = [], received = []
+        let invalidations = 0
+        const paint = color => {
+          context.fillStyle = color
+          context.fillRect(0, 0, frame.width, frame.height)
+          frame.sequence++
+          publications.push({ color, sequence: frame.sequence,
+            accepted: source.publishFrame(token, frame), generation: token.generation })
+        }
+        token = source.attachProducer({
+          onDemandChange(value) { demand.push({ ...value }) },
+          invalidate() { invalidations++ },
+        })
+        const marker = Object.assign(new Error('Deliberate caller producer error with reentrant painted recovery'), { code: 'renderer' })
+        render(h(ShaderGradientView, { source, style: { width: '100%', height: '100%' }, onError(error) {
+          received.push(error === marker)
+          if (error === marker && received.length === 1) paint('#0000ff')
+          else if (error !== marker) runtime.report(error, 'actual Vue painted View error')
+        } }, { fallback: ({ state }) => h('span', { 'data-paint-fallback': state.status }, state.status) }), container)
+        const facts = () => {
+          const canvas = container.querySelector('canvas')
+          const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+          const colors = { red: 0, blue: 0, other: 0 }
+          for (let offset = 0; offset < data.length; offset += 4) {
+            if (data[offset] === 255 && data[offset + 1] === 0 && data[offset + 2] === 0 && data[offset + 3] === 255) colors.red++
+            else if (data[offset] === 0 && data[offset + 1] === 0 && data[offset + 2] === 255 && data[offset + 3] === 255) colors.blue++
+            else colors.other++
+          }
+          return { state: { ...source.state }, demand: { ...source.demand }, colors,
+            width: canvas.width, height: canvas.height, invalidations, sequence: frame.sequence,
+            fallback: !!container.querySelector('[data-paint-fallback]'), png: canvas.toDataURL('image/png') }
+        }
+        await runtime.waitForProbe(() => source.demand.visibleViews === 1 && source.demand.pendingFrames > 0,
+          'real Vue View demands a caller canvas', timeoutMs)
+        paint('#ff0000')
+        await nextTick()
+        const before = facts(), demandStart = demand.length
+        const acceptedError = source.setProducerState(token, { status: 'error', error: marker })
+        const during = facts()
+        await nextTick()
+        await new Promise(resolve => setTimeout(resolve, idleMs))
+        return { before, during, after: facts(), acceptedError, publications, received,
+          original: { code: marker.code, message: marker.message, stack: marker.stack },
+          afterErrorDemand: demand.slice(demandStart), callerOwnedCanvas2D: true }
+      }, [
+        () => render(null, container),
+        () => { if (token) source.detachProducer(token) },
+        () => source.dispose(),
+        () => container.remove(),
+      ])
     } }
     hydrated.value = true
   })
@@ -886,6 +961,7 @@ import { WebGPURenderer, Scene, PerspectiveCamera, PCFShadowMap } from 'three/we
 import { ShaderGradientSource, ShaderGradientView, useGradientCanvas, createGradientSource } from '@shadergradient/react/webgpu'
 import { copySourceLoan } from './source-loan.js'
 const e = React.createElement
+const useBrowserLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect
 const settle = () => new Promise(resolve => setTimeout(resolve, 0))
 class Boundary extends React.Component {
   state = { failure: null }
@@ -901,7 +977,11 @@ function SourceScene({ runtime, name }) {
     const owned = runtime.makeObjects()
     const row = { name, setups: 1, cleanups: 0, rendererMatches: lifecycle.renderer === native.gl, sceneMatches: native.get().scene === native.scene }
     runtime.reactLifetime.scenes.push(row)
-    const detach = runtime.attach(name, { renderer: native.gl, scene: native.scene, camera: () => native.get().camera, invalidate: () => lifecycle.invalidate(), lifecycle, objects: owned })
+    const detach = runtime.attach(name, { renderer: native.gl, scene: native.scene, camera: () => native.get().camera,
+      invalidate: () => lifecycle.invalidate(), advance: () => {
+        const active = native.get()
+        active.advance(active.clock.elapsedTime, false)
+      }, lifecycle, objects: owned })
     setObjects(owned)
     runtime.reactSceneLifecycles.set(name, lifecycle)
     return () => { row.cleanups++; if (runtime.reactSceneLifecycles.get(name) === lifecycle) runtime.reactSceneLifecycles.delete(name); detach(); owned.dispose() }
@@ -916,9 +996,9 @@ function receiveHotError(runtime, name, channel, revision, failure) {
   runtime.report(failure, 'actual React hot callback ' + name + ' ' + channel + ' ' + (revision === 0 ? 'A' : 'B'))
   runtime.adapter.render?.()
 }
-function CallbackCommitParent({ runtime, children }) {
+function CallbackCommitParent({ runtime, viewCommitSource, children }) {
   const hot = runtime.reactHotCallbacks
-  useLayoutEffect(() => {
+  useBrowserLayoutEffect(() => {
     if (!hot.armed || hot.revision !== 1) return
     const lifecycle = runtime.reactSceneLifecycles.get('A')
     if (!lifecycle) throw Error('Actual retained Source scene lifecycle is unavailable')
@@ -927,17 +1007,26 @@ function CallbackCommitParent({ runtime, children }) {
     hot.reports++
     lifecycle.reportError(hot.failure)
   }, [runtime, hot.revision])
+  useBrowserLayoutEffect(() => {
+    const fail = runtime.reactViewCommit
+    runtime.reactViewCommit = undefined
+    fail?.()
+  }, [runtime, viewCommitSource])
   return children
 }
 function Producer({ runtime, name, producer }) {
   const hot = runtime.reactHotCallbacks, revision = hot.active && name === 'A' ? hot.revision : null
-  const canvas = useMemo(() => ({ ...producer.canvas, onRendererState: runtime.callbacks.onRendererState, onError: revision === null ? runtime.callbacks.onError : failure => receiveHotError(runtime, name, 'canvas', revision, failure) }), [producer.canvas, runtime, name, revision])
-  const sourceError = useMemo(() => revision === null ? error => runtime.report(error, 'actual Source ' + name + ' onError') : failure => receiveHotError(runtime, name, 'source', revision, failure), [runtime, name, revision])
+  const owner = producer.source
+  const canvas = useMemo(() => ({ ...producer.canvas,
+    onRendererState: state => runtime.producerState(owner, state),
+    onError: revision === null ? failure => runtime.producerError(owner, 'canvas', failure) : failure => receiveHotError(runtime, name, 'canvas', revision, failure),
+  }), [producer.canvas, runtime, name, owner, revision])
+  const sourceError = useMemo(() => revision === null ? failure => runtime.producerError(owner, 'source', failure) : failure => receiveHotError(runtime, name, 'source', revision, failure), [runtime, name, owner, revision])
   if (!producer.mounted) return null
   const source = runtime.handles[producer.source]
   const fallback = state => e('div', { 'data-source-producer-fallback': name, 'data-fallback': state.status }, state.status)
   return e(React.Fragment, null,
-    e(Boundary, { key: 'primary', runtime, name }, e(ShaderGradientSource, { 'data-source-producer': name, source, gradient: producer.gradient, canvas, width: producer.width, height: producer.height, pixelDensity: producer.pixelDensity, maxDimension: producer.maxDimension, onError: sourceError, fallback }, e(SourceScene, { key: producer.source, runtime, name: producer.source }))),
+    e(Boundary, { key: 'primary', runtime, name }, e(ShaderGradientSource, { 'data-source-producer': name, 'data-source-owner': owner, source, gradient: producer.gradient, canvas, width: producer.width, height: producer.height, pixelDensity: producer.pixelDensity, maxDimension: producer.maxDimension, onError: sourceError, fallback }, e(SourceScene, { key: owner, runtime, name: owner }))),
     producer.duplicate ? e(Boundary, { key: 'duplicate', runtime, name: 'duplicate-' + name }, e(ShaderGradientSource, { 'data-source-duplicate': name, source, gradient: producer.gradient, canvas: producer.canvas, width: producer.width, height: producer.height, onError: error => runtime.report(error, 'actual duplicate Source onError'), fallback: state => e('div', { 'data-source-duplicate-fallback': name, 'data-fallback': state.status }, state.status) })) : null)
 }
 function ViewSurface({ runtime, name, index, view }) {
@@ -945,7 +1034,7 @@ function ViewSurface({ runtime, name, index, view }) {
   useEffect(() => { if (view.mounted && node.current) { const lease = runtime.observeView(node.current, name); return () => lease.destroy() } }, [runtime, name, view.mounted])
   if (!view.mounted) return null
   return e('div', { ref: node, 'data-source-view': name, 'data-source-binding': view.source, style: { position: 'fixed', left: view.visible ? (index % 2) * 500 + 'px' : '-100000px', top: view.visible ? 10 + Math.floor(index / 2) * 330 + 'px' : '0', width: view.width + 'px', height: view.height + 'px', pointerEvents: 'none', zIndex: 1 } },
-    e(ShaderGradientView, { source: runtime.handles[view.source], pixelDensity: view.pixelDensity, maxDimension: view.maxDimension, 'data-modern-view': name, style: { width: '100%', height: '100%', ...view.style }, onError: error => runtime.report(error, 'actual View ' + name + ' onError'), fallback: state => e('div', { 'data-source-fallback': name, 'data-fallback': state.status }, state.status) }))
+    e(ShaderGradientView, { source: runtime.handles[view.source], pixelDensity: view.pixelDensity, maxDimension: view.maxDimension, 'data-modern-view': name, style: { width: '100%', height: '100%', ...view.style }, onError: error => runtime.viewError(name, view.source, error), fallback: state => e('div', { 'data-source-fallback': name, 'data-fallback': state.status }, state.status) }))
 }
 function makeOperations(runtime) {
   let host = null
@@ -967,6 +1056,62 @@ function makeOperations(runtime) {
       while ((hot.rows.length < firstError + 2 || !document.querySelector('[data-react-hot-callback="source"]')) && performance.now() < deadline) await settle()
       const rows = hot.rows.slice(firstError), after = runtime.snapshot()
       return { explicitLifecycleReportOnly: true, nativeGPUErrorClaim: false, reports: hot.reports, original: { message: hot.cause.message, stack: hot.cause.stack }, before, committedBeforeReport: hot.transition, after, rows, ui: [...document.querySelectorAll('[data-react-hot-callback]')].map(node => ({ channel: node.dataset.reactHotCallback, handler: node.dataset.handler, calls: Number(node.dataset.calls), text: node.textContent })), expectedErrorIndices: runtime.hotCallbackErrorIndices(hot.failure, hot.cause) }
+    },
+    async probePendingSourceUnmount(timeoutMs) {
+      const source = runtime.handles.A
+      const container = document.createElement('div')
+      document.body.append(container)
+      const root = createDOMRoot(container)
+      let removed = false, pending, visible, token, receipt
+      return runtime.scopedSourceProbe(async () => {
+        flushSync(() => runtime.setProducer('A', { mounted: false }))
+        if (source.state.status !== 'absent') throw Error('Canonical A reservation remains after true component removal')
+        runtime.holdSourceInitialization()
+        pending = runtime.requestFrame('A')
+        const producer = { ...runtime.model.producers.A, mounted: true }
+        flushSync(() => root.render(e(Producer, { runtime, name: 'A', producer })))
+        await runtime.waitForProbe(() => {
+          const s = runtime.snapshot()
+          return s.native.renderers.length === 1 && s.native.renderers[0].initResolved === 1 &&
+            s.native.states.at(-1)?.status === 'initializing'
+        }, 'real native init success still held before owner completion', timeoutMs)
+        const held = runtime.snapshot()
+        runtime.setRetiringReservation(() => {
+          if (receipt) return
+          receipt = { stateBeforeClaim: { ...source.state }, demand: [], invalidations: 0, noRootCanvas: !container.querySelector('canvas') }
+          token = source.attachProducer({
+            invalidate() { receipt.invalidations++ },
+            onDemandChange(demand) { receipt.demand.push({ ...demand }) },
+          })
+          receipt.claimedGeneration = token.generation
+        })
+        try { flushSync(() => root.unmount()); removed = true }
+        finally { runtime.setRetiringReservation(undefined) }
+        const afterUnmount = runtime.snapshot()
+        if (token) source.detachProducer(token)
+        token = undefined
+        visible = source.attachView(true)
+        flushSync(() => {
+          runtime.setProducer('A', { mounted: true })
+          runtime.setView('wide', { visible: true })
+        })
+        runtime.releaseSourceInitialization()
+        await runtime.waitForProbe(() => {
+          const s = runtime.snapshot()
+          return s.native.renderers[0].disposeSettled === 1 &&
+            s.handles.A.state.status === 'ready' && s.handles.A.demand.pendingFrames === 0 &&
+            s.views.wide.copies > 0 && !s.views.wide.fallbackVisible
+        }, 'replacement real Source output and canceled A native disposal', timeoutMs)
+        return { held, afterUnmount, receipt, after: runtime.snapshot(), pending }
+      }, [
+        () => runtime.setRetiringReservation(undefined),
+        () => runtime.releaseSourceInitialization(),
+        () => { if (!removed) flushSync(() => root.unmount()) },
+        () => { if (token) source.detachProducer(token) },
+        () => { if (pending !== undefined) runtime.cancelRequest(pending) },
+        () => visible?.release(),
+        () => container.remove(),
+      ])
     },
     async startIndependentHost() {
       if (host) throw Error('Independent caller host already exists')
@@ -1090,6 +1235,12 @@ export function ReactApp({ runtime }) {
     runtime.reactLifetime.setups++
     runtime.adapter.render = rerender
     runtime.adapter.flush = settle
+    runtime.adapter.commit = flushSync
+    runtime.adapter.failDuringViewCommit = (fail) => {
+      runtime.reactViewCommit = fail
+      try { flushSync(() => runtime.setView('wide', { source: 'B' })) }
+      finally { runtime.reactViewCommit = undefined }
+    }
     runtime.reactOps = makeOperations(runtime)
     setMounted(true)
     runtime.ssr.hydrated = runtime.reactMount.kind === 'hydrate'
@@ -1098,6 +1249,8 @@ export function ReactApp({ runtime }) {
       runtime.reactOps = null
       runtime.adapter.render = undefined
       runtime.adapter.flush = undefined
+      runtime.adapter.commit = undefined
+      runtime.adapter.failDuringViewCommit = undefined
     }
   }, [runtime])
   const model = runtime.model
@@ -1109,7 +1262,7 @@ export function ReactApp({ runtime }) {
     }),
     ...['A', 'B'].map(name => {
       const producer = e(Producer, { key: name, runtime, name, producer: model.producers[name] })
-      return name === 'A' && runtime.reactHotCallbacks.active ? e(CallbackCommitParent, { key: name, runtime }, producer) : producer
+      return name === 'A' ? e(CallbackCommitParent, { key: name, runtime, viewCommitSource: model.views.wide.source }, producer) : producer
     }),
     ...['wide', 'tall', 'independent', 'late'].map((name, index) => e(ViewSurface, { key: name, runtime, name, index, view: model.views[name] })),
     ...['source', 'canvas'].map(channel => {

@@ -34,15 +34,18 @@ import {
   dirname,
   isAbsolute,
   join,
+  parse,
   relative,
   resolve,
   delimiter,
+  sep,
 } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { finished } from 'node:stream/promises'
 import {
   assertFrameworkArtifacts,
   assertFrameworkRetirement,
+  assertPackedCanvas,
   frameworkConsumerCells,
   frameworkPackageDirectories,
   pinPackedManifest,
@@ -66,6 +69,7 @@ const excluded = new Set([
   'dist-webgpu',
   'build',
   '.svelte-kit',
+  '.turbo',
   '.git',
   '.sprint-lifecycle-support',
   ...Object.keys(starterSourceReferenceFiles),
@@ -324,6 +328,43 @@ function absolute(path, name) {
   assert.ok(isAbsolute(path), `${name} must be absolute`)
   return resolve(path)
 }
+
+// An exclusive open protects the leaf, not its ancestors. An absent suffix
+// is allowed only while claiming a fresh output path.
+async function assertPlainDestination(path, leaf, allowMissing, cancellation) {
+  let current = parse(path).root
+  const parts = path.slice(current.length).split(sep).filter(Boolean)
+  for (const [index, part] of parts.entries()) {
+    current = join(current, part)
+    cancellation?.check()
+    const probe = async () => {
+      try {
+        return await lstat(current)
+      } catch (error) {
+        if (allowMissing && error.code === 'ENOENT') return undefined
+        throw error
+      }
+    }
+    const info = await (cancellation
+      ? cancellation.trackFilesystem(probe)
+      : probe())
+    cancellation?.check()
+    if (!info) return
+    assert.ok(!info.isSymbolicLink(), `Symlink ownership boundary: ${current}`)
+    if (index + 1 < parts.length || leaf === 'directory')
+      assert.ok(info.isDirectory(), `Expected a directory: ${current}`)
+    else if (leaf === 'file')
+      assert.ok(info.isFile(), `Expected a plain file: ${current}`)
+    else
+      assert.fail(
+        'Refusing to overwrite an existing manifest; use --reuse-manifest or a fresh owned destination'
+      )
+  }
+  assert.ok(
+    parts.length || leaf === 'directory',
+    `Invalid destination: ${path}`
+  )
+}
 async function exists(path, cancellation) {
   cancellation?.check()
   try {
@@ -397,7 +438,9 @@ const consumerInputFilter = (path) =>
   !path
     .split('/')
     .some((name) =>
-      ['node_modules', 'dist', 'build', '.svelte-kit'].includes(name)
+      ['node_modules', 'dist', 'dist-server', 'build', '.svelte-kit'].includes(
+        name
+      )
     )
 async function assertFiles(root, files, cancellation) {
   const { readFile } = cancellation?.fs ?? rawFilesystem
@@ -531,6 +574,7 @@ async function inputIdentity(cancellation) {
     'tests/svelte/package-consumers.mjs',
     'tests/svelte/installed-peers.mjs',
     'tests/parity/package-consumers.mjs',
+    'tests/parity/canvas-smoke.mjs',
     'tests/parity/native-retirement-fixtures.mjs',
     'tests/parity/starter-handoff.mjs',
     'tests/parity/original-starters.mjs',
@@ -1406,27 +1450,17 @@ async function pack(ctx, kind) {
     buildGraphs,
   }
 }
-export async function copySources(
-  source,
-  destination,
-  cancellation,
-  { includeSourceReferences = false } = {}
-) {
+export async function copySources(source, destination, cancellation) {
   const { cp } = cancellation?.fs ?? rawFilesystem
-  // Only ORIGINAL starter staging keeps root references for byte-verified archival.
-  const filter = (path) =>
-    (includeSourceReferences &&
-      Object.hasOwn(starterSourceReferenceFiles, path)) ||
-    sourceFilter(path)
   await cp(source, destination, {
     recursive: true,
     dereference: false,
     filter: (path) => {
       cancellation?.check()
-      return filter(relative(source, path))
+      return sourceFilter(relative(source, path))
     },
   })
-  await inventory(destination, filter, cancellation)
+  await inventory(destination, sourceFilter, cancellation)
 }
 async function installedPackage(root, name, cancellation) {
   const { realpath } = cancellation?.fs ?? rawFilesystem
@@ -1765,7 +1799,7 @@ else if (mode === 'production') {
     // Vite 8 uses Rolldown; the genuine Vite 7 lower peer keeps Rollup.
     // These additional HTML inputs belong only to this client build, never SSR/Kit.
     const options = vite.version.startsWith('8.') ? 'rolldownOptions' : 'rollupOptions'
-    await build({ plugins: [graphPlugin()], mode: 'production', build: { [options]: { input: ['index.html', ...entries].map((entry) => resolve(root, entry)) } } })
+    await build({ plugins: [graphPlugin()], mode: 'production', build: { sourcemap: true, [options]: { input: ['index.html', ...entries].map((entry) => resolve(root, entry)) } } })
   }
   assert.ok(graph.length, 'Production build emitted no real module graph')
   report = { graph }
@@ -2555,6 +2589,9 @@ export async function loadPreparedNativeConsumers(manifestPath, options = {}) {
 async function loadWithCancellation(manifestPath, cancellation) {
   const { readFile } = cancellation.fs
   const path = absolute(manifestPath, 'manifestPath')
+  const checkoutRoot = await cancellation.fs.realpath(checkout)
+  assert.ok(!inside(checkoutRoot, path), 'Manifest must be outside checkout')
+  await assertPlainDestination(path, 'file', false, cancellation)
   const prepared = await json(path, cancellation)
   assert.equal(
     prepared.schemaVersion,
@@ -2567,14 +2604,26 @@ async function loadWithCancellation(manifestPath, cancellation) {
     'Manifest was relocated without its identity'
   )
   const root = absolute(prepared.artifactRoot, 'artifactRoot')
+  assert.equal(
+    prepared.artifactRoot,
+    root,
+    'Artifact root identity is not canonical'
+  )
   assert.ok(
-    !inside(checkout, root) && !inside(root, checkout),
+    !inside(checkoutRoot, root) && !inside(root, checkoutRoot),
     'Artifact root must be disjoint from checkout'
   )
-  assert.equal(
-    (await json(join(root, marker), cancellation)).owner,
-    owner,
-    'Artifact ownership marker mismatch'
+  const markerPath = join(root, marker)
+  await assertPlainDestination(markerPath, 'file', false, cancellation)
+  const ownership = await json(markerPath, cancellation)
+  assert.deepEqual(
+    {
+      owner: ownership.owner,
+      artifactRoot: ownership.artifactRoot,
+      manifestPath: ownership.manifestPath,
+    },
+    { owner, artifactRoot: root, manifestPath: path },
+    'Artifact ownership marker mismatch for exact root/manifest pair'
   )
   assert.equal(prepared.resources.owner, owner)
   assert.deepEqual(
@@ -2736,6 +2785,17 @@ async function loadWithCancellation(manifestPath, cancellation) {
     if (spec.kind === 'plain') await assertNativeRetirement(cell, cancellation)
     else if (spec.entry)
       await assertFrameworkRetirement(cell, { inventory }, cancellation)
+    await assertPackedCanvas(
+      cell,
+      {
+        root,
+        toolchain: prepared.evidence.controller,
+        prefix: prepared.consumers[0].evidence.isolation.prefix,
+      },
+      prepared.packages,
+      { checkout, inventory, json, sandbox },
+      cancellation
+    )
     for (const [name, item] of Object.entries(cell.artifacts)) {
       if (
         !item ||
@@ -3036,14 +3096,32 @@ async function prepareWithCancellation(options, cancellation) {
   const artifactRoot = options.artifactRoot
     ? absolute(options.artifactRoot, 'artifactRoot')
     : join('/var/tmp', 'shadergradient-native-f26-' + randomUUID())
+  const manifestPath = options.manifestPath
+    ? absolute(options.manifestPath, 'manifestPath')
+    : join(artifactRoot, 'prepared-native-consumers.json')
+  const checkoutRoot = await cancellation.fs.realpath(checkout)
   assert.ok(
-    !inside(checkout, artifactRoot) && !inside(artifactRoot, checkout),
+    !inside(checkoutRoot, artifactRoot) && !inside(artifactRoot, checkoutRoot),
     'Artifact root must be outside checkout discovery'
   )
   assert.ok(
     !['/', '/tmp', '/var/tmp', homedir()].includes(artifactRoot),
     'Refusing unscoped artifact root'
   )
+  assert.ok(
+    !inside(checkoutRoot, manifestPath),
+    'Do not write preparation evidence over checkout files'
+  )
+  assert.ok(
+    !inside(manifestPath, artifactRoot),
+    'Manifest cannot contain the artifact root'
+  )
+  assert.ok(
+    !inside(join(artifactRoot, marker), manifestPath),
+    'Manifest cannot replace or descend into the ownership marker'
+  )
+  await assertPlainDestination(artifactRoot, 'directory', true, cancellation)
+  await assertPlainDestination(manifestPath, 'absent', true, cancellation)
   await cancellation.step(() => mkdir(artifactRoot, { recursive: true }))
   assert.equal(
     await cancellation.step(() => realpath(artifactRoot)),
@@ -3054,17 +3132,6 @@ async function prepareWithCancellation(options, cancellation) {
     (await cancellation.step(() => readdir(artifactRoot))).length,
     0,
     'Fresh preparation requires an empty owned artifact root; use --reuse-manifest for prepared artifacts'
-  )
-  const manifestPath = options.manifestPath
-    ? absolute(options.manifestPath, 'manifestPath')
-    : join(artifactRoot, 'prepared-native-consumers.json')
-  assert.ok(
-    !inside(checkout, manifestPath),
-    'Do not write preparation evidence over checkout files'
-  )
-  assert.ok(
-    !(await exists(manifestPath, cancellation)),
-    'Refusing to overwrite an existing manifest; use --reuse-manifest or a fresh owned destination'
   )
   const resources = {
     owner,
@@ -3257,8 +3324,15 @@ async function prepareWithCancellation(options, cancellation) {
       },
       resources,
     }
+    await assertPlainDestination(manifestPath, 'absent', true, cancellation)
     await cancellation.step(() =>
       mkdir(dirname(manifestPath), { recursive: true })
+    )
+    await assertPlainDestination(
+      dirname(manifestPath),
+      'directory',
+      false,
+      cancellation
     )
     const serialized = JSON.stringify(prepared, null, 2) + '\n'
     cancellation.check()
@@ -3307,7 +3381,10 @@ async function prepareWithCancellation(options, cancellation) {
     // EEXIST never sets this flag and must never remove the caller's file.
     if (manifestOwned) {
       try {
-        await cancellation.trackFilesystem(() => rm(manifestPath))
+        await cancellation.trackFilesystem(async () => {
+          await assertPlainDestination(manifestPath, 'file', false)
+          await rm(manifestPath)
+        })
         cancellation.ledger.retainedArtifacts.delete(manifestPath)
       } catch (cleanupError) {
         cancellation.cleanupFailure(cleanupError)

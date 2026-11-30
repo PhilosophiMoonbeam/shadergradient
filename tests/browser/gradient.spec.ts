@@ -1,7 +1,18 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { PNG } from 'pngjs'
 
-test('mounts and remounts without Vue lifecycle warnings', async ({ page }) => {
+function pauseControl(page: Page, modernStarter: boolean) {
+  return page.getByRole('checkbox', {
+    name: modernStarter ? 'Run temporal work' : 'Pause animation',
+    exact: true,
+  })
+}
+
+test('mounts and remounts without Vue lifecycle warnings', async ({
+  page,
+}, info) => {
+  const modernStarter =
+    info.project.metadata.integrationServer === 'vue-standalone'
   const warnings: string[] = []
   page.on('console', (message) => {
     if (
@@ -13,7 +24,7 @@ test('mounts and remounts without Vue lifecycle warnings', async ({ page }) => {
   })
   await page.goto('/')
   await expect(page.locator('canvas').first()).toBeVisible()
-  await page.getByRole('checkbox', { name: 'Pause animation' }).check()
+  await pauseControl(page, modernStarter).setChecked(!modernStarter)
   const wrapper = page
     .locator('div[aria-hidden="true"]')
     .filter({ has: page.locator('canvas') })
@@ -22,15 +33,39 @@ test('mounts and remounts without Vue lifecycle warnings', async ({ page }) => {
     element.setAttribute('data-lifecycle-check', '')
     ;(element as HTMLElement).style.marginTop = '200vh'
   })
-  await expect(page.locator('canvas')).toHaveCount(0)
-  await page.locator('[data-lifecycle-check]').evaluate((element) => {
-    ;(element as HTMLElement).style.marginTop = ''
-  })
-  await expect(page.locator('canvas').first()).toBeVisible()
+  const watched = page.locator('[data-lifecycle-check]')
+  if (modernStarter) {
+    // The standalone starter opts out of visibility-based unmount. Its real
+    // consumer teardown must retire the offscreen canvas anyway.
+    await expect(watched).not.toBeInViewport()
+    await expect(watched.locator('canvas')).toHaveCount(1)
+    await page.evaluate(async () => {
+      const starter = (
+        window as Window & {
+          packedGradientStarter: { unmount(): Promise<unknown> }
+        }
+      ).packedGradientStarter
+      await starter.unmount()
+    })
+    await expect(page.locator('canvas')).toHaveCount(0)
+    await page.reload()
+    await expect(page.locator('canvas').first()).toBeVisible()
+  } else {
+    // Other preview canvases remain mounted; only the displaced owner retires.
+    await expect(watched.locator('canvas')).toHaveCount(0)
+    await watched.evaluate((element) => {
+      ;(element as HTMLElement).style.marginTop = ''
+    })
+    await expect(watched.locator('canvas')).toBeVisible()
+  }
   expect(warnings).toEqual([])
 })
 
-test('renders an animated gradient and supports pause', async ({ page }) => {
+test('renders an animated gradient and supports pause', async ({
+  page,
+}, info) => {
+  const modernStarter =
+    info.project.metadata.integrationServer === 'vue-standalone'
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
   page.on('console', (message) => {
@@ -53,10 +88,9 @@ test('renders an animated gradient and supports pause', async ({ page }) => {
   await expect
     .poll(async () => (await canvas.screenshot()).equals(initial))
     .toBe(false)
-  await page.getByRole('checkbox', { name: 'Pause animation' }).check()
-  await expect(
-    page.getByRole('checkbox', { name: 'Pause animation' })
-  ).toBeChecked()
+  const pause = pauseControl(page, modernStarter)
+  await pause.setChecked(!modernStarter)
+  await expect(pause).toBeChecked({ checked: !modernStarter })
   await page.evaluate(
     () =>
       new Promise<void>((resolve) =>

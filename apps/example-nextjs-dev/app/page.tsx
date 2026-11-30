@@ -42,6 +42,23 @@ const homeCameraView: CameraView = {
   cDistance: 4.7,
   cameraZoom: 4.2,
 }
+const minPreviewMagnification = 0.5
+const maxPreviewMagnification = 1.5
+const previewZoomSpeed = 0.5
+
+// Fiber exposes the active controller as an EventDispatcher; the SDK installs
+// camera-controls. Use only that controller's public camera and input settings.
+type PreviewControls = {
+  readonly camera: object
+  readonly azimuthAngle: number
+  readonly polarAngle: number
+  readonly distance: number
+  minZoom: number
+  maxZoom: number
+  minDistance: number
+  maxDistance: number
+  dollySpeed: number
+}
 
 const geometries: { value: Geometry; label: string; description: string }[] = [
   {
@@ -194,7 +211,10 @@ function GlassSubject({
     (state) => state.size.width / Math.max(state.size.height, 1)
   )
   const get = useThree((state) => state.get)
-  const fit = Math.min(1, aspect / 1.15)
+  const rootControls = useThree((state) => state.controls)
+  const camera = useThree((state) => state.camera)
+  const canvas = useThree((state) => state.gl.domElement)
+  const fit = aspect > 0 ? Math.min(1, aspect / 1.15) : 1
   const colors = tints[tint].colors
   const isSphere = geometry === 'sphere'
   const [cameraView, setCameraView] = useState(homeCameraView)
@@ -205,17 +225,48 @@ function GlassSubject({
     setCameraView(cameraReset)
   }, [cameraReset])
 
+  useLayoutEffect(() => {
+    const controls = rootControls as unknown as PreviewControls | null
+    if (!controls || controls.camera !== camera) return
+
+    const limits = isSphere
+      ? {
+          minZoom: homeCameraView.cameraZoom * fit * minPreviewMagnification,
+          maxZoom: homeCameraView.cameraZoom * fit * maxPreviewMagnification,
+        }
+      : {
+          minDistance:
+            homeCameraView.cDistance / (fit * maxPreviewMagnification),
+          maxDistance:
+            homeCameraView.cDistance / (fit * minPreviewMagnification),
+        }
+    const { minZoom, maxZoom, minDistance, maxDistance, dollySpeed } = controls
+    Object.assign(controls, limits)
+
+    // The SDK sets a generic speed on declarative camera edits. Calibrate it
+    // before each native zoom gesture without replacing the controller or its
+    // wheel/drag behavior, projection updates, scheduling or rest notification.
+    const tuneZoom = (event: WheelEvent | PointerEvent) => {
+      if (event.type === 'wheel' || ('button' in event && event.button === 1))
+        controls.dollySpeed = previewZoomSpeed
+    }
+    canvas.addEventListener('wheel', tuneZoom, true)
+    canvas.addEventListener('pointerdown', tuneZoom, true)
+    return () => {
+      canvas.removeEventListener('wheel', tuneZoom, true)
+      canvas.removeEventListener('pointerdown', tuneZoom, true)
+      Object.assign(controls, { minZoom, maxZoom, minDistance, maxDistance })
+      if (controls.dollySpeed === previewZoomSpeed)
+        controls.dollySpeed = dollySpeed
+    }
+  }, [camera, canvas, fit, isSphere, rootControls])
+
   // SDK rest notifications round angles for UI display. Preserve the actual
   // public root controller's unrounded pose so even a sub-degree orbit changes
   // the controlled props, and Reset view can restore the real home pose.
   const trackCamera = useCallback(() => {
     const state = get()
-    const controls = state.controls as unknown as {
-      readonly camera: typeof state.camera
-      readonly azimuthAngle: number
-      readonly polarAngle: number
-      readonly distance: number
-    } | null
+    const controls = state.controls as unknown as PreviewControls | null
     if (!controls || controls.camera !== state.camera) return
     const zoom =
       'zoom' in state.camera && typeof state.camera.zoom === 'number'
@@ -489,7 +540,7 @@ export default function Home() {
                   +
                 </span>{' '}
                 Drag to orbit <span className={styles.footerDivider}>·</span>{' '}
-                Scroll to zoom
+                {`Scroll to zoom (${minPreviewMagnification}–${maxPreviewMagnification}×)`}
               </p>
               <button
                 type='button'

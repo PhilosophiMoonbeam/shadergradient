@@ -1,3 +1,4 @@
+import { flushSync as flushFiberSync } from '@react-three/fiber'
 import type { RootState } from '@react-three/fiber'
 import { getRendererBackend } from '@shadergradient/three'
 import type {
@@ -198,7 +199,7 @@ function instrument<T extends object, K extends keyof T>(
   }
 }
 
-/** Public native-object observations. A renderer loan never escapes its callback;
+/** Native-object observations. A renderer loan never escapes its callback;
  * only primitive final-output/publication/copy receipts survive that stack. */
 export class ReactLabMeasurement {
   request: LabRequest
@@ -1231,77 +1232,77 @@ export class ReactLabMeasurement {
         }
       })
     const measurement = this
-    const render = renderer.render
-    let depth = 0
-    const measuredRender: typeof renderer.render = function (
-      this: WebGPURenderer,
-      object,
-      camera
-    ) {
-      measurement.increment('actualRendererCalls')
-      const output =
-        depth === 0 &&
-        this.getRenderTarget() === null &&
-        this.getOutputRenderTarget() === null
-      const path =
-        object === scene
-          ? 'direct'
-          : 'isQuadMesh' in object && object.isQuadMesh === true
-            ? 'grain'
-            : null
-      const revision = measurement.request.revision
-      const revoked = measurement.requestedDisposal || !record.attached
-      const layout =
-        output && path !== null && measurement.matchesLayout(record)
-      const calls = this.info.render.calls
-      if (output && path) {
-        record.pending = null
-        measurement.increment(
-          path === 'direct' ? 'selectedDirect' : 'selectedGrain'
-        )
-        if (measurement.request.mode === 'source') {
-          measurement.final = null
-          measurement.receipt = null
-        }
+    if (lifecycle) {
+      // In pinned Three r186.1, both render() and renderAsync() reach this
+      // synchronous delegate. Observe its return before SDK publication without
+      // replacing the public render slot held by the SDK's native lease.
+      const native = renderer as WebGPURenderer & {
+        _renderScene(
+          this: WebGPURenderer,
+          ...args: [
+            ...Parameters<WebGPURenderer['render']>,
+            useFrameBufferTarget?: boolean,
+          ]
+        ): unknown
       }
-      depth++
-      try {
-        const result = render.call(this, object, camera)
-        if (
-          output &&
-          path &&
-          getRendererBackend(this) &&
-          this.info.render.calls > calls &&
+      const renderScene = native._renderScene
+      let depth = 0
+      const measuredRender: typeof renderScene = function (...args) {
+        // Three's internal output conversion belongs to the enclosing render.
+        if (args[2] === false) return renderScene.apply(this, args)
+        measurement.increment('actualRendererCalls')
+        const output =
+          depth === 0 &&
           this.getRenderTarget() === null &&
           this.getOutputRenderTarget() === null
-        ) {
-          if (revoked || !record.attached || measurement.requestedDisposal)
-            measurement.lateFrames++
-          else {
-            record.pending = path
-            record.revision = revision
-            record.layoutAtEntry = layout
+        const [object] = args
+        const path =
+          object === scene
+            ? 'direct'
+            : 'isQuadMesh' in object && object.isQuadMesh === true
+              ? 'grain'
+              : null
+        const revision = measurement.request.revision
+        const revoked = measurement.requestedDisposal || !record.attached
+        const layout =
+          output && path !== null && measurement.matchesLayout(record)
+        const calls = this.info.render.calls
+        if (output && path) {
+          record.pending = null
+          measurement.increment(
+            path === 'direct' ? 'selectedDirect' : 'selectedGrain'
+          )
+          if (measurement.request.mode === 'source') {
+            measurement.final = null
+            measurement.receipt = null
           }
         }
-        return result
-      } finally {
-        depth--
+        depth++
+        try {
+          const result = renderScene.apply(this, args)
+          if (
+            output &&
+            path &&
+            getRendererBackend(this) &&
+            this.info.render.calls > calls &&
+            this.getRenderTarget() === null &&
+            this.getOutputRenderTarget() === null
+          ) {
+            if (revoked || !record.attached || measurement.requestedDisposal)
+              measurement.lateFrames++
+            else {
+              record.pending = path
+              record.revision = revision
+              record.layoutAtEntry = layout
+            }
+          }
+          return result
+        } finally {
+          depth--
+        }
       }
-    }
-    if (lifecycle)
-      record.restore.push(instrument(renderer, 'render', measuredRender))
-    const renderAsync = renderer.renderAsync
-    const measuredAsync: typeof renderer.renderAsync = function (
-      this: WebGPURenderer,
-      object,
-      camera
-    ) {
-      measurement.increment('actualRendererCalls')
-      return renderAsync.call(this, object, camera)
-    }
-    if (lifecycle)
-      record.restore.push(instrument(renderer, 'renderAsync', measuredAsync))
-    else {
+      record.restore.push(instrument(native, '_renderScene', measuredRender))
+    } else {
       // Leave the caller's render slot intact for the SDK's native lease.
       this.counts.actualRendererCalls = null
       const beforeRender = scene.onBeforeRender
@@ -1424,7 +1425,7 @@ export class ReactLabMeasurement {
               throw new Error(
                 'Cannot bind a callback to a retired native root.'
               )
-            this.setElapsedTimeHandler(handler)
+            flushFiberSync(() => this.setElapsedTimeHandler(handler))
           },
           subscribeCompletedFrames: (
             listener: (frame: LabFinalFrameObservation) => void

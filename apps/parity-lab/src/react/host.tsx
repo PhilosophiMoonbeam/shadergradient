@@ -34,6 +34,7 @@ export class ReactLabHost {
   private root: ReconcilerRoot<HTMLCanvasElement> | undefined
   private state: RootState | undefined
   private originalInvalidate: RootState['invalidate'] | undefined
+  private advanceRoot: RootState['advance'] | undefined
   private live = true
   private previous: number | undefined
   private elapsed = 0
@@ -147,8 +148,12 @@ export class ReactLabHost {
       return
     }
     this.state = state
-    this.originalInvalidate = state.get().invalidate
-    state.set({ invalidate: this.invalidate })
+    const current = state.get()
+    this.originalInvalidate = current.invalidate
+    this.advanceRoot = current.advance
+    // Manual demand may arrive through either Fiber entry point. The caller's
+    // existing driver alone decides when to advance and stamps that work.
+    state.set({ invalidate: this.invalidate, advance: this.invalidate })
     state.events.connect?.(this.canvas)
     this.correctRaster()
     this.loopInstallation = Promise.resolve(
@@ -212,7 +217,7 @@ export class ReactLabHost {
   private drive = (now: number) => {
     if (
       !this.usable() ||
-      !this.state ||
+      !this.advanceRoot ||
       !this.committed ||
       this.size.width <= 0 ||
       this.size.height <= 0
@@ -230,7 +235,7 @@ export class ReactLabHost {
     const dispatch = this.measurement.beginHostDispatch(this.ownerToken)
     try {
       this.correctRaster()
-      this.state.get().advance(this.elapsed, false)
+      this.advanceRoot(this.elapsed, false)
     } finally {
       this.measurement.endHostDispatch(dispatch)
     }
@@ -294,12 +299,19 @@ export class ReactLabHost {
           this.observer.error(driverError)
         }
       }
-      if (
-        state &&
-        this.originalInvalidate &&
-        state.get().invalidate === this.invalidate
-      )
-        state.set({ invalidate: this.originalInvalidate })
+      const current = state?.get()
+      if (current && this.originalInvalidate && this.advanceRoot) {
+        const invalidate =
+          current.invalidate === this.invalidate
+            ? this.originalInvalidate
+            : current.invalidate
+        const advance =
+          current.advance === this.invalidate
+            ? this.advanceRoot
+            : current.advance
+        if (invalidate !== current.invalidate || advance !== current.advance)
+          current.set({ invalidate, advance })
+      }
       if (root) {
         const framework = Promise.withResolvers<void>()
         unmountComponentAtNode(this.canvas, () => framework.resolve())
@@ -310,6 +322,7 @@ export class ReactLabHost {
       // The engine owner alone invokes/awaits the actual renderer disposal.
       const owned = await Promise.allSettled([canceled ?? this.owner.dispose()])
       this.state = undefined
+      this.advanceRoot = undefined
       this.root = undefined
       this.completed = undefined
       const failure = owned.find((result) => result.status === 'rejected')

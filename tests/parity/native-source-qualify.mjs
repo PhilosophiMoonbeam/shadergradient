@@ -114,6 +114,22 @@ export async function qualifyNativeSource(page, options = {}) {
         status: 'not-applicable',
       },
     ]
+    if (framework === 'vue' && backend !== 'webgl2') {
+      report.provenance.inapplicable.push(
+        {
+          case: 'vue-WebGL2-restore-release-final-demand-in-loading',
+          reason:
+            'Requires a forced common WebGL2 cell with genuine context restoration.',
+          status: 'not-applicable',
+        },
+        {
+          case: 'vue-WebGL2-restore-retained-demand-control',
+          reason:
+            'Requires a forced common WebGL2 cell with genuine context restoration.',
+          status: 'not-applicable',
+        }
+      )
+    }
   }
   let base, context, callerURL
   try {
@@ -320,7 +336,264 @@ export async function qualifyNativeSource(page, options = {}) {
         group.expectedErrors.add(index)
     })
   }
-  async function capture(tab, group, label, names, dimensions = {}) {
+  // This runs only in the qualifier-owned alpha case document. The fixture's
+  // native draw observer calls through to these WebGL functions. Track the
+  // drawn attachment actually sampled by the presentation draw, not another
+  // framebuffer of the right size (transmission and HDR have their own).
+  function installGrainAlphaObservation() {
+    if (typeof WebGL2RenderingContext === 'undefined') return
+    const proto = WebGL2RenderingContext.prototype
+    let observe
+    const hooks = [
+      'drawArrays',
+      'drawElements',
+      'drawArraysInstanced',
+      'drawElementsInstanced',
+    ].map((name) => {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, name)
+      const draw = proto[name]
+      const wrapper = function (...args) {
+        const result = Reflect.apply(draw, this, args)
+        observe?.(this)
+        return result
+      }
+      Object.defineProperty(proto, name, {
+        configurable: true,
+        enumerable: descriptor?.enumerable ?? false,
+        writable: true,
+        value: wrapper,
+      })
+      return { name, descriptor, wrapper }
+    })
+
+    function sampledTarget(gl, targets) {
+      const program = gl.getParameter(gl.CURRENT_PROGRAM)
+      const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS)
+      const oldUnit = gl.getParameter(gl.ACTIVE_TEXTURE)
+      const inputs = new Set()
+      try {
+        for (let i = 0; i < count; i++) {
+          const uniform = gl.getActiveUniform(program, i)
+          if (uniform.type !== gl.SAMPLER_2D || uniform.size !== 1) continue
+          const location = gl.getUniformLocation(program, uniform.name)
+          gl.activeTexture(gl.TEXTURE0 + gl.getUniform(program, location))
+          const target = targets.get(gl.getParameter(gl.TEXTURE_BINDING_2D))
+          if (target) inputs.add(target)
+        }
+      } finally {
+        gl.activeTexture(oldUnit)
+      }
+      if (inputs.size !== 1)
+        throw Error(`Expected one drawn grain input, observed ${inputs.size}`)
+      return inputs.values().next().value
+    }
+
+    window.__sourceGrainAlpha = {
+      async capture(api, args) {
+        const records = new WeakMap()
+        let native, finalPixels, release
+        observe = (gl) => {
+          let record = records.get(gl.canvas)
+          if (!record) {
+            record = {
+              gl,
+              targets: new Map(),
+              framebuffers: new Set(),
+              finals: 0,
+            }
+            records.set(gl.canvas, record)
+          }
+          try {
+            const framebuffer = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING)
+            if (framebuffer === null) {
+              record.finals++
+              record.target = sampledTarget(gl, record.targets)
+            } else if (!record.framebuffers.has(framebuffer)) {
+              record.framebuffers.add(framebuffer)
+              const target = gl.DRAW_FRAMEBUFFER,
+                color = gl.COLOR_ATTACHMENT0
+              const type = gl.getFramebufferAttachmentParameter(
+                target,
+                color,
+                gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE
+              )
+              if (type === gl.TEXTURE) {
+                const texture = gl.getFramebufferAttachmentParameter(
+                  target,
+                  color,
+                  gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME
+                )
+                record.targets.set(texture, {
+                  framebuffer,
+                  viewport: Array.from(gl.getParameter(gl.VIEWPORT)),
+                  samples: gl.getParameter(gl.SAMPLES),
+                })
+              }
+            }
+          } catch (error) {
+            record.error = String(error)
+          }
+        }
+        try {
+          release = api.handles.A.subscribeFrames((frame, token) => {
+            if (native) return
+            observe = undefined
+            const { width, height, sequence } = frame
+            native = { width, height, sequence, generation: token.generation }
+            try {
+              const record = records.get(frame.canvas)
+              if (record?.error) throw Error(record.error)
+              const target = record?.target
+              if (record?.finals !== 1 || !target)
+                throw Error(
+                  'No unique grain presentation draw in the public loan'
+                )
+              const { gl } = record
+              const [x, y, w, h] = target.viewport
+              if (
+                x !== 0 ||
+                y !== 0 ||
+                w !== width ||
+                h !== height ||
+                target.samples !== 0
+              )
+                throw Error(
+                  'Grain input is not a full-size single-sample attachment'
+                )
+              if (
+                gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING) !== null ||
+                gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING) !== null
+              )
+                throw Error(
+                  'Public loan has unexpected GL draw or pixel pack bindings'
+                )
+              const oldRead = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING)
+              try {
+                function read(framebuffer, component, bits, formatKey) {
+                  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, framebuffer)
+                  const attachment = framebuffer
+                    ? gl.COLOR_ATTACHMENT0
+                    : gl.BACK
+                  const parameter = (key) =>
+                    gl.getFramebufferAttachmentParameter(
+                      gl.READ_FRAMEBUFFER,
+                      attachment,
+                      key
+                    )
+                  const layout = {
+                    component: parameter(
+                      gl.FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE
+                    ),
+                    rgbaBits: [
+                      gl.FRAMEBUFFER_ATTACHMENT_RED_SIZE,
+                      gl.FRAMEBUFFER_ATTACHMENT_GREEN_SIZE,
+                      gl.FRAMEBUFFER_ATTACHMENT_BLUE_SIZE,
+                      gl.FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE,
+                    ].map(parameter),
+                  }
+                  native[formatKey] = layout
+                  if (
+                    layout.component !== component ||
+                    layout.rgbaBits.some((size) => size !== bits)
+                  )
+                    throw Error(
+                      `Unsupported ${formatKey} attachment: ${JSON.stringify(layout)}`
+                    )
+                  const float = component === gl.FLOAT
+                  const data = float
+                    ? new Float32Array(width * height * 4)
+                    : new Uint8Array(width * height * 4)
+                  gl.readPixels(
+                    0,
+                    0,
+                    width,
+                    height,
+                    gl.RGBA,
+                    float ? gl.FLOAT : gl.UNSIGNED_BYTE,
+                    data
+                  )
+                  const error = gl.getError()
+                  if (error !== gl.NO_ERROR)
+                    throw Error(
+                      `${formatKey} native read has GL error 0x${error.toString(16)}`
+                    )
+                  return data
+                }
+                const scene = read(target.framebuffer, gl.FLOAT, 16, 'scene')
+                finalPixels = read(null, gl.UNSIGNED_NORMALIZED, 8, 'canvas')
+                native.quantizedAlphaMismatches = 0
+                for (let i = 3; i < scene.length; i += 4) {
+                  const alpha = scene[i]
+                  const expected = Math.round(
+                    Math.min(1, Math.max(0, alpha)) * 255
+                  )
+                  if (!Number.isFinite(alpha) || expected !== finalPixels[i])
+                    native.quantizedAlphaMismatches++
+                }
+              } finally {
+                gl.bindFramebuffer(gl.READ_FRAMEBUFFER, oldRead)
+              }
+            } catch (error) {
+              native.error = String(error)
+            }
+          })
+          const original = await api.captureSources(...args)
+          const frame = original.frames.A
+          native ??= { error: 'Missing synchronous native alpha loan' }
+          if (!native.error) {
+            const image = api.imagePixels(args[1], 'A')
+            if (
+              native.generation !== frame.generation ||
+              native.sequence !== frame.sequence ||
+              native.width !== frame.width ||
+              native.height !== frame.height ||
+              image.width !== frame.width ||
+              image.height !== frame.height ||
+              image.data.length !== finalPixels.length
+            ) {
+              native.error =
+                'Native alpha and Canvas2D captures do not identify one public frame'
+            } else {
+              native.pixels = frame.width * frame.height
+              native.publicAlphaMismatches = 0
+              for (let y = 0; y < frame.height; y++) {
+                const bottom = y * frame.width
+                const top = (frame.height - y - 1) * frame.width
+                for (let x = 0; x < frame.width; x++)
+                  if (
+                    finalPixels[(bottom + x) * 4 + 3] !==
+                    image.data[(top + x) * 4 + 3]
+                  )
+                    native.publicAlphaMismatches++
+              }
+            }
+          }
+          return { original, nativeGrainAlpha: native }
+        } finally {
+          observe = undefined
+          release?.()
+        }
+      },
+      dispose() {
+        for (const { name, descriptor, wrapper } of hooks) {
+          if (proto[name] !== wrapper) continue
+          if (descriptor) Object.defineProperty(proto, name, descriptor)
+          else Reflect.deleteProperty(proto, name)
+        }
+        delete window.__sourceGrainAlpha
+      },
+    }
+  }
+
+  async function capture(
+    tab,
+    group,
+    label,
+    names,
+    dimensions = {},
+    resumeOutput = false,
+    observeGrainAlpha = false
+  ) {
     // Match tests/parity/package-consumers.mjs:1861–1864: same-loan copies allow
     // at most two RGBA8 code values; re-reading the same live View stays exact.
     const maximumCopyChannelDelta = 2
@@ -328,13 +601,20 @@ export async function qualifyNativeSource(page, options = {}) {
     const selectedSources = [
       ...new Set(names.map((name) => beforeCapture.views[name].source)),
     ]
-    const original = await op(
-      tab,
-      'captureSources',
-      selectedSources,
-      label,
-      timeoutMs
-    )
+    const args = [selectedSources, label, timeoutMs, resumeOutput]
+    const { original, nativeGrainAlpha } = observeGrainAlpha
+      ? await tab.evaluate(async (args) => {
+          const api = window.__nativeSource
+          return window.__sourceGrainAlpha
+            ? window.__sourceGrainAlpha.capture(api, args)
+            : {
+                original: await api.captureSources(...args),
+                nativeGrainAlpha: {
+                  error: 'Missing WebGL2 grain alpha observer',
+                },
+              }
+        }, args)
+      : { original: await op(tab, 'captureSources', ...args) }
     // Keep original full producer, View, reference PNGs and immutable metadata, including failed cells.
     report.captures.push({ case: group.name, ...original })
     const s = await snap(tab)
@@ -543,7 +823,7 @@ export async function qualifyNativeSource(page, options = {}) {
         }
       )
     }
-    return { original, snapshot: s, oracle }
+    return { original, snapshot: s, oracle, nativeGrainAlpha }
   }
   async function mountViews(tab, names) {
     for (const name of names)
@@ -574,6 +854,7 @@ export async function qualifyNativeSource(page, options = {}) {
       tab = await context.newPage()
       owned.add(tab)
       tab.setDefaultTimeout(timeoutMs)
+      if (options.initScript) await tab.addInitScript(options.initScript)
       await tab.setViewportSize({ width: 1100, height: 1300 })
       await tab.emulateMedia({ reducedMotion: 'no-preference' })
       const url = new URL(base)
@@ -1526,7 +1807,7 @@ export async function qualifyNativeSource(page, options = {}) {
     await idle(tab, group, 'selected full grain paused output')
   })
 
-  await withPage('selected-grain-alpha-preservation', async (tab, group) => {
+  async function grainAlphaCase(tab, group) {
     const originalProducer = (await snap(tab)).requested.producers.A
     try {
       await op(tab, 'setProducer', 'A', {
@@ -1601,6 +1882,7 @@ export async function qualifyNativeSource(page, options = {}) {
         )
         const labels = [],
           completed = []
+        let directBackend, grainBackend
         for (const [stage, grain] of [
           ['direct', 'off'],
           ['grain', 'on'],
@@ -1610,7 +1892,15 @@ export async function qualifyNativeSource(page, options = {}) {
           await op(tab, 'setProducer', 'A', { gradient: { grain } })
           const label = 'alpha-' + recipe.id + '-' + stage
           labels.push(label)
-          const current = await capture(tab, group, label, ['wide', 'tall'])
+          const current = await capture(
+            tab,
+            group,
+            label,
+            ['wide', 'tall'],
+            {},
+            false,
+            grain === 'on' && directBackend === 'webgl2'
+          )
           completed.push(current)
           const handle = current.snapshot.handles.A,
             observed = handle.observed,
@@ -1623,6 +1913,8 @@ export async function qualifyNativeSource(page, options = {}) {
             ),
             first = completed[0],
             firstObserved = first.snapshot.handles.A.observed
+          if (stage === 'direct') directBackend = renderer?.backend
+          if (grain === 'on') grainBackend = renderer?.backend
           check(
             group,
             label +
@@ -1686,10 +1978,14 @@ export async function qualifyNativeSource(page, options = {}) {
           )
             throw Error('Direct/grain alpha rasters have different dimensions')
           let alphaMismatches = 0,
+            directGrainAlphaMismatches = 0,
             restoredRGBAMismatches = 0,
             blackFractional = 0,
             coloredFractional = 0,
             opaqueBlack = 0,
+            grainBlackFractional = 0,
+            grainColoredFractional = 0,
+            grainOpaqueBlack = 0,
             nonzeroRGB = 0,
             grainNonzeroRGB = 0,
             minimumAlpha = 255,
@@ -1702,14 +1998,22 @@ export async function qualifyNativeSource(page, options = {}) {
             minimumAlpha = Math.min(minimumAlpha, value)
             maximumAlpha = Math.max(maximumAlpha, value)
             if (colored) nonzeroRGB++
-            if (grain[at] !== 0 || grain[at + 1] !== 0 || grain[at + 2] !== 0)
-              grainNonzeroRGB++
+            const grainColored =
+              grain[at] !== 0 || grain[at + 1] !== 0 || grain[at + 2] !== 0
+            const grainAlpha = grain[at + 3]
+            if (grainColored) grainNonzeroRGB++
+            if (grainAlpha > 0 && grainAlpha < 255) {
+              if (grainColored) grainColoredFractional++
+              else grainBlackFractional++
+            }
+            if (grainAlpha === 255 && !grainColored) grainOpaqueBlack++
             if (value > 0 && value < 255) {
               if (colored) coloredFractional++
               else blackFractional++
             }
             if (value === 255 && !colored) opaqueBlack++
-            if (value !== grain[at + 3] || value !== restored[at + 3])
+            if (value !== grainAlpha) directGrainAlphaMismatches++
+            if (value !== grainAlpha || value !== restored[at + 3])
               alphaMismatches++
             for (let channel = 0; channel < 4; channel++)
               if (direct[at + channel] !== restored[at + channel])
@@ -1719,10 +2023,14 @@ export async function qualifyNativeSource(page, options = {}) {
             width: images[0].width,
             height: images[0].height,
             alphaMismatches,
+            directGrainAlphaMismatches,
             restoredRGBAMismatches,
             blackFractional,
             coloredFractional,
             opaqueBlack,
+            grainBlackFractional,
+            grainColoredFractional,
+            grainOpaqueBlack,
             nonzeroRGB,
             grainNonzeroRGB,
             minimumAlpha,
@@ -1734,22 +2042,51 @@ export async function qualifyNativeSource(page, options = {}) {
           recipe.id + ' genuinely exercises its native pixel alpha boundary',
           recipe.id === 'black-transmission'
             ? alpha.blackFractional > 0 &&
+                alpha.grainBlackFractional > 0 &&
                 alpha.nonzeroRGB === 0 &&
                 alpha.grainNonzeroRGB === 0
             : recipe.id === 'opaque-black'
               ? alpha.opaqueBlack > 0 &&
+                alpha.grainOpaqueBlack > 0 &&
                 alpha.nonzeroRGB === 0 &&
                 alpha.grainNonzeroRGB === 0
-              : alpha.coloredFractional > 0,
+              : alpha.coloredFractional > 0 && alpha.grainColoredFractional > 0,
           alpha
         )
-        check(
-          group,
-          recipe.id +
-            ' direct→grain→direct preserves every alpha byte and restores exact RGBA',
-          alpha.alphaMismatches === 0 && alpha.restoredRGBAMismatches === 0,
-          alpha
-        )
+        if (grainBackend === 'webgl2') {
+          // Common GL renders directly into UNORM8 with grain off. With grain
+          // on, the scene's RGBA16F store can change which side of a byte
+          // threshold a value occupies. Compare every final alpha byte to
+          // the real scene texel, not to a tolerance around the direct image.
+          const native = completed[1].nativeGrainAlpha
+          check(
+            group,
+            recipe.id +
+              ' preserves every native RGBA16F→UNORM8 alpha byte through the public grain copy and restores exact direct RGBA',
+            Boolean(
+              native &&
+                !native.error &&
+                native.pixels === alpha.width * alpha.height &&
+                native.quantizedAlphaMismatches === 0 &&
+                native.publicAlphaMismatches === 0 &&
+                alpha.restoredRGBAMismatches === 0
+            ),
+            {
+              ...alpha,
+              native: native ?? { error: 'Missing matched WebGL2 observation' },
+            }
+          )
+        } else {
+          check(
+            group,
+            recipe.id +
+              ' direct→grain→direct preserves every alpha byte and restores exact RGBA',
+            grainBackend === 'webgpu' &&
+              alpha.alphaMismatches === 0 &&
+              alpha.restoredRGBAMismatches === 0,
+            { ...alpha, backend: grainBackend ?? 'unknown' }
+          )
+        }
         await idle(tab, group, recipe.id + ' alpha comparison remains paused')
       }
     } finally {
@@ -1779,7 +2116,15 @@ export async function qualifyNativeSource(page, options = {}) {
           text(error)
         )
       }
+      try {
+        await tab.evaluate(() => window.__sourceGrainAlpha?.dispose())
+      } catch (error) {
+        check(group, 'grain alpha observer releases', false, text(error))
+      }
     }
+  }
+  await withPage('selected-grain-alpha-preservation', grainAlphaCase, null, {
+    initScript: installGrainAlphaObservation,
   })
 
   await withPage(
@@ -2384,6 +2729,415 @@ export async function qualifyNativeSource(page, options = {}) {
       }
     )
   })
+
+  await withPage(
+    'source-common-output-target-before-first-frame',
+    async (tab, group) => {
+      await op(tab, 'armOutputTarget', 'A')
+      const request = await op(tab, 'requestFrame', 'A')
+      await op(tab, 'setView', 'wide', { visible: true })
+      const offscreen = await until(
+        tab,
+        (s) => {
+          const renderer = s.native.renderers.find(
+            (row) => row.id === s.outputTarget?.rendererId
+          )
+          return (
+            s.views.wide.visible &&
+            s.views.wide.bufferWidth > 0 &&
+            s.handles.A.demand.visibleViews === 1 &&
+            renderer?.renderReturns > 0 &&
+            (renderer.backend === 'webgpu'
+              ? renderer.gpuSubmits > 0
+              : renderer.glDraws > 0)
+          )
+        },
+        'actual selected common output-target render and visible View'
+      )
+      group.evidence.offscreen = offscreen
+      const renderer = offscreen.native.renderers.find(
+        (row) => row.id === offscreen.outputTarget.rendererId
+      )
+      check(
+        group,
+        'actual selected frame renders with only the separate output target, not to the canvas',
+        offscreen.outputTarget.ordinaryDefault &&
+          offscreen.outputTarget.fixtureSelected &&
+          renderer.defaultReturns === 0 &&
+          renderer.initResolved > 0,
+        { target: offscreen.outputTarget, renderer }
+      )
+      check(
+        group,
+        'offscreen work cannot acknowledge first Canvas readiness, lend, copy or consume caller pending demand',
+        offscreen.native.states.some(
+          (state) => state.status === 'initialized'
+        ) &&
+          !offscreen.native.states.some((state) => state.status === 'ready') &&
+          offscreen.handles.A.state.status === 'loading' &&
+          offscreen.handles.A.publications === 0 &&
+          offscreen.handles.A.lastFrame === null &&
+          offscreen.views.wide.copies === 0 &&
+          clear(offscreen, ['wide']) &&
+          offscreen.handles.A.demand.pendingFrames >= 1 &&
+          offscreen.requests.some(
+            (row) => row.leaseId === request && !row.released
+          ),
+        { handle: offscreen.handles.A, view: offscreen.views.wide, request }
+      )
+      const recovered = await capture(
+        tab,
+        group,
+        'first-default-output-after-target-restore',
+        ['wide'],
+        {},
+        true
+      )
+      const s = recovered.snapshot
+      const target = s.native.resources.find(
+        (row) => row.id === offscreen.outputTarget.resourceId
+      )
+      const receipt = recovered.original.resumedOutput
+      check(
+        group,
+        'restoring the prior output on the same native renderer releases only the fixture target and its first real canvas loan fulfills existing demand',
+        receipt?.rendererId === renderer.id &&
+          receipt.defaultReturns === 1 &&
+          receipt.ordinaryDefault &&
+          receipt.outputDefault &&
+          receipt.pendingFramesAtLoan >= 1 &&
+          recovered.original.frames.A.rendererId === renderer.id &&
+          recovered.original.frames.A.generation ===
+            offscreen.handles.A.state.generation &&
+          s.outputTarget.restored &&
+          !s.outputTarget.fixtureSelected &&
+          target?.isRenderTarget &&
+          target.retirementDisposals === 1 &&
+          live(s, 'A').length === 1 &&
+          live(s, 'A')[0].disposeCalls === 0 &&
+          s.handles.A.demand.pendingFrames === 0 &&
+          s.views.wide.pixels?.nonzeroAlpha > 0,
+        { receipt, target, handle: s.handles.A, view: s.views.wide }
+      )
+      await idle(
+        tab,
+        group,
+        'paused native output remains idle after existing leases fulfill',
+        ['A']
+      )
+    }
+  )
+
+  async function genuineFailureCommit(tab, group, mode) {
+    if (mode === 'rebind') {
+      await op(tab, 'setProducer', 'B', { mounted: false })
+      await op(tab, 'setView', 'independent', { visible: true })
+      await until(
+        tab,
+        (s) =>
+          s.handles.B.state.status === 'absent' &&
+          s.handles.B.demand.visibleViews === 1,
+        'B has real View demand but no competing producer'
+      )
+    }
+    await mountViews(
+      tab,
+      mode === 'rebind' ? ['wide'] : ['wide', 'independent']
+    )
+    const result = await op(tab, 'probeNativeFailure', mode, timeoutMs)
+    group.evidence.nativeFailure = result
+    for (const index of result.expectedErrorIndices)
+      group.expectedErrors.add(index)
+    genuine(group, result.before, 'A')
+    const { before, after, rendererId } = result
+    const old = before.native.renderers.find((row) => row.id === rendererId)
+    const stopped = after.native.renderers.find((row) => row.id === rendererId)
+    const views = mode === 'layout' ? ['wide', 'independent'] : ['independent']
+    await mountViews(tab, views)
+    const surviving = await capture(
+      tab,
+      group,
+      mode + '-B-genuine-output-after-native-A-error',
+      views
+    )
+    const {
+      diagnostics,
+      order,
+      states,
+      viewDiagnostics,
+      expectedErrorIndices,
+    } = await op(tab, 'nativeFailureEvidence')
+    for (const index of expectedErrorIndices) group.expectedErrors.add(index)
+    const stateIndex = order.indexOf('A renderer state')
+    const nativeIndex = order.indexOf('A native Scene.onBeforeRender')
+    check(
+      group,
+      'actual selected A render throws the original value before its typed state; only original A channels receive that exact error once',
+      result.synchronousCommit &&
+        nativeIndex >= 0 &&
+        nativeIndex < stateIndex &&
+        order.filter((value) => value === 'A native Scene.onBeforeRender')
+          .length === 1 &&
+        stopped?.renderCalls === old?.renderCalls + 1 &&
+        stopped.renderReturns === old.renderReturns &&
+        same(states, [{ name: 'A', exactError: true }]) &&
+        diagnostics.length === 2 &&
+        ['canvas', 'source'].every((channel) =>
+          diagnostics.some(
+            (row) =>
+              row.name === 'A' &&
+              row.channel === channel &&
+              row.code === 'renderer' &&
+              row.exactError &&
+              row.exactCause
+          )
+        ) &&
+        (mode === 'rebind'
+          ? stateIndex < order.indexOf('B committed') &&
+            order.indexOf('B committed') < order.indexOf('A canvas')
+          : order.indexOf('earlier layout') === 0) &&
+        retired(after, [rendererId]),
+      { order, states, diagnostics, old, stopped }
+    )
+    check(
+      group,
+      mode === 'layout'
+        ? 'earlier layout A error reaches neither callback of the committed switched View'
+        : 'committed Source B and its independent View never receive the old A failure',
+      !viewDiagnostics.some((row) =>
+        mode === 'layout' ? row.name === 'wide' : row.source === 'B'
+      ),
+      viewDiagnostics
+    )
+    check(
+      group,
+      'independent B produces native default output and real View copies without inheriting A retirement',
+      surviving.original.frames.B.rendererId !== rendererId &&
+        live(surviving.snapshot, 'B').length === 1 &&
+        live(surviving.snapshot, 'B')[0].disposeCalls === 0 &&
+        (mode === 'rebind'
+          ? surviving.snapshot.handles.A.state.status === 'absent' &&
+            clear(surviving.snapshot, ['wide'])
+          : surviving.original.frames.B.rendererId ===
+              before.handles.B.lastFrame.rendererId &&
+            surviving.original.frames.B.generation ===
+              before.handles.B.state.generation),
+      { before: before.handles, after: surviving.snapshot.handles }
+    )
+  }
+  if (framework === 'svelte' || framework === 'react')
+    await withPage(
+      framework + '-native-A-selected-error-commits-Source-B',
+      (tab, group) => genuineFailureCommit(tab, group, 'rebind')
+    )
+  if (framework === 'react')
+    await withPage(
+      'react-earlier-layout-native-A-error-after-View-commit',
+      (tab, group) => genuineFailureCommit(tab, group, 'layout')
+    )
+
+  if (framework === 'react')
+    await withPage(
+      'react-pending-Source-unmount-reentrant-same-handle-reservation',
+      async (tab, group) => {
+        const result = await op(tab, 'probePendingSourceUnmount', timeoutMs)
+        group.evidence.pendingInitUnmount = result
+        const { held, afterUnmount, receipt, after } = result
+        const previous = held.native.renderers[0]
+        check(
+          group,
+          'true non-Strict React root unmount releases A before nested initializing Canvas retirement callback',
+          held.native.states.at(-1)?.status === 'initializing' &&
+            previous.initCalls === 1 &&
+            previous.initResolved === 1 &&
+            previous.defaultReturns === 0 &&
+            held.handles.A.demand.pendingFrames === 1 &&
+            !afterUnmount.handles.A.producerMounted &&
+            afterUnmount.native.states.at(-1)?.status === 'retiring' &&
+            afterUnmount.native.renderers[0].disposeCalls === 0 &&
+            receipt?.stateBeforeClaim.status === 'absent' &&
+            receipt.noRootCanvas &&
+            receipt.claimedGeneration > receipt.stateBeforeClaim.generation &&
+            receipt.invalidations === 1 &&
+            same(receipt.demand, [{ visibleViews: 0, pendingFrames: 1 }]) &&
+            afterUnmount.handles.A.state.status === 'loading' &&
+            afterUnmount.handles.A.demand.pendingFrames === 1 &&
+            afterUnmount.handles.A.publications === 0,
+          {
+            previous,
+            receipt,
+            removed: afterUnmount.handles.A,
+            states: afterUnmount.native.states,
+          }
+        )
+        check(
+          group,
+          'same-handle replacement satisfies the retained one-shot only from independent genuine output; canceled native A never renders',
+          retired(after, [previous.id]) &&
+            after.native.renderers.length === 2 &&
+            after.native.renderers[0].renderCalls === 0 &&
+            after.handles.A.identity === held.handles.A.identity &&
+            after.handles.A.state.generation > receipt?.claimedGeneration &&
+            after.handles.A.lastFrame.rendererId !== previous.id &&
+            after.handles.A.demand.pendingFrames === 0 &&
+            after.views.wide.copies > 0 &&
+            after.views.wide.pixels?.nonzeroAlpha > 0,
+          {
+            renderers: after.native.renderers,
+            handle: after.handles.A,
+            view: after.views.wide,
+          }
+        )
+        await capture(
+          tab,
+          group,
+          'react-pending-unmount-replacement-same-handle',
+          ['wide']
+        )
+      }
+    )
+
+  if (framework === 'vue' && backend === 'webgl2') {
+    for (const keepDemand of [false, true]) {
+      await withPage(
+        keepDemand
+          ? 'vue-WebGL2-restore-retained-demand-control'
+          : 'vue-WebGL2-restore-release-final-demand-in-loading',
+        async (tab, group) => {
+          const r = await op(
+            tab,
+            'probeWebGLRestoration',
+            keepDemand,
+            idleMs,
+            timeoutMs
+          )
+          group.evidence.restoration = r
+          if (!r.supported) {
+            blocked(
+              group,
+              'actual WEBGL_lose_context loss/restoration extension unavailable',
+              r
+            )
+            return
+          }
+          for (const index of r.expectedErrorIndices)
+            group.expectedErrors.add(index)
+          genuine(group, r.before, 'A')
+          const { during, settled, after, rendererId, loading, oldGeneration } =
+            r
+          check(
+            group,
+            'trusted browser loss and restoration with one pending lease entering the changed-generation subscriber',
+            r.lost?.trusted &&
+              r.lost.prevented &&
+              r.actualContextLost &&
+              r.restored?.trusted &&
+              during.handles.A.state.status === 'error' &&
+              same(during.handles.A.demand, {
+                visibleViews: 0,
+                pendingFrames: 1,
+              }) &&
+              oldGeneration === r.before.handles.A.state.generation &&
+              loading.length === 1 &&
+              loading[0].generation === oldGeneration + 1 &&
+              same(loading[0].before, during.handles.A.demand) &&
+              after.handles.A.state.generation === oldGeneration + 1 &&
+              retired(after, [rendererId]),
+            {
+              rendererId,
+              loading,
+              lost: r.lost,
+              restored: r.restored,
+              during: during.handles.A,
+              after: after.handles.A,
+            }
+          )
+          const expected = keepDemand
+            ? { visibleViews: 1, pendingFrames: 1 }
+            : { visibleViews: 0, pendingFrames: 0 }
+          check(
+            group,
+            keepDemand
+              ? 'adding demand during recovery legitimately produces exactly one new renderer and fulfills the retained request'
+              : 'releasing the final pending demand during rotation does not initialize a successor, rotate again, or produce a loan',
+            same(loading[0]?.after, expected) &&
+              after.native.renderers.length === (keepDemand ? 2 : 1) &&
+              after.handles.A.demand.pendingFrames === 0 &&
+              after.handles.A.demand.visibleViews === expected.visibleViews &&
+              (keepDemand
+                ? after.handles.A.state.status === 'ready' &&
+                  after.handles.A.lastFrame.rendererId !== rendererId &&
+                  after.handles.A.lastFrame.generation === oldGeneration + 1
+                : after.handles.A.state.status === 'loading' &&
+                  after.native.states.at(-1)?.status === 'disposed' &&
+                  after.handles.A.publications ===
+                    r.before.handles.A.publications) &&
+              (keepDemand ||
+                same(after.handles.A.metrics, settled.handles.A.metrics)),
+            {
+              handle: after.handles.A,
+              renderers: after.native.renderers,
+              loading,
+              stoppedAt: settled.handles.A.metrics,
+            }
+          )
+          if (keepDemand) genuine(group, after, 'A')
+        }
+      )
+    }
+  }
+  if (framework === 'vue')
+    await withPage(
+      'vue-View-same-token-reentrant-painted-recovery',
+      async (tab, group) => {
+        const r = await op(
+          tab,
+          'probeVuePaintedViewRecovery',
+          timeoutMs,
+          idleMs
+        )
+        group.evidence.paintedRecovery = r
+        const { before, during, after } = r
+        check(
+          group,
+          'real View starts red, then its exact original error handler synchronously paints blue through the same caller token',
+          r.callerOwnedCanvas2D &&
+            r.acceptedError &&
+            same(r.received, [true]) &&
+            before.state.status === 'ready' &&
+            before.width === 150 &&
+            before.height === 90 &&
+            before.colors.red === before.width * before.height &&
+            !before.fallback &&
+            during.state.status === 'ready' &&
+            during.colors.blue === during.width * during.height &&
+            r.publications.length === 2 &&
+            r.publications.every(
+              (row, index) =>
+                row.accepted &&
+                row.generation === before.state.generation &&
+                row.sequence === index + 1
+            ),
+          r
+        )
+        check(
+          group,
+          'the genuine recovered blue copy survives Vue commit and idle without a third publish or replacement request',
+          after.state.status === 'ready' &&
+            after.state.generation === before.state.generation &&
+            after.colors.blue === after.width * after.height &&
+            !after.fallback &&
+            after.png === during.png &&
+            after.png !== before.png &&
+            after.sequence === 2 &&
+            after.invalidations === before.invalidations &&
+            same(before.demand, { visibleViews: 1, pendingFrames: 0 }) &&
+            same(after.demand, before.demand) &&
+            r.afterErrorDemand.length === 0,
+          r
+        )
+      }
+    )
 
   for (const action of [
     'detach-current',

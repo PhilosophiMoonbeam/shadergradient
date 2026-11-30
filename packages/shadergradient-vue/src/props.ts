@@ -7,6 +7,11 @@ export type GradientType = 'plane' | 'sphere' | 'waterPlane'
 const halo = presets.halo.props
 
 export const gradientProps = {
+  /** Omitted: managed in ShaderGradientCanvas, mesh-only in a foreign TresCanvas. */
+  mode: {
+    type: String as PropType<'managed' | 'external'>,
+    default: undefined,
+  },
   type: { type: String as PropType<GradientType>, default: halo.type },
   shader: { type: String as PropType<ShaderName>, default: 'defaults' },
   animate: { type: String as PropType<'on' | 'off'>, default: halo.animate },
@@ -58,4 +63,9 @@ export const gradientProps = {
   urlString: { type: String, default: '' },
 } as const
 
-export type ShaderGradientProps = ExtractPublicPropTypes<typeof gradientProps>
+export type ShaderGradientProps = ExtractPublicPropTypes<
+  typeof gradientProps
+> & {
+  /** Raw clock state after material sync, not a successful-render receipt. */
+  onElapsedTimeUpdate?: (elapsedTime: number) => void
+}

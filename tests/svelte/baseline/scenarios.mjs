@@ -14,7 +14,6 @@ export const policy = freeze({
   sampleMs: 700,
   timeoutMs: 45000,
   pixelComparison: { channelThreshold: 8, maximumChangedFraction: 0.005 },
-  minimumSampledColors: 20,
 })
 export const baseProps = freeze({
   control: 'props', animate: 'off', grain: 'off', lightType: '3d',

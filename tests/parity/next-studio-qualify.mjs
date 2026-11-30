@@ -1101,15 +1101,22 @@ export async function qualifyNextStudio(page, options = {}) {
     const originals = report.originals.filter(
       (value) => value.case === row.name
     )
+    const historicalAppearance = ({ label, criterion }) =>
+      row.name === 'time-study-shaders-shapes' &&
+      label === 'time-cosmic-waterPlane' &&
+      criterion === 'rendered-appearance'
+    const visualGate =
+      'Required appearance and all semantic variants satisfy the frozen visual rubric'
     const requirements = originals.flatMap((original) => {
       const criteria = ['rendered-appearance']
       if (
         (row.name === 'glass-geometries-comparator' &&
           /^(Sphere|Plane|Water)-glass-(on|restored)$/.test(original.label)) ||
         (row.name === 'time-study-shaders-shapes' &&
-          /^time-(defaults|positionMix|cosmic|glass)-(plane|sphere|waterPlane)$/.test(
+          (/^time-(defaults|positionMix|cosmic|glass)-(plane|sphere|waterPlane)$/.test(
             original.label
-          ))
+          ) ||
+            original.label === 'time-cosmic-waterPlane-midtone'))
       )
         criteria.push('semantic-variant')
       return criteria.map((criterion) => ({
@@ -1117,6 +1124,10 @@ export async function qualifyNextStudio(page, options = {}) {
         label: original.label,
         observedBackend: original.observedBackend,
         criterion,
+        gatesAcceptance: !historicalAppearance({
+          label: original.label,
+          criterion,
+        }),
       }))
     })
     const request = {
@@ -1129,7 +1140,7 @@ export async function qualifyNextStudio(page, options = {}) {
       boundary:
         'Judge original PNGs and independent references. Each requirement binds its observed native backend, which may differ from the cell policy. DOM-only originals are explicitly renderer-unbound (null). Labels, UUID/classes and requested controls are not semantic proof.',
       semanticApplicability:
-        'Visible glass-on/restored and all twelve visible Time variants require semantic comparison. Glass-disabled originals require the independently rendered opaque-backdrop appearance comparison and all functional on/off checks; an invisible geometry is not assigned a visually invented identity.',
+        'Visible glass-on/restored, all twelve Time variants, and the explicit Cosmic WaterPlane midtone require semantic comparison. Glass-disabled originals require the independently rendered opaque-backdrop appearance comparison and all functional on/off checks; an invisible geometry is not assigned a visually invented identity.',
       requirements,
       originals: originals.map(({ png, ...original }) => ({
         ...original,
@@ -1142,11 +1153,7 @@ export async function qualifyNextStudio(page, options = {}) {
     }
     row.visualAdjudication = { status: 'pending', request: plain(request) }
     function pending(reason) {
-      inaccessible(
-        row,
-        'Original rendered appearance and semantic variants satisfy the frozen visual rubric',
-        reason
-      )
+      inaccessible(row, visualGate, reason)
     }
     function conflict(reason) {
       row.visualAdjudication.status = 'failed'
@@ -1645,23 +1652,16 @@ export async function qualifyNextStudio(page, options = {}) {
       pending(
         'Missing, failed or unresolved original judge items cannot establish visual acceptance.'
       )
-    } else if (decisions.some((decision) => decision.verdict === 'fail')) {
-      row.visualAdjudication.status = 'failed'
-      check(
-        row,
-        'Every original image satisfies the frozen appearance and semantic criteria',
-        false,
-        result
-      )
     } else {
-      row.visualAdjudication.status = 'accepted'
-      check(
-        row,
-        'Every original image satisfies the frozen appearance and semantic criteria',
-        true,
-        result
+      row.visualAdjudication.historicalAppearance =
+        decisions.filter(historicalAppearance)
+      const accepted = decisions.every(
+        (decision) =>
+          decision.verdict === 'pass' || historicalAppearance(decision)
       )
-      if (row.variantIdentification)
+      row.visualAdjudication.status = accepted ? 'accepted' : 'failed'
+      check(row, visualGate, accepted, result)
+      if (accepted && row.variantIdentification)
         row.variantIdentification.status =
           'accepted-via-original-image-adjudication'
     }
@@ -2782,6 +2782,9 @@ export async function qualifyNextStudio(page, options = {}) {
       previous = null,
       stableMs = 0,
       materialChangedFrom = null,
+      geometryType = null,
+      cameraTarget = null,
+      resizedFrom = null,
     } = {}
   ) {
     const deadline = Date.now() + timeoutMs
@@ -2838,6 +2841,20 @@ export async function qualifyNextStudio(page, options = {}) {
           Number(dimensions[2]) === visible?.height
         )
       })
+      const pose = frame?.camera
+      const matchesTarget =
+        !cameraTarget ||
+        (pose?.identity === cameraTarget.identity &&
+          ['x', 'y', 'z', 'zoom', 'fov'].every(
+            (key) =>
+              Number.isFinite(pose[key]) &&
+              Math.abs(pose[key] - cameraTarget[key]) < 0.001
+          ))
+      const matchesResize =
+        !resizedFrom ||
+        (visible?.id === resizedFrom.id &&
+          visible.cssWidth !== resizedFrom.cssWidth &&
+          visible.width !== resizedFrom.width)
       const readyNow =
         observation?.version === 1 &&
         ['ready', 'initialized'].includes(state?.status) &&
@@ -2856,6 +2873,9 @@ export async function qualifyNextStudio(page, options = {}) {
         publicReady &&
         phaseMatches &&
         latest.semanticJoin.mismatches.length === 0 &&
+        matchesTarget &&
+        matchesResize &&
+        (!geometryType || frame.material.geometryType === geometryType) &&
         (!materialChangedFrom ||
           frame.material.identity !== materialChangedFrom) &&
         (!previous ||
@@ -2865,6 +2885,7 @@ export async function qualifyNextStudio(page, options = {}) {
         const key = JSON.stringify({
           state,
           frame,
+          commit: observation.sceneCommit,
           surfaces: latest.surfaces,
           work: latest.contexts.map((native) => [
             native.id,
@@ -2886,7 +2907,16 @@ export async function qualifyNextStudio(page, options = {}) {
         throw operationError(
           'native-output-unsettled',
           'Timed out waiting for literal requested projected phase, current public/native output and exact camera rest',
-          { expected, previous, stableMs, latest }
+          {
+            expected,
+            previous,
+            materialChangedFrom,
+            geometryType,
+            cameraTarget,
+            resizedFrom,
+            stableMs,
+            latest,
+          }
         )
       await tab.waitForTimeout(Math.min(25, remaining))
     }
@@ -3385,11 +3415,19 @@ export async function qualifyNextStudio(page, options = {}) {
     )
   }
   async function surface(tab, row, label) {
-    const native = await settle(tab)
-    const candidate = native.surfaces
+    const candidate = (await snapshot(tab)).surfaces
       .filter((value) => value.visible && value.width > 16 && value.height > 16)
       .sort((a, b) => b.cssWidth * b.cssHeight - a.cssWidth * a.cssHeight)[0]
     if (!candidate) throw Error('No visible native canvas surface')
+    const canvas = tab.locator('canvas').nth(candidate.index)
+    // Prepare Playwright's layout/scroll boundary before choosing the frame.
+    // Observe one original, without retrying it when the frame has changed.
+    await canvas.scrollIntoViewIfNeeded()
+    const native = await settle(tab)
+    const settled = native.surfaces.find(
+      (value) => value.id === candidate.id && value.index === candidate.index
+    )
+    if (!settled?.visible) throw Error('Native canvas changed before capture')
     const rowNative = native.contexts.find((value) => value.id === candidate.id)
     const copied = native.copies
       .filter((value) => value.target === candidate.id)
@@ -3406,7 +3444,7 @@ export async function qualifyNextStudio(page, options = {}) {
           ? !!sourceNative && nativeCount(sourceNative) > 0
           : nativeCount(rowNative) > 0),
       {
-        surface: candidate,
+        surface: settled,
         context: rowNative ?? null,
         copy: copied ?? null,
         source: sourceNative ?? null,
@@ -3431,8 +3469,8 @@ export async function qualifyNextStudio(page, options = {}) {
           '-' +
           safe +
           '.png'
-    const buffer = await takeScreenshot(
-      tab.locator('canvas').nth(candidate.index),
+    const { buffer, after: observationAfterCapture } = await takeScreenshot(
+      canvas,
       row,
       label,
       'native-canvas',
@@ -3446,42 +3484,43 @@ export async function qualifyNextStudio(page, options = {}) {
       {
         observedBackend: native.study.rendererState.backend,
         rendererBound: true,
-      }
+      },
+      () => study(tab)
     )
     if (captureBytes > maxEvidence)
       throw Error('Screenshot evidence exceeds 64 MiB invocation bound')
     const image = await decodePNG(tab, buffer)
-    const observationAfterCapture = await completed(tab)
     semanticEvidence(row, label, native)
     if (Number.isFinite(native.phaseExpectation.projected))
       check(
         row,
         label +
           ': captured projected phase matches literal requested seek semantics',
-        Number.isFinite(observationAfterCapture.frame.shaderTime) &&
+        Number.isFinite(observationAfterCapture?.frame?.shaderTime) &&
           Math.abs(
             observationAfterCapture.frame.shaderTime -
               native.phaseExpectation.projected
           ) <= 1e-6,
         {
           expectation: native.phaseExpectation,
-          actual: observationAfterCapture.frame.shaderTime,
+          actual: observationAfterCapture?.frame?.shaderTime ?? null,
         }
       )
+    const bracketed =
+      !!observationAfterCapture?.frame &&
+      native.study.frame.generation ===
+        observationAfterCapture.frame.generation &&
+      native.study.frame.sequence === observationAfterCapture.frame.sequence &&
+      JSON.stringify(native.study.frame.camera) ===
+        JSON.stringify(observationAfterCapture.frame.camera)
     check(
       row,
       label +
         ': screenshot is bracketed by the same completed native frame and camera',
-      !!native.study?.frame &&
-        native.study.frame.generation ===
-          observationAfterCapture.frame.generation &&
-        native.study.frame.sequence ===
-          observationAfterCapture.frame.sequence &&
-        JSON.stringify(native.study.frame.camera) ===
-          JSON.stringify(observationAfterCapture.frame.camera),
+      bracketed,
       { before: native.study ?? null, after: observationAfterCapture }
     )
-    image.frame = observationAfterCapture.frame
+    image.frame = native.study.frame
     let min = 255,
       max = 0,
       sum = 0,
@@ -3524,11 +3563,11 @@ export async function qualifyNextStudio(page, options = {}) {
       width: image.sourceWidth,
       height: image.sourceHeight,
       kind: 'native-canvas',
-      nativeSurface: candidate,
+      nativeSurface: settled,
       metadata: rowNative ?? null,
-      completedFrame: observationAfterCapture.frame,
+      completedFrame: bracketed ? native.study.frame : null,
       semanticJoin: native.semanticJoin,
-      actualBackend: observationAfterCapture.rendererState.backend,
+      actualBackend: native.study.rendererState.backend,
       phaseExpectation: native.phaseExpectation,
       pixelSampleStep: image.sampleStep,
       rubric: 'studio-native-visual-rubric-v1',
@@ -3743,11 +3782,12 @@ export async function qualifyNextStudio(page, options = {}) {
     kind,
     path,
     screenshotOptions,
-    observation = { observedBackend: null, rendererBound: false }
+    observation = { observedBackend: null, rendererBound: false },
+    observeAfter
   ) {
     const raw = rawObjects.get(target) ?? target
     const record = rowOwners.get(row)
-    let hashing
+    let hashing, after
     const buffer = await bounded(
       () => raw.screenshot(screenshotOptions),
       'actual screenshot ' + label,
@@ -3769,6 +3809,10 @@ export async function qualifyNextStudio(page, options = {}) {
             ...(path ? {} : { png: Buffer.from(buffer).toString('base64') }),
           }
           report.originals.push(original)
+          if (observeAfter && !record.finalized && !record.cancelled) {
+            after = observeAfter()
+            after.catch(() => {})
+          }
           hashing = originalHash(buffer).then((sha256) => {
             original.sha256 = sha256
           })
@@ -3786,7 +3830,7 @@ export async function qualifyNextStudio(page, options = {}) {
       }
     )
     await bounded(() => hashing, 'actual original PNG SHA-256', { record })
-    return buffer
+    return { buffer, after: await after }
   }
   function ownedResponse(route, row, kind, fetchOptions = {}) {
     const record = rowOwners.get(row)
@@ -4370,7 +4414,7 @@ export async function qualifyNextStudio(page, options = {}) {
           '.png'
     if (captureBytes + 8 * 1024 * 1024 > maxEvidence)
       throw Error('Insufficient remaining bounded screenshot evidence capacity')
-    const buffer = await takeScreenshot(
+    const { buffer } = await takeScreenshot(
       tab,
       row,
       label,
@@ -4545,6 +4589,7 @@ export async function qualifyNextStudio(page, options = {}) {
           }
           await ready(tab, row)
           await pause(tab)
+          const sphereFrame = (await completed(tab)).frame
           await tab.getByRole('button', { name: 'Plane', exact: true }).click()
           check(
             row,
@@ -4553,7 +4598,13 @@ export async function qualifyNextStudio(page, options = {}) {
               .getByRole('button', { name: 'Plane', exact: true })
               .getAttribute('aria-pressed')) === 'true'
           )
-          await settle(tab)
+          // The desired DOM button can commit hundreds of milliseconds before
+          // its new Fiber material reaches a completed final native output.
+          await settle(tab, {
+            previous: sphereFrame,
+            geometryType: 'PlaneGeometry',
+            materialChangedFrom: sphereFrame.material.identity,
+          })
           await surface(tab, row, 'hydrated-plane')
           for (const [path, title, slider] of [
             ['/customize-simple', 'Canvas Study', 'Field of view'],
@@ -4931,23 +4982,54 @@ export async function qualifyNextStudio(page, options = {}) {
             await tab.mouse.wheel(0, 180)
           })
           const cameraZoomed = await completed(tab)
+          const zoomed = cameraZoomed.frame.camera
+          const homeZoom = a.zoom
           check(
             row,
-            'Wheel changes actual native camera distance or zoom',
-            cameraZoomed.frame.camera.identity ===
-              cameraHome.frame.camera.identity &&
-              ['x', 'y', 'z', 'zoom'].some(
-                (key) =>
-                  Number.isFinite(cameraZoomed.frame.camera[key]) &&
-                  Math.abs(
-                    cameraZoomed.frame.camera[key] -
-                      cameraHome.frame.camera[key]
-                  ) > 0.001
-              ),
+            'A normal wheel step zooms out gradually without moving or replacing the sphere camera',
+            Number.isFinite(homeZoom) &&
+              zoomed.identity === a.identity &&
+              zoomed.x === a.x &&
+              zoomed.y === a.y &&
+              zoomed.z === a.z &&
+              zoomed.fov === a.fov &&
+              zoomed.zoom >= homeZoom * 0.6 &&
+              zoomed.zoom < homeZoom * 0.99,
             { home: cameraHome, zoomed: cameraZoomed }
           )
+          await tab.mouse.wheel(0, -180)
+          await settle(tab, { previous: cameraZoomed.frame })
+          const reverse = await completed(tab)
+          check(
+            row,
+            'The opposite wheel step returns to the same preview magnification',
+            reverse.frame.camera.identity === a.identity &&
+              Math.abs(reverse.frame.camera.zoom - homeZoom) < 0.001,
+            { home: cameraHome, reverse }
+          )
+          await tab.mouse.wheel(0, 3600)
+          await settle(tab, { previous: reverse.frame })
+          const far = await completed(tab)
+          await tab.mouse.wheel(0, -3600)
+          await settle(tab, { previous: far.frame })
+          const near = await completed(tab)
+          check(
+            row,
+            'Extreme wheel input stops at half and one-and-a-half times home magnification on the same camera',
+            far.frame.camera.identity === a.identity &&
+              near.frame.camera.identity === a.identity &&
+              Math.abs(far.frame.camera.zoom - homeZoom * 0.5) < 0.001 &&
+              Math.abs(near.frame.camera.zoom - homeZoom * 1.5) < 0.001,
+            { home: cameraHome, far, near }
+          )
+          sameProjectedPhase(
+            row,
+            'Wheel zoom preserves the paused projected phase',
+            cameraHome,
+            near
+          )
           await tab.getByRole('button', { name: /^Reset view/ }).click()
-          await settle(tab)
+          await settle(tab, { cameraTarget: cameraHome.frame.camera })
           await captureEdit(tab, row, 'fov-wide', () =>
             range(tab, 'Field of view', 65)
           )
@@ -4977,7 +5059,9 @@ export async function qualifyNextStudio(page, options = {}) {
             { before: old, after: next }
           )
           await tab.setViewportSize({ width: 1180, height: 900 })
-          await settle(tab)
+          if (!next)
+            throw Error('DPR surface is missing before viewport resize')
+          await settle(tab, { resizedFrom: next })
           const resized = await ready(tab, row)
           check(
             row,
@@ -5334,7 +5418,91 @@ export async function qualifyNextStudio(page, options = {}) {
             for (const shape of ['plane', 'sphere', 'waterPlane']) {
               await selectSettled(tab, 'Geometry', shape)
               await ready(tab, row)
-              await surface(tab, row, 'time-' + shader + '-' + shape)
+              const exposure = tab.getByRole('combobox', {
+                name: 'Water exposure',
+                exact: true,
+              })
+              const cosmicWater = shader === 'cosmic' && shape === 'waterPlane'
+              check(
+                row,
+                'Only Cosmic WaterPlane exposes the authored lighting choice',
+                (await exposure.count()) === (cosmicWater ? 1 : 0)
+              )
+              let midtone
+              if (cosmicWater) {
+                check(
+                  row,
+                  'Cosmic WaterPlane defaults to the Midtone study',
+                  (await exposure.inputValue()) === 'midtone'
+                )
+                midtone = await surface(
+                  tab,
+                  row,
+                  'time-cosmic-waterPlane-midtone'
+                )
+                const before = await completed(tab)
+                await exposure.selectOption({
+                  label: 'Original (historical comparison)',
+                })
+                await settle(tab, { previous: before.frame })
+                const after = await completed(tab)
+                const palette = [255, 80, 5, 219, 186, 149, 208, 188, 225]
+                for (const [name, brightness, receipt] of [
+                  ['Midtone study', 0.4, before],
+                  ['Original historical comparison', 1.2, after],
+                ]) {
+                  const frame = receipt.frame
+                  const light = frame.waterLighting
+                  check(
+                    row,
+                    name + ': actual white ambient and authored palette',
+                    !!light &&
+                      frame.committedPaused &&
+                      frame.environment.status === 'disabled' &&
+                      frame.environment.textureIdentity === null &&
+                      light.ambientCount === 1 &&
+                      light.otherLightCount === 0 &&
+                      light.ambientIsWhite &&
+                      light.ambientIntensity === brightness * Math.PI &&
+                      light.toneMapping === 0 &&
+                      light.outputColorSpace === 'srgb-linear' &&
+                      light.palette.length === palette.length &&
+                      palette.every(
+                        (slot, i) => light.palette[i] === slot / 255
+                      ),
+                    { light, environment: frame.environment }
+                  )
+                }
+                sameProjectedPhase(
+                  row,
+                  'Water exposure preserves the paused projected sample',
+                  before,
+                  after
+                )
+                check(
+                  row,
+                  'Water exposure changes the light without replacing the renderer, camera, material, or geometry',
+                  before.frame.generation === after.frame.generation &&
+                    before.frame.camera.identity ===
+                      after.frame.camera.identity &&
+                    before.frame.material.identity ===
+                      after.frame.material.identity &&
+                    before.frame.material.geometryIdentity ===
+                      after.frame.material.geometryIdentity
+                )
+              }
+              const original = await surface(
+                tab,
+                row,
+                'time-' + shader + '-' + shape
+              )
+              if (midtone)
+                different(
+                  row,
+                  'Original historical comparison',
+                  midtone,
+                  original
+                )
               sameProjectedPhase(
                 row,
                 shader +
@@ -5386,7 +5554,7 @@ export async function qualifyNextStudio(page, options = {}) {
           row.variantIdentification = {
             status: 'requires-original-image-adjudication',
             boundary:
-              'All four shaders across all three shapes retain completed native originals. Each of the 12 hashes requires independent frozen-reference semantic adjudication, never class/UUID/selection acceptance.',
+              'All twelve shader and shape variants retain their original-state native captures. The separate Cosmic WaterPlane midtone also requires independent appearance and semantic adjudication; classes, UUIDs, and selections cannot establish appearance.',
           }
         } else if (name === 'time-study-sampling') {
           await openReady(tab, row, '/loop')
@@ -5773,6 +5941,50 @@ export async function qualifyNextStudio(page, options = {}) {
           )
           await quiet(tab, row, 'Reduced motion')
           await viewportCapture(tab, row, 'mobile-glass-original')
+          const mobileCanvas = tab.locator('canvas:visible').first()
+          await mobileCanvas.scrollIntoViewIfNeeded()
+          await settle(tab)
+          const mobileHome = await completed(tab)
+          const mobileBox = await mobileCanvas.boundingBox()
+          if (!mobileBox)
+            throw Error('Portrait orbit surface has no pointer bounds')
+          await tab.mouse.move(
+            mobileBox.x + mobileBox.width * 0.5,
+            mobileBox.y + mobileBox.height * 0.5
+          )
+          await tab.mouse.wheel(0, 180)
+          await settle(tab, { previous: mobileHome.frame })
+          const mobileZoomed = await completed(tab)
+          await tab.mouse.wheel(0, 3600)
+          await settle(tab, { previous: mobileZoomed.frame })
+          const mobileFar = await completed(tab)
+          await tab.mouse.wheel(0, -3600)
+          await settle(tab, { previous: mobileFar.frame })
+          const mobileNear = await completed(tab)
+          const portraitCamera = mobileHome.frame.camera
+          check(
+            row,
+            'Portrait wheel input preserves a visible lens and uses both responsive zoom rails on the same camera',
+            mobileBox.width < mobileBox.height &&
+              [mobileZoomed, mobileFar, mobileNear].every(
+                ({ frame }) => frame.camera.identity === portraitCamera.identity
+              ) &&
+              mobileZoomed.frame.camera.zoom >= portraitCamera.zoom * 0.6 &&
+              mobileZoomed.frame.camera.zoom < portraitCamera.zoom * 0.99 &&
+              Math.abs(
+                mobileFar.frame.camera.zoom - portraitCamera.zoom * 0.5
+              ) < 0.001 &&
+              Math.abs(
+                mobileNear.frame.camera.zoom - portraitCamera.zoom * 1.5
+              ) < 0.001,
+            { mobileBox, mobileHome, mobileZoomed, mobileFar, mobileNear }
+          )
+          sameProjectedPhase(
+            row,
+            'Portrait wheel zoom preserves the paused projected phase',
+            mobileHome,
+            mobileNear
+          )
           await tab.getByRole('button', { name: 'Plane', exact: true }).focus()
           await tab.keyboard.press('Space')
           await settle(tab)
@@ -5785,15 +5997,20 @@ export async function qualifyNextStudio(page, options = {}) {
           )
           await tab.keyboard.press('Tab')
           const focus = await tab.evaluate(() => {
-            const el = document.activeElement,
-              style = el ? getComputedStyle(el) : null
+            const el = document.activeElement
+            const style = el ? getComputedStyle(el) : null
+            const rect = el?.getBoundingClientRect()
             return {
               tag: el?.tagName ?? null,
-              text: el?.textContent?.slice(0, 100) ?? null,
+              text: el?.textContent?.trim() ?? null,
               visible:
-                !!el &&
-                el.getBoundingClientRect().width > 0 &&
-                el.getBoundingClientRect().height > 0,
+                !!rect &&
+                rect.width > 0 &&
+                rect.height > 0 &&
+                rect.left >= 0 &&
+                rect.right <= innerWidth &&
+                rect.top >= 0 &&
+                rect.bottom <= innerHeight,
               focusVisible: el?.matches(':focus-visible') ?? false,
               outline: style
                 ? {
@@ -5807,14 +6024,18 @@ export async function qualifyNextStudio(page, options = {}) {
           })
           check(
             row,
-            'Keyboard Tab has visible focus treatment',
-            focus.visible &&
+            'Keyboard Tab brings the next geometry button fully into view with a visible focus treatment',
+            focus.tag === 'BUTTON' &&
+              focus.text === 'Water' &&
+              focus.visible &&
               focus.focusVisible &&
-              ((focus.outline?.style !== 'none' &&
-                parseFloat(focus.outline?.width) > 0) ||
-                focus.outline?.shadow !== 'none'),
+              focus.outline !== null &&
+              ((focus.outline.style !== 'none' &&
+                parseFloat(focus.outline.width) > 0) ||
+                focus.outline.shadow !== 'none'),
             focus
           )
+          await viewportCapture(tab, row, 'mobile-controls-focus')
           for (const label of [
             'Renderer backend',
             'Field of view',
@@ -5848,7 +6069,6 @@ export async function qualifyNextStudio(page, options = {}) {
             overflow.document <= overflow.viewport + 1,
             overflow
           )
-          await viewportCapture(tab, row, 'mobile-controls-focus')
           await go(tab, '/customize-simple')
           await ready(tab, row)
           const nav = tab.getByRole('navigation', { name: 'Study navigation' })

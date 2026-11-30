@@ -1,50 +1,57 @@
 import React from 'react'
-import { EquirectangularReflectionMapping, Texture } from 'three'
-import * as THREE from 'three'
+import { EquirectangularReflectionMapping } from 'three'
 import { useThree } from '@react-three/fiber'
 import { useRGBELoader } from './useRGBELoader'
 import { useShaderGradientCanvasContext } from '@/ShaderGradientCanvas'
-import { defaultEnvBasePath } from '@shadergradient/core'
+import {
+  defaultEnvBasePath,
+  environmentManifest,
+  type EnvironmentPreset,
+} from '@shadergradient/core'
 
 type Props = {
+  enabled?: boolean
   background?: boolean | 'only'
-  envPreset?: 'city' | 'dawn' | 'lobby'
+  envPreset?: EnvironmentPreset
   loadingCallback?: (percentage: number) => void
 }
 
-const isRef = (obj: any): obj is React.MutableRefObject<THREE.Scene> =>
-  obj.current && obj.current.isScene
-const resolveScene = (
-  scene: THREE.Scene | React.MutableRefObject<THREE.Scene>
-) => (isRef(scene) ? scene.current : scene)
-
-export function EnvironmentMap({ background = false, envPreset }: Props) {
+export function EnvironmentMap({
+  enabled = true,
+  background = false,
+  envPreset = 'city',
+}: Props) {
   const { envBasePath } = useShaderGradientCanvasContext()
   const path = envBasePath || defaultEnvBasePath
-  const city = useRGBELoader('city.hdr', { path })
-  const dawn = useRGBELoader('dawn.hdr', { path })
-  const lobby = useRGBELoader('lobby.hdr', { path })
-  const textures = { city, dawn, lobby }
-  const map: THREE.Texture = textures[envPreset]
-
-  const defaultScene = useThree((state) => state.scene)
+  const map = useRGBELoader(enabled ? environmentManifest[envPreset] : null, {
+    path,
+  })
+  const target = useThree((state) => state.scene)
+  const invalidate = useThree((state) => state.invalidate)
 
   React.useLayoutEffect(() => {
-    if (map) {
-      const target = resolveScene(defaultScene)
-      const oldbg = target.background
-      const oldenv = target.environment
-      if (background !== 'only') target.environment = map
-      if (background) target.background = map
-      return () => {
-        if (background !== 'only') target.environment = oldenv
-        if (background) target.background = 'black'
+    if (!map) return
+    map.mapping = EquirectangularReflectionMapping
+    // Snapshot only when the decoded selection actually takes ownership.
+    const oldbg = target.background
+    const oldenv = target.environment
+    if (background !== 'only') target.environment = map
+    if (background) target.background = map
+    invalidate()
+
+    return () => {
+      let restored = false
+      if (background !== 'only' && target.environment === map) {
+        target.environment = oldenv
+        restored = true
       }
+      if (background && target.background === map) {
+        target.background = oldbg
+        restored = true
+      }
+      if (restored) invalidate()
     }
-  }, [defaultScene, map, background])
+  }, [target, map, background, invalidate])
 
-  const texture: Texture = map
-  texture.mapping = EquirectangularReflectionMapping
-
-  return null
+  return enabled && !map ? <ambientLight intensity={0.4} /> : null
 }

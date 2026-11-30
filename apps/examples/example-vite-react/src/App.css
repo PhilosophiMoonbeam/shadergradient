@@ -1,42 +1,85 @@
-#root {
-  max-width: 1280px;
-  margin: 0 auto;
+main {
+  max-width: 1100px;
+  margin: auto;
   padding: 2rem;
-  text-align: center;
 }
-
-.logo {
-  height: 6em;
-  padding: 1.5em;
-  will-change: filter;
-  transition: filter 300ms;
+header {
+  max-width: 42rem;
+  margin-bottom: 2rem;
 }
-.logo:hover {
-  filter: drop-shadow(0 0 2em #646cffaa);
+h1 {
+  font-size: clamp(2rem, 6vw, 4rem);
+  line-height: 1.05;
+  letter-spacing: -0.055em;
+  margin: 0.6rem 0;
 }
-.logo.react:hover {
-  filter: drop-shadow(0 0 2em #61dafbaa);
+.preview {
+  height: min(65vh, 600px);
+  min-height: 300px;
+  border-radius: 24px;
+  overflow: hidden;
+  background: linear-gradient(130deg, #ff5005, #dbba95, #d0bce1);
+  box-shadow: 0 20px 80px #0004;
 }
-
-@keyframes logo-spin {
-  from {
-    transform: rotate(0deg);
+.fallback {
+  padding: 2rem;
+  color: #19151c;
+}
+.toolbar,
+.controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 1rem;
+}
+.toolbar {
+  margin: 2rem 0;
+}
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+}
+label:has(input[type='checkbox']) {
+  flex-direction: row;
+  align-items: center;
+}
+input,
+select {
+  font: inherit;
+  color: inherit;
+  background: #292532;
+  border: 1px solid #655b74;
+  border-radius: 7px;
+  padding: 0.5rem;
+  min-width: 0;
+}
+input[type='color'] {
+  width: 100%;
+  height: 2.5rem;
+  padding: 0.15rem;
+}
+input[type='checkbox'] {
+  accent-color: #f2a8cd;
+}
+details {
+  padding: 1rem 0;
+  border-top: 1px solid #51495b;
+}
+summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-bottom: 1rem;
+}
+footer {
+  color: #c5bbce;
+  margin: 2rem 0;
+}
+[role='alert'] {
+  color: #ffb5b5;
+}
+@media (max-width: 600px) {
+  main {
+    padding: 1rem;
   }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  a:nth-of-type(2) .logo {
-    animation: logo-spin infinite 20s linear;
-  }
-}
-
-.card {
-  padding: 2em;
-}
-
-.read-the-docs {
-  color: #888;
 }

@@ -1,4 +1,4 @@
-import type { TimeSettings } from './types.js'
+import type { TimeSettings } from './settings-types'
 
 /** Accumulate active finite positive deltas only; pause/resume never samples wall time.
  * The caller owns elapsed and explicit uTime seeks; uSpeed remains shader input.

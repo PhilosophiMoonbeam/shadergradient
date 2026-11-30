@@ -1,0 +1,9 @@
+ShaderGradient Vue dependency notices
+===================================
+
+The classic adapter uses the shader and Halftone assets from
+@shadergradient/core. The modern adapter uses @shadergradient/three.
+Those separately installed packages include their own LICENSE and
+THIRD-PARTY-NOTICES files for the respective GLSL and TSL implementations.
+The Vue, Tres, Three and camera-controls modules are runtime imports,
+not bundled source in this distribution.

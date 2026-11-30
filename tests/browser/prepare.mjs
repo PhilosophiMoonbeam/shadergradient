@@ -42,11 +42,24 @@ import {
   verifyPreparedFrameworkConsumers,
 } from './prepare-svelte.mjs'
 import { chromiumLaunchOptions } from './chromium.mjs'
-import { captureBackendCapabilities } from './backend-capabilities.mjs'
+import { navigateAndCaptureBackendCapabilities } from './backend-capabilities.mjs'
 import { auditPreparedPackageBoundaries } from '../parity/boundaries.mjs'
 import { prepareFrameworkOwnershipFixtures } from '../parity/ownership-consumers.mjs'
 import { pinPackedManifest } from '../parity/package-consumers.mjs'
+import { kitHmrPort, stageKitHmrFixture } from './kit-hmr.mjs'
+import { executionIdentity } from './execution-identity.mjs'
+import { preparedRuntimeLaunch } from './prepared-runtime-launch.mjs'
+import {
+  claimStarterControlSlot,
+  starterArchiveBudgetBytes,
+  starterCaptureLimit,
+  starterControlSlots,
+  starterLogicalReportLimit,
+} from './starter-evidence-policy.mjs'
 
+const startedAt = Date.now()
+const rootBudgetMs = 5 * 60 * 60_000
+const rootDeadline = performance.now() + rootBudgetMs
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const bun = process.env.npm_execpath
 assert.ok(
@@ -95,7 +108,6 @@ const manifestPath =
   options.manifestPath ??
   join(artifactRoot, 'prepared-native-consumers.json')
 const evidence = join(root, 'e2e-results', id)
-await mkdir(evidence, { recursive: true })
 const abort = new AbortController()
 const resources = []
 let nativeOperation
@@ -104,7 +116,8 @@ const processNames = new Map()
 const report = {
   schemaVersion: 1,
   id,
-  startedAt: new Date().toISOString(),
+  startedAt: new Date(startedAt).toISOString(),
+  matrixDeadline: new Date(startedAt + rootBudgetMs).toISOString(),
   status: 'running',
   node: process.version,
   scope: options.scope,
@@ -116,6 +129,7 @@ const report = {
     logBytesPerProcess: 16 * 1024 ** 2,
     // Complete multi-engine proof retains canonical blobs and official report assets.
     browserOutputBytes: 3 * 1024 ** 3,
+    kitHmrOutputBytes: 128 * 1024 ** 2,
     retainedEvidence:
       'At most three verified inactive owned runs, maximum age 14 days; startup refuses excess or expired evidence until it is archived and explicitly retired. The controller never automatically deletes historical evidence. CI artifacts expire after 14 days.',
     legacy:
@@ -142,24 +156,6 @@ function text(error) {
   }
 }
 
-async function executionIdentity() {
-  const directory = join(root, 'tests/browser')
-  const names = (await readdir(directory))
-    .filter((name) => /\.(?:mjs|ts)$/.test(name))
-    .sort()
-  const files = []
-  for (const path of [
-    'playwright.config.ts',
-    ...names.map((name) => `tests/browser/${name}`),
-    ...(await readdir(join(root, 'tests/parity')))
-      .filter((name) => /\.(?:mjs|ts)$/.test(name))
-      .sort()
-      .map((name) => `tests/parity/${name}`),
-  ]) {
-    files.push({ path, sha256: digest(await readFile(join(root, path))) })
-  }
-  return { fingerprint: digest(JSON.stringify(files)), files }
-}
 let prepared
 let frameworkOwnershipRuntime
 let ownsArtifacts = false
@@ -180,6 +176,7 @@ function rememberFailure(error) {
   hasFailure = true
   failure = error
 }
+let deadlineTimer
 let signalFailure
 let outputMonitor
 let budgetTask = Promise.resolve()
@@ -187,8 +184,17 @@ let budgetRunning = false
 
 function fail(error) {
   rememberFailure(error)
+  clearTimeout(deadlineTimer)
   if (!abort.signal.aborted) abort.abort(error)
   for (const resource of resources) resource.interrupt()
+}
+function expireRootBudget() {
+  fail(new Error('Root integration active-use deadline exceeded (5 hours)'))
+}
+function checkRootBudget() {
+  if (!abort.signal.aborted && performance.now() >= rootDeadline)
+    expireRootBudget()
+  abort.signal.throwIfAborted()
 }
 function interrupt(error) {
   signalFailure ??= error
@@ -210,8 +216,6 @@ const onTERM = () =>
       exitCode: 143,
     })
   )
-process.once('SIGINT', onINT)
-process.once('SIGTERM', onTERM)
 
 function dead(pid) {
   assert.ok(Number.isSafeInteger(pid) && pid > 1, 'Invalid owner PID')
@@ -310,13 +314,15 @@ async function claimIntegration() {
 }
 
 async function bounded(action, milliseconds, label, signal) {
+  signal?.throwIfAborted()
   let timer
   let cancel
   const stop = new Promise((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`${label}: exceeded ${milliseconds}ms`)),
-      milliseconds
-    )
+    if (milliseconds !== undefined)
+      timer = setTimeout(
+        () => reject(new Error(`${label}: exceeded ${milliseconds}ms`)),
+        milliseconds
+      )
     if (signal) {
       cancel = () => reject(signal.reason)
       if (signal.aborted) cancel()
@@ -339,7 +345,7 @@ function start(
   launch,
   { service = false, echo = false, allowDuringFailure = false } = {}
 ) {
-  if (!allowDuringFailure) abort.signal.throwIfAborted()
+  if (!allowDuringFailure) checkRootBudget()
   const occurrence = (processNames.get(name) ?? 0) + 1
   processNames.set(name, occurrence)
   if (occurrence > 1) name = `${name}-${occurrence}`
@@ -406,21 +412,21 @@ function start(
           }
           // The group may outlive its leader even after stdio drains.
           send('SIGKILL')
-          await bounded(
-            async () => {
-              for (;;) {
-                try {
-                  process.kill(-child.pid, 0)
-                } catch (cause) {
-                  if (cause.code === 'ESRCH') return
-                  throw cause
-                }
-                await delay(10)
-              }
-            },
-            4000,
-            `${name}: verify owned process group stopped`
-          )
+          const groupDeadline = performance.now() + 4000
+          for (;;) {
+            try {
+              process.kill(-child.pid, 0)
+            } catch (cause) {
+              if (cause.code === 'ESRCH') break
+              throw cause
+            }
+            const remaining = groupDeadline - performance.now()
+            if (remaining <= 0)
+              throw new Error(
+                `${name}: verify owned process group stopped: exceeded 4000ms`
+              )
+            await delay(Math.min(10, remaining))
+          }
         }
         record.status = 'released'
       } finally {
@@ -543,6 +549,9 @@ async function command(name, launch, timeout = 20 * 60_000) {
     await bounded(() => child.completion, timeout, name, abort.signal)
     child.assertSuccess()
     return child.output
+  } catch (cause) {
+    rememberFailure(cause)
+    throw cause
   } finally {
     await child.stop()
   }
@@ -966,6 +975,13 @@ async function prepareOwnershipRuntime() {
   return frameworkOwnershipRuntime
 }
 
+function kitHmrRoot() {
+  return join(prepared.artifactRoot, `kit-hmr-${id}`)
+}
+
+let ownedKitHmrRoot
+let kitHmrSetup
+
 async function startServers(project) {
   const selected = project.metadata.integrationServer
   if (project.metadata.frameworkOwnership === true) {
@@ -978,6 +994,28 @@ async function startServers(project) {
         launches.get(entry.id),
         entry.entryPath
       )
+    return
+  }
+  if (selected === 'native-kit-hmr') {
+    kitHmrSetup = (async () => {
+      await assertFreePort(kitHmrPort)
+      const cell = prepared.consumers.find(({ id }) => id === 'kit-current')
+      assert.ok(cell, 'Kit HMR requires the admitted kit-current cell')
+      const directory = kitHmrRoot()
+      await mkdir(directory, { mode: 0o700 })
+      ownedKitHmrRoot = directory
+      report.kitHmr = { directory, port: kitHmrPort }
+      const staged = await stageKitHmrFixture({
+        directory: join(directory, 'fixture'),
+        cell,
+        checkout: root,
+        port: kitHmrPort,
+        signal: abort.signal,
+      })
+      report.kitHmr.registration = await json(staged.registrationPath)
+      await serve(selected, kitHmrPort, staged.launch, staged.readyPath)
+    })()
+    await kitHmrSetup
     return
   }
   const native = project.metadata.nativeSvelte === true
@@ -1128,7 +1166,11 @@ async function startServers(project) {
     if (selected !== `native-packed-${id}`) continue
     const cell = prepared.consumers.find((consumer) => consumer.id === id)
     assert.ok(cell, `Missing prepared packed consumer ${id}`)
-    await serve(`native-packed-${id}`, cell.port, cell.launch)
+    await serve(
+      `native-packed-${id}`,
+      cell.port,
+      await preparedRuntimeLaunch(prepared, cell, 'consumer')
+    )
   }
   assert.ok(
     servers.some(({ name }) => name === selected),
@@ -1312,25 +1354,32 @@ async function probeBackends(project, waveName) {
             })
           )
           probe.phase = 'navigate'
-          const response = await page.goto(probe.requestURL, {
-            timeout: 30_000,
-          })
-          probe.navigationStatus = response?.status() ?? null
-          probe.phase = 'fixture-ready'
-          await page.waitForFunction(
-            () => window.gradientFixture?.version === 1,
-            undefined,
-            { timeout: 30_000 }
-          )
-          probe.phase = 'scroll-wrapper'
-          await page
-            .locator(
-              '[data-testid="gradient-wrapper"], [data-testid="managed-placement"]'
+          const { capabilities: gl } =
+            await navigateAndCaptureBackendCapabilities(
+              page,
+              probe.requestURL,
+              {
+                navigation: { timeout: 30_000 },
+                async beforeCapture({ navigationStatus, navigationURL }) {
+                  probe.navigationStatus = navigationStatus
+                  probe.navigationURL = navigationURL
+                  probe.phase = 'fixture-ready'
+                  await page.waitForFunction(
+                    () => window.gradientFixture?.version === 1,
+                    undefined,
+                    { timeout: 30_000 }
+                  )
+                  probe.phase = 'scroll-wrapper'
+                  await page
+                    .locator(
+                      '[data-testid="gradient-wrapper"], [data-testid="managed-placement"]'
+                    )
+                    .first()
+                    .scrollIntoViewIfNeeded()
+                  probe.phase = 'webgl-observation'
+                },
+              }
             )
-            .first()
-            .scrollIntoViewIfNeeded()
-          probe.phase = 'webgl-observation'
-          const gl = await captureBackendCapabilities(page)
           probe.phase = 'frame-ready'
           await page.waitForFunction(
             () => {
@@ -1758,6 +1807,12 @@ async function assertSupportReleased() {
 
 async function releaseWave(resourceIndex, serverIndex) {
   const errors = []
+  // A canceled wave can reach finally before a pending staging operation has
+  // returned. Drain it before taking the process and namespace cleanup set.
+  if (kitHmrSetup) {
+    await Promise.allSettled([kitHmrSetup])
+    kitHmrSetup = undefined
+  }
   const stopped = await Promise.allSettled(
     resources
       .slice(resourceIndex)
@@ -1786,6 +1841,29 @@ async function releaseWave(resourceIndex, serverIndex) {
         status: 'failed',
         error: text(cause),
       })
+    }
+  }
+  if (ownedKitHmrRoot && errors.length === 0) {
+    try {
+      await assertFreePort(kitHmrPort)
+      const directory = ownedKitHmrRoot
+      assert.equal(await realpath(directory), directory)
+      assert.ok((await lstat(directory)).isDirectory())
+      const bytes = await directoryBytes(directory)
+      await rm(directory, { recursive: true })
+      ownedKitHmrRoot = undefined
+      report.cleanup.push({
+        name: 'native-kit-hmr-fixture',
+        directory,
+        observedBytesBeforeRetirement: bytes,
+        status: 'released',
+      })
+      assert.ok(
+        bytes <= report.limits.kitHmrOutputBytes,
+        'Kit HMR fixture/cache namespace exceeded its registered 128 MiB budget'
+      )
+    } catch (cause) {
+      errors.push(cause)
     }
   }
   if (errors.length) {
@@ -1932,12 +2010,8 @@ async function verifyWaveBlob(wave, blobs) {
   }
 }
 
-async function retainPassedWave(wave, cases, blobs, deadline) {
-  abort.signal.throwIfAborted()
-  assert.ok(
-    Date.now() < deadline,
-    'Playwright shared matrix deadline exhausted before retention'
-  )
+async function retainPassedWave(wave, cases, blobs) {
+  checkRootBudget()
   const producer = dirname(wave.blob)
   const proof = join(evidence, `${wave.name}-retention.json`)
   const originals = new Set(
@@ -1952,11 +2026,6 @@ async function retainPassedWave(wave, cases, blobs, deadline) {
     method: 'official-playwright-merge-reports-json/sha256',
   }
   try {
-    const remaining = deadline - Date.now()
-    assert.ok(
-      remaining > 0,
-      'Playwright shared matrix deadline exhausted before archive validation'
-    )
     const validator = start(
       `${wave.name}-retention`,
       bunLaunch(
@@ -1968,18 +2037,20 @@ async function retainPassedWave(wave, cases, blobs, deadline) {
     try {
       await bounded(
         () => validator.completion,
-        Math.min(5 * 60_000, remaining),
+        5 * 60_000,
         `${wave.name}: validate canonical browser evidence`,
         abort.signal
       )
       validator.assertSuccess()
     } catch (cause) {
       validationFailure = cause
+      rememberFailure(cause)
     } finally {
       try {
         await validator.stop()
       } catch (cause) {
         validationFailure ??= cause
+        rememberFailure(cause)
       }
     }
     if (validationFailure) throw validationFailure
@@ -2017,15 +2088,11 @@ async function retainPassedWave(wave, cases, blobs, deadline) {
     wave.retention.rawFiles = rawFiles
     wave.retention.validatedAt = new Date().toISOString()
     wave.retention.archive = await evidenceDigest(wave.blob)
-    abort.signal.throwIfAborted()
-    assert.ok(
-      Date.now() < deadline,
-      'Playwright shared matrix deadline exhausted during archive validation'
-    )
+    checkRootBudget()
     await collectWaveBlob(wave, blobs, true)
     wave.retention.canonical = wave.canonicalBlob
     await putJSON(join(evidence, 'report.json'), report)
-    abort.signal.throwIfAborted()
+    checkRootBudget()
     // Both the producer and official validator have fully released their PGIDs.
     // Every raw payload is now verified in the canonical archive.
     await rm(wave.output, { recursive: true })
@@ -2036,10 +2103,7 @@ async function retainPassedWave(wave, cases, blobs, deadline) {
     )
     await unlink(proof)
     wave.retention.proofRemoved = true
-    assert.ok(
-      Date.now() < deadline,
-      'Playwright shared matrix deadline exhausted during retention'
-    )
+    checkRootBudget()
     wave.retention.status = 'retained'
   } catch (cause) {
     wave.retention.status = 'failed'
@@ -2049,6 +2113,7 @@ async function retainPassedWave(wave, cases, blobs, deadline) {
 }
 
 async function runProjectWaves(runtime) {
+  checkRootBudget()
   const forwarded = waveArguments()
   const env = {
     E2E_MANAGED_SERVERS: '1',
@@ -2060,6 +2125,11 @@ async function runProjectWaves(runtime) {
     E2E_FRAMEWORK_OWNERSHIP_MANIFEST: join(
       evidence,
       'framework-ownership-manifest.json'
+    ),
+    E2E_KIT_HMR_REGISTRATION: join(
+      kitHmrRoot(),
+      'fixture',
+      'registration.json'
     ),
   }
   const planPath = join(evidence, 'playwright-plan.json')
@@ -2105,16 +2175,14 @@ async function runProjectWaves(runtime) {
   report.unexecutedCases = null
   const blobs = join(evidence, 'blobs')
   await mkdir(blobs)
-  const deadline = Date.now() + 5 * 60 * 60_000
-  report.matrixDeadline = new Date(deadline).toISOString()
   let matrixFailure
+  const recordMatrixFailure = (cause) => {
+    rememberFailure(cause)
+    matrixFailure ??= cause
+  }
   try {
     for (const [index, project] of projects.entries()) {
-      abort.signal.throwIfAborted()
-      assert.ok(
-        Date.now() < deadline,
-        'Playwright shared matrix deadline exhausted'
-      )
+      checkRootBudget()
       const waveName = `wave-${String(index + 1).padStart(2, '0')}`
       const cases = planned.filter((test) => test.projectName === project.name)
       const testList = join(evidence, `${waveName}-tests.txt`)
@@ -2182,28 +2250,30 @@ async function runProjectWaves(runtime) {
               browser.assertSuccess()
             } catch (cause) {
               browserFailure = cause
+              rememberFailure(cause)
             } finally {
               try {
                 await browser.stop()
               } catch (cause) {
                 browserFailure ??= cause
+                rememberFailure(cause)
               }
             }
             if (browserFailure) throw browserFailure
           },
-          Math.max(1, deadline - Date.now()),
-          'Playwright shared matrix deadline',
+          undefined,
+          waveName,
           abort.signal
         )
+        checkRootBudget()
         wave.status = 'passed'
       } catch (cause) {
         wave.status = 'failed'
         wave.error = text(cause)
         waveFailure = cause
+        recordMatrixFailure(cause)
+        fail(cause)
       } finally {
-        // Interrupt pending launch/readiness/browser work before waiting for
-        // cleanup. A timed-out action must not acquire the next resource.
-        if (wave.status !== 'passed') fail(new Error(`${waveName} stopped`))
         try {
           await releaseWave(resourceIndex, serverIndex)
           wave.cleanupStatus = 'released'
@@ -2212,6 +2282,7 @@ async function runProjectWaves(runtime) {
           wave.status = 'failed'
           wave.cleanupError = text(cause)
           waveFailure ??= cause
+          recordMatrixFailure(cause)
         } finally {
           wave.finishedAt = new Date().toISOString()
           await putJSON(join(evidence, 'report.json'), report)
@@ -2219,15 +2290,12 @@ async function runProjectWaves(runtime) {
       }
       if (!waveFailure) {
         try {
-          await retainPassedWave(wave, cases, blobs, deadline)
-          assert.ok(
-            Date.now() < deadline,
-            'Playwright shared matrix deadline exhausted after retention'
-          )
+          await retainPassedWave(wave, cases, blobs)
         } catch (cause) {
           wave.status = 'failed'
           wave.retentionError = text(cause)
           waveFailure = cause
+          recordMatrixFailure(cause)
         } finally {
           await putJSON(join(evidence, 'report.json'), report)
         }
@@ -2235,7 +2303,7 @@ async function runProjectWaves(runtime) {
       if (waveFailure) throw waveFailure
     }
   } catch (cause) {
-    matrixFailure = cause
+    recordMatrixFailure(cause)
   } finally {
     for (const wave of report.waves) {
       try {
@@ -2256,7 +2324,7 @@ async function runProjectWaves(runtime) {
         }
         report.blobErrors ??= []
         report.blobErrors.push({ wave: wave.name, error: text(cause) })
-        matrixFailure ??= cause
+        recordMatrixFailure(cause)
       }
     }
     const completed = (await readdir(blobs)).filter((name) =>
@@ -2270,8 +2338,10 @@ async function runProjectWaves(runtime) {
       .map((wave) => wave.name)
     if (report.unknownStartedWaves.length) {
       report.executionMembership = 'partial-missing-started-wave-reports'
-      matrixFailure ??= new Error(
-        'Started browser waves lack official reports; their execution membership is unknown'
+      recordMatrixFailure(
+        new Error(
+          'Started browser waves lack official reports; their execution membership is unknown'
+        )
       )
     }
     if (completed.length) {
@@ -2390,18 +2460,18 @@ async function runProjectWaves(runtime) {
           'Canonical ZIPs and official JSON-referenced assets retained; verified nonattachment merge expansions removed after valid official JSON/HTML'
       } catch (cause) {
         report.mergeError = text(cause)
-        matrixFailure ??= mergeSignal?.aborted ? mergeSignal.reason : cause
+        recordMatrixFailure(mergeSignal?.aborted ? mergeSignal.reason : cause)
       } finally {
         try {
           await merge.stop()
         } catch (cause) {
           report.mergeCleanupError = text(cause)
-          matrixFailure ??= cause
+          recordMatrixFailure(cause)
         }
       }
     } else if (!matrixFailure) {
-      matrixFailure = new Error(
-        'Browser matrix produced no official blob evidence'
+      recordMatrixFailure(
+        new Error('Browser matrix produced no official blob evidence')
       )
     }
   }
@@ -2451,7 +2521,15 @@ async function saveNativeEvidence() {
   let copied = 0
   // Original screenshots have a separate matrix-derived pool. They are not
   // repeated as base64 inside every structured report.
-  const archiveBudget = (12 * 64 * 1024 ** 2 * 3) / 4
+  const archiveBudget = starterArchiveBudgetBytes
+  const nativeSlots = prepared
+    ? starterControlSlots(prepared, false)
+    : new Set()
+  const frameworkSlots = prepared
+    ? starterControlSlots(prepared, true)
+    : new Set()
+  const archiveReferenceLimit =
+    (nativeSlots.size + frameworkSlots.size) * starterCaptureLimit
   let archived = 0
   let archivedFiles = 0
   const archives = []
@@ -2497,18 +2575,18 @@ async function saveNativeEvidence() {
             reference.bytes,
             'Original screenshot declared size differs'
           )
-          assert.ok(bytes <= (64 * 1024 ** 2 * 3) / 4)
+          assert.ok(bytes <= (starterLogicalReportLimit * 3) / 4)
           archive.bytes += bytes
           archive.files += 1
           archived += bytes
           archivedFiles++
           assert.ok(
             archived <= archiveBudget,
-            'Original screenshot archive exceeds its 576 MiB matrix budget'
+            'Original screenshot archive exceeds its shared 576 MiB budget'
           )
           assert.ok(
-            archivedFiles <= 12 * 64,
-            'Original screenshot archive exceeds its 768-image bound'
+            archivedFiles <= archiveReferenceLimit,
+            'Original screenshot archive exceeds its matrix-derived image bound'
           )
           assert.equal(
             await fileSHA256(path),
@@ -2541,10 +2619,10 @@ async function saveNativeEvidence() {
       assert.equal(retention.status, 'retained')
       assert.ok(Array.isArray(value.originals))
       assert.equal(value.originals.length, retention.captureCount)
-      assert.ok(value.originals.length <= 64)
+      assert.ok(value.originals.length <= starterCaptureLimit)
       assert.match(retention.originalJSON.sha256, /^[a-f0-9]{64}$/)
       assert.ok(Number.isSafeInteger(retention.originalJSON.bytes))
-      assert.ok(retention.originalJSON.bytes <= 64 * 1024 ** 2)
+      assert.ok(retention.originalJSON.bytes <= starterLogicalReportLimit)
       assert.match(
         retention.metadata.path,
         /^starter-controls-\d{2}-[a-f0-9]{64}\.json$/
@@ -2559,6 +2637,7 @@ async function saveNativeEvidence() {
       )
       const metadata = JSON.parse(metadataBytes)
       assert.equal(metadata.schemaVersion, 1)
+      claimStarterControlSlot(archive.slots, metadata.owner)
       assert.deepEqual(metadata.originalJSON, retention.originalJSON)
       assert.equal(metadata.captureCount, value.originals.length)
       assert.deepEqual(
@@ -2621,12 +2700,13 @@ async function saveNativeEvidence() {
     join(namespace, 'logs'),
     join(evidence, 'native-preparation-logs')
   )
-  for (const [sourceKey, retainedKey, directory] of [
-    ['runtimeReport', 'retainedRuntimeReport', 'native-runtime'],
+  for (const [sourceKey, retainedKey, directory, slots] of [
+    ['runtimeReport', 'retainedRuntimeReport', 'native-runtime', nativeSlots],
     [
       'frameworkRuntimeReport',
       'retainedFrameworkRuntimeReport',
       'framework-runtime',
+      frameworkSlots,
     ],
   ]) {
     const runtimeReport = report.native?.[sourceKey]
@@ -2693,11 +2773,12 @@ async function saveNativeEvidence() {
     if (declaration) {
       assert.equal(declaration.schemaVersion, 1)
       assert.equal(declaration.directory, 'starter-controls-originals')
+      const maxReports = slots.size
       for (const [key, value] of Object.entries({
-        maxReports: 12,
-        maxCapturesPerReport: 64,
-        maxLogicalJSONBytesPerReport: 64 * 1024 ** 2,
-        maxReferences: 12 * 64,
+        maxReports,
+        maxCapturesPerReport: starterCaptureLimit,
+        maxLogicalJSONBytesPerReport: starterLogicalReportLimit,
+        maxReferences: maxReports * starterCaptureLimit,
         budgetBytes: archiveBudget,
       }))
         assert.equal(declaration[key], value, `Wrong original archive ${key}`)
@@ -2715,14 +2796,17 @@ async function saveNativeEvidence() {
           Number.isSafeInteger(declaration[key]) && declaration[key] >= 0,
           `Invalid original archive ${key}`
         )
-      assert.ok(declaration.reports <= 12)
-      assert.ok(declaration.references <= declaration.reports * 64)
+      assert.ok(declaration.reports <= maxReports)
+      assert.ok(
+        declaration.references <= declaration.reports * starterCaptureLimit
+      )
       assert.ok(declaration.uniqueFiles <= declaration.references)
       assert.ok(declaration.retainedReports <= declaration.reports)
       assert.ok(declaration.retainedReferences <= declaration.references)
       assert.ok(declaration.bytes <= declaration.logicalPNGBytes)
       assert.ok(
-        declaration.logicalJSONBytes <= declaration.reports * 64 * 1024 ** 2
+        declaration.logicalJSONBytes <=
+          declaration.reports * starterLogicalReportLimit
       )
       assert.ok(
         declaration.logicalPNGBytes <= (declaration.logicalJSONBytes * 3) / 4
@@ -2744,7 +2828,7 @@ async function saveNativeEvidence() {
           `starter-controls-originals/${reference.sha256}.png`
         )
         assert.ok(Number.isSafeInteger(reference.bytes) && reference.bytes > 0)
-        assert.ok(reference.bytes <= (64 * 1024 ** 2 * 3) / 4)
+        assert.ok(reference.bytes <= (starterLogicalReportLimit * 3) / 4)
         const filename = basename(reference.path)
         assert.ok(
           !expected.has(filename),
@@ -2759,6 +2843,7 @@ async function saveNativeEvidence() {
         bytes: 0,
         files: 0,
         expected,
+        slots,
         retainedReports: 0,
         retainedReferences: 0,
         logicalJSONBytes: 0,
@@ -2777,12 +2862,14 @@ async function saveNativeEvidence() {
       assert.equal(archive.retainedReferences, declaration.retainedReferences)
       assert.ok(archive.logicalJSONBytes <= declaration.logicalJSONBytes)
       assert.ok(archive.logicalPNGBytes <= declaration.logicalPNGBytes)
-      if (observed.status === 'passed')
+      if (observed.status === 'passed') {
         assert.equal(
-          declaration.retainedReports,
-          declaration.reports,
+          slots.size,
+          0,
           'Successful runtime omitted original controls'
         )
+        assert.equal(declaration.retainedReports, declaration.maxReports)
+      }
       if (declaration.retainedReports === declaration.reports) {
         assert.equal(declaration.retainedReferences, declaration.references)
         assert.equal(archive.logicalJSONBytes, declaration.logicalJSONBytes)
@@ -2893,16 +2980,34 @@ async function assertOriginalRuntimeRetired(runtime, expectedIds) {
   }
 }
 
+// Keep one active-use deadline, including preparation and browser planning.
+// Cleanup and post-abort diagnostic merge keep their own shutdown bounds.
+deadlineTimer = setTimeout(
+  expireRootBudget,
+  Math.max(0, Math.ceil(rootDeadline - performance.now()))
+)
+process.once('SIGINT', onINT)
+process.once('SIGTERM', onTERM)
 try {
+  await mkdir(evidence, { recursive: true })
+} catch (cause) {
+  clearTimeout(deadlineTimer)
+  throw cause
+}
+
+try {
+  checkRootBudget()
   await claimIntegration()
-  report.executionCandidate = await executionIdentity()
-  abort.signal.throwIfAborted()
+  checkRootBudget()
+  report.executionCandidate = await executionIdentity(root)
+  checkRootBudget()
   if (artifactRoot) {
     // Exclusive creation means a failed fresh preparation can never reclaim an
     // older caller-owned namespace with the same generic F26 owner string.
     await mkdir(artifactRoot)
     ownsArtifacts = true
   }
+  checkRootBudget()
   nativeOperation = 'preparation'
   prepared = await prepareNativeConsumers({
     signal: abort.signal,
@@ -2953,9 +3058,15 @@ try {
         (name) => `tests/svelte/contracts/${name}.test.mjs`
       ),
       'tests/browser/owned-process.test.mjs',
+      'tests/browser/starter-evidence-policy.test.mjs',
+      'tests/svelte/contracts/packed-native-provenance.test.mjs',
+      'tests/parity/optical-compare.test.mjs',
       'tests/svelte/preparation-budget.test.mjs',
+      'tests/parity/source.test.mjs',
+      'tests/parity/lifecycle.test.mjs',
     ],
     cwd: root,
+    env: { NODE_OPTIONS: '', NODE_PATH: '' },
   })
   await command('native-public-types', {
     command: process.execPath,
@@ -3021,15 +3132,16 @@ try {
       if (budgetRunning) return
       budgetRunning = true
       const ownership = report.frameworkOwnership
-      budgetTask = Promise.all(
-        [
-          join(root, 'test-results'),
-          join(root, 'playwright-report'),
-          evidence,
-          ...(ownership ? [ownership.runtimeRoot] : []),
-        ].map(directoryBytes)
-      )
+      const kitHmr = ownedKitHmrRoot
+      budgetTask = Promise.all([
+        directoryBytes(join(root, 'test-results')),
+        directoryBytes(join(root, 'playwright-report')),
+        directoryBytes(evidence),
+        ownership ? directoryBytes(ownership.runtimeRoot) : 0,
+        kitHmr ? directoryBytes(kitHmr) : 0,
+      ])
         .then((counts) => {
+          const [, , , ownershipBytes, kitHmrBytes] = counts
           assert.ok(
             counts.reduce((sum, count) => sum + count, 0) <=
               report.limits.browserOutputBytes,
@@ -3037,8 +3149,13 @@ try {
           )
           if (ownership)
             assert.ok(
-              counts.at(-1) <= ownership.budgetBytes,
+              ownershipBytes <= ownership.budgetBytes,
               'Ownership fixture/cache namespace exceeded its registered 128 MiB budget'
+            )
+          if (kitHmr)
+            assert.ok(
+              kitHmrBytes <= report.limits.kitHmrOutputBytes,
+              'Kit HMR fixture/cache namespace exceeded its registered 128 MiB budget'
             )
         })
         .catch(fail)
@@ -3048,6 +3165,13 @@ try {
     }, 15_000)
     await runProjectWaves(runtime)
     assert.deepEqual(
+      await loadPreparedNativeConsumers(prepared.manifestPath, {
+        signal: abort.signal,
+      }),
+      prepared,
+      'Prepared artifacts changed during canonical browser waves'
+    )
+    assert.deepEqual(
       await fingerprintPackedConsumerVerification(prepared, {
         signal: abort.signal,
       }),
@@ -3056,17 +3180,18 @@ try {
     )
   }
   assert.deepEqual(
-    await executionIdentity(),
+    await executionIdentity(root),
     report.executionCandidate,
-    'Browser controllers/specifications changed during qualification; retained evidence is not an unchanged candidate pass'
+    'Browser controllers, specifications, or runtime sources changed during qualification; retained evidence is not an unchanged candidate pass'
   )
+  checkRootBudget()
   report.status = 'passed'
 } catch (cause) {
-  rememberFailure(cause)
   fail(cause)
   report.status = 'failed'
   report.error = text(failure)
 } finally {
+  clearTimeout(deadlineTimer)
   clearInterval(outputMonitor)
   await budgetTask
   // Stop all owned groups concurrently so cancellation doesn't accumulate one

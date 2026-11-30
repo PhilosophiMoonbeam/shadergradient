@@ -4,7 +4,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { test, expect, type Page, type TestInfo } from '@playwright/test'
 import { attachEvidence } from './evidence'
-import { frameworkOwnershipCells } from '../parity/ownership-consumers.mjs'
+import { frameworkOwnershipCells } from '../parity/ownership-cells.mjs'
 import { qualifyLab } from '../parity/lab-qualify.mjs'
 import { qualifyClassicHostOwnership } from '../parity/classic-host-ownership-qualify.mjs'
 import { qualifyClassicTerminalNegative } from '../parity/classic-terminal-negative.mjs'
@@ -169,12 +169,13 @@ const recipeIds = ['variant:defaults:plane']
 // assets with the same caller fog object and without fog. It compares actual
 // completed framebuffer bytes; it does not invent a fog policy for lit shaders.
 const classicFogTypes = ['plane', 'waterPlane']
-// Six public categories expand to ten actual owned-page outcomes.
+// Six public categories expand to eleven actual owned-page outcomes.
 const expectedCaseIds = [
   'managed:variant:defaults:plane',
   'paused:explicit-edits-resize',
   'source:center-cover-pause-reentry-reset-isolation',
   'source:late-first-producer-cancelled-request',
+  'source:portable-glass-at-odd-raster',
   'external:host-preservation-actual-render-survival',
   'lifecycle:owned-current-frame-retirement',
   'lifecycle:source-caller-ownership-retirement',

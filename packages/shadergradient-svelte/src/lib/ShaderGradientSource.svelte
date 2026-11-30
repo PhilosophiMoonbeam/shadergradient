@@ -59,6 +59,7 @@ const density = $derived(
 const backend = $derived(canvas?.backend ?? 'auto')
 const preserve = $derived(canvas?.preserveDrawingBuffer ?? false)
 const power = $derived(canvas?.powerPreference ?? 'default')
+const portableTransmission = $derived(canvas?.portableTransmission ?? false)
 
 // Async Canvas retirement may outlive the prop graph. Keep these ordinary
 // slots live while mounted and retain only the last valid callbacks afterward.
@@ -177,6 +178,7 @@ interface ProducerCanvas {
   readonly backend: BackendPreference
   readonly preserve: boolean
   readonly power: WebGLPowerPreference
+  readonly portableTransmission: boolean
   readonly width: number
   readonly height: number
   readonly density: number
@@ -197,6 +199,7 @@ interface ProducerBinding {
     backend: BackendPreference,
     preserve: boolean,
     power: WebGLPowerPreference,
+    portableTransmission: boolean,
     width: number,
     height: number,
     density: number
@@ -224,6 +227,7 @@ function createBinding(
   initialBackend: BackendPreference,
   initialPreserve: boolean,
   initialPower: WebGLPowerPreference,
+  initialPortableTransmission: boolean,
   initialWidth: number,
   initialHeight: number,
   initialDensity: number
@@ -240,10 +244,11 @@ function createBinding(
   let selectedPreserve = initialPreserve
   let selectedPower = initialPower
   // Child Canvas teardown can outlive this component's derived prop graph.
-  // Keep its primitive dimensions in the reservation's own state instead.
+  // Keep its live configuration in the reservation's own state instead.
   let selectedWidth = $state(initialWidth)
   let selectedHeight = $state(initialHeight)
   let selectedDensity = $state(initialDensity)
+  let selectedPortableTransmission = $state(initialPortableTransmission)
   let reconciling = false
   let publishing = false
 
@@ -411,6 +416,9 @@ function createBinding(
       backend: selectedBackend,
       preserve: selectedPreserve,
       power: selectedPower,
+      get portableTransmission() {
+        return selectedPortableTransmission
+      },
       get width() {
         return selectedWidth
       },
@@ -603,6 +611,7 @@ function createBinding(
       nextBackend,
       nextPreserve,
       nextPower,
+      nextPortableTransmission,
       nextWidth,
       nextHeight,
       nextDensity
@@ -612,19 +621,21 @@ function createBinding(
         selectedBackend !== nextBackend ||
         selectedPreserve !== nextPreserve ||
         selectedPower !== nextPower
-      const resize =
+      const dirty =
+        selectedPortableTransmission !== nextPortableTransmission ||
         selectedWidth !== nextWidth ||
         selectedHeight !== nextHeight ||
         selectedDensity !== nextDensity
       selectedBackend = nextBackend
       selectedPreserve = nextPreserve
       selectedPower = nextPower
+      selectedPortableTransmission = nextPortableTransmission
       selectedWidth = nextWidth
       selectedHeight = nextHeight
       selectedDensity = nextDensity
       if (recreate && scene) removeScene(true)
       reconcile()
-      if (resize) invalidateScene?.()
+      if (dirty) invalidateScene?.()
     },
     invalidate() {
       if (authorized()) invalidateScene?.()
@@ -738,6 +749,7 @@ $effect.pre(() => {
       backend,
       preserve,
       power,
+      portableTransmission,
       cssWidth,
       cssHeight,
       density
@@ -757,6 +769,7 @@ $effect.pre(() => {
   const nextBackend = backend
   const nextPreserve = preserve
   const nextPower = power
+  const nextPortableTransmission = portableTransmission
   const nextWidth = cssWidth
   const nextHeight = cssHeight
   const nextDensity = density
@@ -765,6 +778,7 @@ $effect.pre(() => {
       nextBackend,
       nextPreserve,
       nextPower,
+      nextPortableTransmission,
       nextWidth,
       nextHeight,
       nextDensity
@@ -803,6 +817,7 @@ const sourceState = $derived(
           backend={scene.backend}
           preserveDrawingBuffer={scene.preserve}
           powerPreference={scene.power}
+          portableTransmission={scene.portableTransmission}
           pixelDensity={scene.density}
           active={binding.demand.visibleViews > 0}
           lazyLoad={false}

@@ -1,4 +1,13 @@
-import { compatibleShader, shaders } from '@shadergradient/core'
+import {
+  compatibleShader,
+  shaders,
+  type ResolvedExternalSettings,
+} from '@shadergradient/core'
+import {
+  createMaterial as createCommonMaterial,
+  type GradientUniforms,
+  type RendererBinding,
+} from '@shadergradient/three'
 import {
   Color,
   DoubleSide,
@@ -7,13 +16,18 @@ import {
   Vector3,
   type Texture,
 } from 'three'
-import type {
-  GradientUniforms,
-  MaterialHandle,
-  ResolvedExternalSettings,
-} from './types.js'
+import type { MaterialHandle } from './types.js'
 
 export function createMaterial(
+  settings: ResolvedExternalSettings,
+  binding: RendererBinding
+): MaterialHandle {
+  return binding.kind === 'common'
+    ? createCommonMaterial(settings)
+    : createClassicMaterial(settings)
+}
+
+function createClassicMaterial(
   settings: ResolvedExternalSettings
 ): MaterialHandle {
   const glass = settings.shader === 'glass'
@@ -34,6 +48,16 @@ export function createMaterial(
         }
       : {}),
   })
+  const scalarRGB: GradientUniforms['scalarRGB'] = [
+    [{ value: 0 }, { value: 0 }, { value: 0 }],
+    [{ value: 0 }, { value: 0 }, { value: 0 }],
+    [{ value: 0 }, { value: 0 }, { value: 0 }],
+  ]
+  const vectorRGB: GradientUniforms['vectorRGB'] = [
+    { value: new Vector3() },
+    { value: new Vector3() },
+    { value: new Vector3() },
+  ]
   const uniforms: GradientUniforms = {
     uTime: { value: settings.uTime },
     uLoadingTime: { value: 1 },
@@ -44,19 +68,21 @@ export function createMaterial(
     uAmplitude: { value: settings.uAmplitude },
     uLoop: { value: 0 },
     uLoopDuration: { value: 5 },
-    uC1r: { value: 0 },
-    uC1g: { value: 0 },
-    uC1b: { value: 0 },
-    uC2r: { value: 0 },
-    uC2g: { value: 0 },
-    uC2b: { value: 0 },
-    uC3r: { value: 0 },
-    uC3g: { value: 0 },
-    uC3b: { value: 0 },
-    uColor1: { value: new Vector3() },
-    uColor2: { value: new Vector3() },
-    uColor3: { value: new Vector3() },
+    uC1r: scalarRGB[0][0],
+    uC1g: scalarRGB[0][1],
+    uC1b: scalarRGB[0][2],
+    uC2r: scalarRGB[1][0],
+    uC2g: scalarRGB[1][1],
+    uC2b: scalarRGB[1][2],
+    uC3r: scalarRGB[2][0],
+    uC3g: scalarRGB[2][1],
+    uC3b: scalarRGB[2][2],
+    uColor1: vectorRGB[0],
+    uColor2: vectorRGB[1],
+    uColor3: vectorRGB[2],
     uIntensity: { value: 0.5 },
+    scalarRGB,
+    vectorRGB,
   }
   const color = new Color()
   let disposed = false
@@ -113,6 +139,7 @@ export function createMaterial(
   }
 
   function update(next: ResolvedExternalSettings): void {
+    if (disposed) return
     uniforms.uSpeed.value = next.uSpeed
     uniforms.uNoiseDensity.value = next.uDensity
     uniforms.uNoiseStrength.value = next.uStrength

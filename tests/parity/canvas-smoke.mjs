@@ -1,8 +1,8 @@
 // Preparation only. No processes, installs, builds, checks, browser or services.
-// Parent: node tests/parity/canvas-smoke.mjs --out /owned/empty/outside/repo
+// Parent: bun tests/parity/canvas-smoke.mjs --out /owned/empty/outside/repo
 //   --core CORE.tgz --engine THREE_ENGINE.tgz --native SVELTE.tgz
 //   --react REACT.tgz --vue VUE.tgz [--framework all|svelte|react|vue]
-//   [--react-version 18.3.1|19.2.0]
+//   [--react-version 18.3.1|19.0.0|19.2.0] [--vue-peer-cell current|lower]
 import { createHash } from 'node:crypto'
 import {
   copyFile,
@@ -21,104 +21,9 @@ import {
   relative,
   resolve,
 } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 
-const usage =
-  'node tests/parity/canvas-smoke.mjs --out EMPTY_OUTSIDE_WORKSPACE --core CORE.tgz --engine ENGINE.tgz --native SVELTE.tgz --react REACT.tgz --vue VUE.tgz [--framework all|svelte|react|vue] [--react-version 18.3.1|19.2.0]'
-const args = new Map()
-const allowed = [
-  '--out',
-  '--core',
-  '--engine',
-  '--native',
-  '--react',
-  '--vue',
-  '--framework',
-  '--react-version',
-]
-for (let i = 2; i < process.argv.length; i += 2) {
-  const key = process.argv[i]
-  const value = process.argv[i + 1]
-  if (
-    !allowed.includes(key) ||
-    !value ||
-    value.startsWith('--') ||
-    args.has(key)
-  )
-    throw new Error(usage)
-  args.set(key, value)
-}
-for (const key of [
-  '--out',
-  '--core',
-  '--engine',
-  '--native',
-  '--react',
-  '--vue',
-]) {
-  if (!args.has(key)) throw new Error('Missing ' + key + '\n' + usage)
-}
-const framework = args.get('--framework') ?? 'all'
-if (!['all', 'svelte', 'react', 'vue'].includes(framework))
-  throw new Error(usage)
-const selected = framework === 'all' ? ['svelte', 'react', 'vue'] : [framework]
-const reactVersion = args.get('--react-version') ?? '18.3.1'
-if (!['18.3.1', '19.2.0'].includes(reactVersion)) throw new Error(usage)
-const fiberVersion = reactVersion === '18.3.1' ? '8.18.0' : '9.8.2'
-async function futureRealpath(path) {
-  try {
-    return await realpath(path)
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error
-    return join(await futureRealpath(dirname(path)), basename(path))
-  }
-}
-const workspace = await realpath(
-  resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-)
-const output = await futureRealpath(resolve(args.get('--out')))
-const relation = relative(workspace, output)
-if (!relation || (!relation.startsWith('../') && !isAbsolute(relation)))
-  throw new Error('Consumer output must be outside the workspace')
-
-// Read the real npm tar header/manifest, rather than trusting an extension or a
-// caller's label. No extraction, workspace aliases or subprocesses are needed.
-function packedManifest(bytes, input) {
-  const tar = gunzipSync(bytes, { maxOutputLength: 128 * 1024 * 1024 })
-  let manifest
-  for (let offset = 0; offset + 512 <= tar.length; ) {
-    const header = tar.subarray(offset, offset + 512)
-    if (header.every((byte) => byte === 0)) break
-    const text = (start, end) =>
-      header.subarray(start, end).toString('utf8').replace(/\0.*$/s, '')
-    const expected = parseInt(text(148, 156).trim(), 8)
-    const sum = header.reduce(
-      (total, byte, index) => total + (index >= 148 && index < 156 ? 32 : byte),
-      0
-    )
-    const size = parseInt(text(124, 136).trim(), 8)
-    if (
-      !Number.isSafeInteger(size) ||
-      size < 0 ||
-      expected !== sum ||
-      offset + 512 + size > tar.length
-    )
-      throw new Error('Invalid npm tar header: ' + input)
-    const name = (text(345, 500) ? text(345, 500) + '/' : '') + text(0, 100)
-    if (name === 'package/package.json') {
-      if (manifest || ![0, 48].includes(header[156]))
-        throw new Error('Ambiguous package manifest: ' + input)
-      manifest = JSON.parse(
-        tar.subarray(offset + 512, offset + 512 + size).toString('utf8')
-      )
-    }
-    offset += 512 + Math.ceil(size / 512) * 512
-  }
-  if (!manifest || typeof manifest.version !== 'string')
-    throw new Error('Missing npm package manifest: ' + input)
-  return manifest
-}
 const names = {
   core: '@shadergradient/core',
   engine: '@shadergradient/three',
@@ -126,247 +31,374 @@ const names = {
   react: '@shadergradient/react',
   vue: '@shadergradient/vue',
 }
-const artifacts = {}
-for (const [key, name] of Object.entries(names)) {
-  const input = await realpath(resolve(args.get('--' + key)))
-  if (!(await stat(input)).isFile())
-    throw new Error('Not a tarball file: ' + input)
-  const bytes = await readFile(input)
-  const manifest = packedManifest(bytes, input)
-  if (manifest.name !== name)
-    throw new Error(
-      'Expected ' + name + ', received ' + manifest.name + ': ' + input
-    )
-  if (
-    (key === 'react' || key === 'vue') &&
-    selected.includes(key) &&
-    !manifest.exports?.['./webgpu']
-  )
-    throw new Error(name + ' tarball does not export ./webgpu')
-  const sha256 = createHash('sha256').update(bytes).digest('hex')
-  artifacts[key] = {
-    input,
-    name,
-    version: manifest.version,
-    sha256,
-    filename: 'packed-' + key + '-' + sha256 + '.tgz',
-  }
-}
-await mkdir(output, { recursive: true })
-if ((await readdir(output)).length)
-  throw new Error(
-    'Output must be an empty parent-owned directory; prepared consumers are never overwritten'
-  )
-for (const artifact of Object.values(artifacts))
-  await copyFile(artifact.input, join(output, artifact.filename))
-const pins = { three: '0.186.1', '@types/three': '0.186.0' }
-const dependencies = { three: pins.three }
-for (const key of [
-  'core',
-  'engine',
-  ...selected.map((kind) => (kind === 'svelte' ? 'native' : kind)),
-])
-  dependencies[names[key]] = 'file:./' + artifacts[key].filename
-if (selected.includes('svelte'))
-  Object.assign(dependencies, { svelte: '5.57.3', '@threlte/core': '8.6.1' })
-if (selected.includes('react'))
-  Object.assign(dependencies, {
-    react: reactVersion,
-    'react-dom': reactVersion,
-    '@react-three/fiber': fiberVersion,
-  })
-if (selected.includes('vue'))
-  Object.assign(dependencies, {
-    vue: '3.5.42',
-    '@vue/server-renderer': '3.5.42',
-    '@tresjs/core': '5.9.0',
-  })
-const overrides = { ...dependencies, ...pins }
-const config = {
-  fixtureRevision: 2,
-  generatorSha256: createHash('sha256')
-    .update(await readFile(fileURLToPath(import.meta.url)))
-    .digest('hex'),
-  selected,
-  artifacts,
-  dependencies,
-  reactVersion,
-  fiberVersion,
-  three: '0.186.1',
-}
 const json = (value) => JSON.stringify(value, null, 2) + '\n'
-const appImports = selected
-  .map((kind) =>
-    kind === 'svelte'
-      ? "import SvelteApp from './SvelteApp.svelte'\nimport { render as renderSvelte } from 'svelte/server'"
-      : kind === 'react'
-        ? "import { ReactApp } from './ReactApp.js'\nimport React from 'react'\nimport { renderToString } from 'react-dom/server'"
-        : "import { VueApp } from './VueApp.js'\nimport { createSSRApp } from 'vue'\nimport { renderToString as renderVue } from '@vue/server-renderer'"
+
+async function main() {
+  const usage =
+    'bun tests/parity/canvas-smoke.mjs --out EMPTY_OUTSIDE_WORKSPACE --core CORE.tgz --engine ENGINE.tgz --native SVELTE.tgz --react REACT.tgz --vue VUE.tgz [--framework all|svelte|react|vue] [--react-version 18.3.1|19.0.0|19.2.0] [--vue-peer-cell current|lower]'
+  const args = new Map()
+  const allowed = [
+    '--out',
+    '--core',
+    '--engine',
+    '--native',
+    '--react',
+    '--vue',
+    '--framework',
+    '--react-version',
+    '--vue-peer-cell',
+  ]
+  for (let i = 2; i < process.argv.length; i += 2) {
+    const key = process.argv[i]
+    const value = process.argv[i + 1]
+    if (
+      !allowed.includes(key) ||
+      !value ||
+      value.startsWith('--') ||
+      args.has(key)
+    )
+      throw new Error(usage)
+    args.set(key, value)
+  }
+  for (const key of [
+    '--out',
+    '--core',
+    '--engine',
+    '--native',
+    '--react',
+    '--vue',
+  ]) {
+    if (!args.has(key)) throw new Error('Missing ' + key + '\n' + usage)
+  }
+  const framework = args.get('--framework') ?? 'all'
+  if (!['all', 'svelte', 'react', 'vue'].includes(framework))
+    throw new Error(usage)
+  const selected =
+    framework === 'all' ? ['svelte', 'react', 'vue'] : [framework]
+  const reactVersion = args.get('--react-version') ?? '19.2.0'
+  const fiberVersions = new Map([
+    ['18.3.1', '8.18.0'],
+    ['19.0.0', '9.0.4'],
+    ['19.2.0', '9.8.2'],
+  ])
+  const fiberVersion = fiberVersions.get(reactVersion)
+  const vuePeerCell = args.get('--vue-peer-cell') ?? 'current'
+  if (
+    !fiberVersion ||
+    !['current', 'lower'].includes(vuePeerCell) ||
+    (args.has('--vue-peer-cell') && !selected.includes('vue'))
   )
-  .join('\n')
-const renderBranches = selected
-  .map((kind) =>
-    kind === 'svelte'
-      ? "if (kind === 'svelte') { const result = await renderSvelte(SvelteApp, { props: { runtime } }); return { body: result.body, head: result.head } }"
-      : kind === 'react'
-        ? "if (kind === 'react') return { body: renderToString(React.createElement(ReactApp, { runtime })), head: '' }"
-        : "if (kind === 'vue') return { body: await renderVue(createSSRApp(VueApp, { runtime })), head: '' }"
+    throw new Error(usage)
+  const vueVersion = vuePeerCell === 'lower' ? '3.5.22' : '3.5.45'
+  async function futureRealpath(path) {
+    try {
+      return await realpath(path)
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      return join(await futureRealpath(dirname(path)), basename(path))
+    }
+  }
+  const workspace = await realpath(
+    resolve(dirname(fileURLToPath(import.meta.url)), '../..')
   )
-  .join('\n  ')
-const files = {
-  'package.json': json({
-    name:
-      'shadergradient-packed-canvas-' +
-      framework +
-      '-react-' +
-      reactVersion.replaceAll('.', '-'),
-    private: true,
-    type: 'module',
-    packageManager: 'bun@1.4.4',
-    scripts: {
-      dev: 'vite',
-      build: 'vite build && vite build --ssr ssr-entry.js --outDir dist-server',
-      preview: 'vite preview',
-      serve: 'node server.mjs',
-    },
-    dependencies,
-    devDependencies: {
-      vite: '8.2.1',
-      '@types/three': pins['@types/three'],
-      ...(selected.includes('svelte')
-        ? { '@sveltejs/vite-plugin-svelte': '7.3.0' }
-        : {}),
-    },
-    overrides,
-  }),
-  'fixture-config.json': json(config),
-  'vite.config.mjs':
-    "import { defineConfig } from 'vite'\n" +
-    (selected.includes('svelte')
-      ? "import { svelte } from '@sveltejs/vite-plugin-svelte'\n"
-      : '') +
-    "export default defineConfig({ appType: 'mpa', cacheDir: '.cache/vite', plugins: [" +
-    (selected.includes('svelte') ? 'svelte()' : '') +
-    "], resolve: { dedupe: ['three', 'svelte', 'react', 'react-dom', 'vue'] }, ssr: { noExternal: " +
-    JSON.stringify([...Object.values(names), '@threlte/core']) +
-    " }, server: { host: '127.0.0.1', strictPort: true }, preview: { host: '127.0.0.1', strictPort: true } })\n",
-  'index.html':
-    '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Packed native Canvas only</title><!--app-head--><style>body{margin:0;background:#18202b;color:white;font:14px system-ui}button{margin:4px;padding:8px}#app{min-height:1px}.fallback{position:absolute;inset:0;background:#27344a}.stage{position:relative}canvas{display:block}</style></head><body><div id="app" data-ssr="false"><!--app-html--></div><script id="fixture-state" type="application/json">null</script><script type="module" src="/entry-client.js"></script></body></html>\n',
-  'model.js': modelSource(),
-  'runtime.js': `import { Mesh, BoxGeometry, MeshBasicNodeMaterial, MeshNormalNodeMaterial, QuadMesh, Color, WebGPURenderer, RenderTarget, REVISION } from 'three/webgpu'\nimport { MeshBasicMaterial, MeshNormalMaterial, WebGLRenderTarget } from 'three'\nimport { normalView, texture, uniform, vec4 } from 'three/tsl'\nimport { createGrain } from '@shadergradient/three'\nimport { config, defaults } from './model.js'\nexport const createRuntime = ${createRuntime.toString()}\n`,
-  'entry-client.js': clientEntry(selected),
-  'ssr-entry.js': `import { createRuntime } from './runtime.js'\nimport { initialModel, selectFramework } from './model.js'\n${appImports}\nexport async function render(search) {\n  const kind = selectFramework(search)\n  const model = initialModel(search)\n  const runtime = createRuntime(model)\n  const rendered = await renderApp(kind, runtime)\n  return { ...rendered, state: { kind, model } }\n}\nasync function renderApp(kind, runtime) {\n  ${renderBranches}\n  throw new Error('Framework not prepared: ' + kind)\n}\n`,
-  'server.mjs': serverSource(),
-  'host.js': hostSource(),
-  'preparation.json': json({
-    kind: 'preparation-only',
-    fixtureRevision: 2,
-    generatorSha256: config.generatorSha256,
-    consumer: output,
-    artifacts,
-    selected,
-    dependencies,
-    execution:
-      'No installs/builds/checks/SSR/browser performed. Parent owns all qualification and resources.',
-    commands: [
-      'bun install --linker isolated',
-      'bun run build',
-      'bun run serve --port PORT',
-    ],
-    peerQualification:
-      'Before accepting install, parent must run the shared installed-peer gate over the actual isolated dependency graph, validating every required peer and every optional peer that is present against its resolved provider version/range. Bun install success alone is not strict-peer proof.',
-    routes: selected.map((kind) => '/?framework=' + kind),
-    hostRoutes: selected.flatMap((kind) =>
-      ['foreign-classic', 'foreign-common'].map(
-        (host) => '/?framework=' + kind + '&host=' + host
+  const output = await futureRealpath(resolve(args.get('--out')))
+  const relation = relative(workspace, output)
+  if (!relation || (!relation.startsWith('../') && !isAbsolute(relation)))
+    throw new Error('Consumer output must be outside the workspace')
+
+  // Read the real npm tar header/manifest, rather than trusting an extension or a
+  // caller's label. No extraction, workspace aliases or subprocesses are needed.
+  function packedManifest(bytes, input) {
+    const tar = gunzipSync(bytes, { maxOutputLength: 128 * 1024 * 1024 })
+    let manifest
+    for (let offset = 0; offset + 512 <= tar.length; ) {
+      const header = tar.subarray(offset, offset + 512)
+      if (header.every((byte) => byte === 0)) break
+      const text = (start, end) =>
+        header.subarray(start, end).toString('utf8').replace(/\0.*$/s, '')
+      const expected = parseInt(text(148, 156).trim(), 8)
+      const sum = header.reduce(
+        (total, byte, index) =>
+          total + (index >= 148 && index < 156 ? 32 : byte),
+        0
       )
-    ),
-    ssr: 'serve renders actual public Canvas with the real framework server renderer, then hydrates that exact model. Vite dev/preview alone are client-mount mode, not SSR evidence.',
-    api: 'window.__canvas',
-    operations: [
-      'snapshot()',
-      'set(patch)',
-      'mount()',
-      'unmount()',
-      'reconfigure(patch)',
-      "edit({scale,color,rotation},channel?:'host'|'sdk')",
-      'invalidate()',
-      'capture(label,timeoutMs)',
-      'image(label)',
-      'difference(first,second,{x,y,width,height})',
-      'frameBoundaries(count)',
-      'holdInitialization()',
-      'releaseInitialization()',
-      'lose()',
-      'restoreGL()',
-      'teardown()',
-      'captureHost(label,timeoutMs)',
-      'hostFacts()',
-      'removeFirstConsumer()',
-      'removeAllConsumers()',
-      "selectRender({mode:'normal'|'offscreen-tail'|'postprocess'|'grain'|'throw'}?) / releaseRender()",
-      "setGrain({grain?:'on'|'off',grainBlending?:0..1})",
-      "setNativeOutput({toneMapping:'none'|'aces',outputColorSpace:'linear-srgb'|'srgb'})",
-      "configureRootCallback('nonextensible-inherited'|'readonly-own'|'readonly-own-nested-default'|'harden-current'|'newer-callback'|'accessor-own'|'saved-callback-after-tail')",
-      'replaceHostRender() / restoreHostRender()',
-      'installOpaqueHostRender() / restoreOpaqueHostRender()',
-      'installNativeAfterRenderTail({sameRoot?:boolean}?) / restoreNativeAfterRenderTail()',
-      'hostAction(request|replaceEnvironment|replaceCamera|moveControls|installOpaqueRender|restoreOpaqueRender|installNativeAfterRenderTail|restoreNativeAfterRenderTail|setNativeOutput|configureRootCallback,...args)',
-      'set({host:owned|foreign-classic|foreign-common,sdkFirst,sdkSecond,postprocessing,hostDrive,fault:none|setup|render})',
-    ],
-    raw: 'raw returns real renderers, scene/camera/mesh/material/node identities, Errors and observations. snapshot is serializable. capture synchronously copies/reads/encodes only in a completed-frame notification (React/Vue), or immediately after a successful real native renderer.render return (Svelte). No retained borrowed canvas or asynchronous canvas-cache readback.',
-    captureDemand:
-      'capture registers its SDK image request before demanding one frame through the matching mounted public SDK lifecycle, preferring the selected-render consumer. edit(patch, sdk) uses that same public lifecycle, so explicit SDK edits, setGrain and SDK capture share a coordinator instead of also dirtying the foreign host driver. edit(patch) and edit(patch, host) preserve native-scene invalidation, as does captureHost. Without a mounted hook consumer, SDK demand keeps existing native invalidation. No pending-demand state, second clock, synthetic completion, or suppressed native frame is introduced.',
-    observationOwnership:
-      'Framework/app definitions preload before instrumentation or mount. raw.preInstrumentationGlobals retains the actual raf/cancel/warn/error/adapter function references captured before fixture hooks; dependency-owned import-time handlers are not overwritten on cleanup. disposeCalls observes the actual instance implementation captured by renderer ownership, not a required call to native super.dispose. disposeSettled counts fulfillment only; disposeRejected/disposeThrew preserve actual failures. Native context requests are forwarded only when initialization itself requests them; no probe pre-acquires a context.',
-    resourceOwnership:
-      'raw.records[].resources[].ownedDisposables inventories actual allocation-time native Mesh/geometry/material/Scene identities and captured callable methods before framework primitive flags can shadow them. Snapshot renderers[].ownedDisposables retains id/type/role/method/calls/outcome/events; resourceDisposals records genuine native event target IDs, with nativeTarget references only in raw data. All captured methods are invoked once with their original receivers; event taps remain installed through disposal. disposed is set only after actual calls and listener cleanup complete; native exceptions remain recorded and rethrown. Official QuadMesh shared geometry/camera are borrowed: their real dispose-event taps are observed and removed, never disposed by the fixture.',
-    leaseRegressionSeams:
-      'Selected offscreen-tail performs a real default root draw then an owned RenderTarget draw. Selected postprocess renders the actual root to an owned target, then a real texture-sampling native QuadMesh with its different camera to physical default output. Selected throw is an actual consumer Error. Opaque host rendering forwards only to its owned offscreen target. Native after-render reentry forwards the root Scene callback, then genuinely renders a different owned scene offscreen while the outer native invocation is pending. All paths restore prior targets in finally. Native observations retain monotonic entry tickets, nesting parents/depths and entry/return/throw order; an older outer return is not labeled newer native work. Callback ownership is restored only if still owned, never over a newer host callback. raw/snapshot selectedRenders, nativeAfterRenderTails and renderTargets retain actual native call/dispose provenance, not acceptance results. Tres notifySuccess is counted only when actually invoked; no fixture rule suppresses a swallowed SDK exception.',
-    grainRegressionSeam:
-      'Selected grain calls the real public @shadergradient/three createGrain with the actual native scene/renderer, live camera/public size and a fixture-owned structural ManagedSceneLease, following engine-smoke. It does not access SDK-private scene context or qualify managed exclusion. Grain on uses its real RenderPipeline/PassNode: the nested offscreen scene pass precedes final outer-quad physical output. Off calls the same public handle without appending a second raw render. setGrain calls actual update then explicit lifecycle invalidation; no second driver/clock. Original native GPUQueue.submit and GL draw calls retain their bytes/results and record actual invocation, public targets, real GL framebuffer binding and shared event order. Completion receipts freeze that native-work chronology inside the real loan. The owned original GrainHandle.dispose is invoked once after releasing replacement; only actual native targets encountered during rendering receive disposal-event observers, removed after that call. No private pipeline access, fabricated target disposal or acceptance claim.',
-    sameRootReentrySeam:
-      'installNativeAfterRenderTail({sameRoot:true}) borrows the exact root Scene/camera/children and renders them into its owned target inside the native root callback. Its guard still forwards the true prior callback but permits no second tail. Native guarded-callback observations retain actual receiver/scene/camera/current native invocation/targets. No extra Scene/geometry/material is allocated or disposed; conditional callback restoration and target retirement remain owner-scoped.',
-    nativeTailRetirementSeam:
-      'restoreNativeAfterRenderTail deactivates the captured forwarder before disposing its exact owned target/objects, even when an SDK or newer host callback currently wraps it. A blocked property restore never overwrites that owner; the inert callable only forwards its original receiver/arguments and cannot access retired targets. A later restore retries property ownership independently of already-completed resource retirement. saved-callback-after-tail acquisition is transactional, registers native resources as acquired, and preserves the original setup exception after conditional cleanup.',
-    nativeCallbackSeam:
-      'Root callbacks are observed on the actual bound host Scene before SDK mounting through an instance-only inherited callable that forwards the original callback. snapshot.rootCallbacks uses the runtime identity ledger, actual own descriptors/extensibility and at most 256 native callback events per root; phase baseline/newer-callback identifies the invoked host callable, target is the actual fourth callback argument (null for classic/default). Setup-only nonextensible-inherited/readonly-own retain that baseline. After a real SDK frame, harden-current keeps the current exact function while making its own data slot nonconfigurable/writable and flipping enumerable. newer-callback forwards only baseline, never the SDK hook. Both operations return current descriptor facts without rendering. setNativeOutput writes public r186 renderer constants and returns actual renderer/toneMapping/outputColorSpace values, not requested aliases. Newer output/callback ownership survives SDK-only unmount and is conditionally retired only with the fixture host.',
-    nativeAccessorSeam:
-      'accessor-own installs a genuine getter-only host callback before SDK mounting or after initial SDK callback handover. Every getter read increments snapshot.rootCallbacks[].accessorReads: odd reads return baseline, even reads return a genuine accessor-alternate callable that records its event then forwards baseline with the unchanged arguments/receiver. Descriptor inspection, operation results, snapshots and teardown never invoke callback getters; currentCallback is null for an effective accessor and ownDescriptor records actual getter/setter identities.',
-    nativeEnclosingSeam:
-      'readonly-own-nested-default retains the nonwritable actual root callback while a guarded genuine root onBeforeRender forwards the original callback and renders its fixture-owned auxiliary Scene to default output before the enclosing root draws. rootCallbacks[].nestedDefault records bounded before-callback/nested-default/outer-return events with actual native invocation/parent IDs, targets and outcomes; outer-return comes from the existing native render-return/throw observation, not a synthetic frame. Auxiliary Scene/mesh/geometry/material identities use the existing owned-resource inventory, retire exactly once with the host, and do not become SDK-owned. Both native targets and callback ownership are restored conditionally; no additional render driver is installed.',
-    nativeSavedCallbackSeam:
-      'saved-callback-after-tail captures the actual current own DATA callback only after a genuine SDK frame, without evaluating an accessor. Its genuine host wrapper preserves the descriptor, renders a fixture-owned auxiliary Scene into an owned offscreen target, restores both native targets, then invokes the saved callable with the exact original receiver/arguments. Existing root callback events mark saved-tail-entry/saved-callback; savedCallbackTail reports actual callback/scene/target identities, counters and owned-resource IDs, while existing native observations prove final-default then offscreen chronology. SDK-only unmount does not retire the newer host wrapper. Fixture retirement conditionally replaces only its own wrapper with native baseline, never reinstalls a retired SDK hook, and disposes its owned resources exactly once.',
-    limitations: [
-      'Revision 2 adds genuine foreign-host cases, not acceptance results. Svelte classic explicitly mounts real public external ShaderGradient solely to activate its SDK borrowed bridge; common Gradient/Mesh remains excluded as unported M3.3.',
-      'Svelte has no public SDK lifecycle hook in this pack wave: useThrelte supplies real context and forwarded native render completion, not SDK frame-loan evidence. Native useTask activity is explicitly fixture-owned and is not proof of SDK registerWork gating.',
-      'React/Vue temporal work uses public registerWork and final copies use public subscribeAfterRender.',
-      'React modern hooks reject classic WebGLRenderer by public contract. foreign-classic keeps its real native host/sibling live while a local boundary records that actual unsupported-renderer error. No classic React modern success is asserted.',
-      'Host final captures and SDK completed-frame captures are separate channels. A foreign RenderPipeline ScenePass plus final quad (or classic EffectComposer) is genuine output; arbitrary foreign/offscreen work must not be interpreted as SDK-ready output.',
-      'r186 ScenePass updates once per native renderer animation frame. Cross real frameBoundaries between causal pipeline captures; the fixture does not add a second driver or synthetic pass-cache invalidation.',
-      'hostFacts includes host-controlled camera/environment/control/render identities, selected-path observations and disposals. React foreign-common contains two independent public-hook consumers with layout-time invalidation/work registration before passive bridge retention.',
-      'Initialization hold forwards the real native requestAdapter result/error after release; unavailable WebGPU cannot be held. Actual initialization rejection requires a real browser/backend failure, not a fabricated scenario button.',
-      'Automatic commonGL must be qualified in a real null-adapter browser; backend=webgl2 is a separate forced-fallback cell.',
-      'Snapshots/counters/raw image differences are observations, never automatic acceptance. Parent must inspect causal pixels/regions, native draws, exact identities, transitions and retired schedulers.',
-    ],
-    ownership:
-      'Parent owns this output directory, server and cache. Shared Bun download cache permitted; never share node_modules across React18/Fiber8 and React19/Fiber9 cells. teardown restores every fixture descriptor/listener only after observed retirement; failures remain observable.',
-  }),
+      const size = parseInt(text(124, 136).trim(), 8)
+      if (
+        !Number.isSafeInteger(size) ||
+        size < 0 ||
+        expected !== sum ||
+        offset + 512 + size > tar.length
+      )
+        throw new Error('Invalid npm tar header: ' + input)
+      const name = (text(345, 500) ? text(345, 500) + '/' : '') + text(0, 100)
+      if (name === 'package/package.json') {
+        if (manifest || ![0, 48].includes(header[156]))
+          throw new Error('Ambiguous package manifest: ' + input)
+        manifest = JSON.parse(
+          tar.subarray(offset + 512, offset + 512 + size).toString('utf8')
+        )
+      }
+      offset += 512 + Math.ceil(size / 512) * 512
+    }
+    if (!manifest || typeof manifest.version !== 'string')
+      throw new Error('Missing npm package manifest: ' + input)
+    return manifest
+  }
+  const artifacts = {}
+  for (const [key, name] of Object.entries(names)) {
+    const input = await realpath(resolve(args.get('--' + key)))
+    if (!(await stat(input)).isFile())
+      throw new Error('Not a tarball file: ' + input)
+    const bytes = await readFile(input)
+    const manifest = packedManifest(bytes, input)
+    if (manifest.name !== name)
+      throw new Error(
+        'Expected ' + name + ', received ' + manifest.name + ': ' + input
+      )
+    if (
+      (key === 'react' || key === 'vue') &&
+      selected.includes(key) &&
+      !manifest.exports?.['./webgpu']
+    )
+      throw new Error(name + ' tarball does not export ./webgpu')
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    artifacts[key] = {
+      input,
+      name,
+      version: manifest.version,
+      sha256,
+      filename: 'packed-' + key + '-' + sha256 + '.tgz',
+    }
+  }
+  await mkdir(output, { recursive: true })
+  if ((await readdir(output)).length)
+    throw new Error(
+      'Output must be an empty parent-owned directory; prepared consumers are never overwritten'
+    )
+  for (const artifact of Object.values(artifacts))
+    await copyFile(artifact.input, join(output, artifact.filename))
+  const pins = { three: '0.186.1', '@types/three': '0.186.0' }
+  const dependencies = { three: pins.three }
+  for (const key of [
+    'core',
+    'engine',
+    ...selected.map((kind) => (kind === 'svelte' ? 'native' : kind)),
+  ])
+    dependencies[names[key]] = 'file:./' + artifacts[key].filename
+  if (selected.includes('svelte'))
+    Object.assign(dependencies, { svelte: '5.57.3', '@threlte/core': '8.6.1' })
+  if (selected.includes('react'))
+    Object.assign(dependencies, {
+      react: reactVersion,
+      'react-dom': reactVersion,
+      '@react-three/fiber': fiberVersion,
+    })
+  if (selected.includes('vue'))
+    Object.assign(dependencies, {
+      vue: vueVersion,
+      '@vue/server-renderer': vueVersion,
+      '@tresjs/core': '5.10.1',
+      '@vueuse/core': '15.0.0',
+    })
+  const overrides = { ...dependencies, ...pins }
+  const config = {
+    fixtureRevision: 2,
+    generatorSha256: createHash('sha256')
+      .update(await readFile(fileURLToPath(import.meta.url)))
+      .digest('hex'),
+    selected,
+    artifacts,
+    dependencies,
+    reactVersion,
+    fiberVersion,
+    vuePeerCell,
+    three: '0.186.1',
+  }
+  const files = {
+    'package.json': json({
+      name:
+        'shadergradient-packed-canvas-' +
+        framework +
+        '-react-' +
+        reactVersion.replaceAll('.', '-'),
+      private: true,
+      type: 'module',
+      packageManager: 'bun@1.4.4',
+      scripts: {
+        dev: 'vite',
+        build:
+          'vite build && vite build --ssr ssr-entry.js --outDir dist-server',
+        preview: 'vite preview',
+        serve: 'node server.mjs',
+      },
+      dependencies,
+      devDependencies: {
+        vite: '8.2.1',
+        '@types/three': pins['@types/three'],
+        ...(selected.includes('svelte')
+          ? { '@sveltejs/vite-plugin-svelte': '7.3.0' }
+          : {}),
+      },
+      overrides,
+    }),
+    ...createCanvasAppFiles(config),
+    'preparation.json': json({
+      kind: 'preparation-only',
+      fixtureRevision: 2,
+      generatorSha256: config.generatorSha256,
+      consumer: output,
+      artifacts,
+      selected,
+      dependencies,
+      execution:
+        'No installs/builds/checks/SSR/browser performed. Parent owns all qualification and resources.',
+      commands: [
+        'bun install --linker isolated',
+        'bun run build',
+        'bun run serve --port PORT',
+      ],
+      peerQualification:
+        'Before accepting install, parent must run the shared installed-peer gate over the actual isolated dependency graph, validating every required peer and every optional peer that is present against its resolved provider version/range. Bun install success alone is not strict-peer proof.',
+      routes: selected.map((kind) => '/?framework=' + kind),
+      hostRoutes: selected.flatMap((kind) =>
+        ['foreign-classic', 'foreign-common'].map(
+          (host) => '/?framework=' + kind + '&host=' + host
+        )
+      ),
+      ssr: 'serve renders actual public Canvas with the real framework server renderer, then hydrates that exact model. Vite dev/preview alone are client-mount mode, not SSR evidence.',
+      api: 'window.__canvas',
+      operations: [
+        'snapshot()',
+        'set(patch)',
+        'mount()',
+        'unmount()',
+        'reconfigure(patch)',
+        "edit({scale,color,rotation},channel?:'host'|'sdk')",
+        'invalidate()',
+        'capture(label,timeoutMs)',
+        'image(label)',
+        'difference(first,second,{x,y,width,height})',
+        'frameBoundaries(count)',
+        'holdInitialization()',
+        'releaseInitialization()',
+        'lose()',
+        'restoreGL()',
+        'teardown()',
+        'captureHost(label,timeoutMs)',
+        'hostFacts()',
+        'removeFirstConsumer()',
+        'removeAllConsumers()',
+        "selectRender({mode:'normal'|'offscreen-tail'|'postprocess'|'grain'|'throw'|'canvas-b-at-entry'|'canvas-b-in-pass'|'canvas-b-with-nested-a'|'canvas-conversion'}?) / releaseRender()",
+        "setGrain({grain?:'on'|'off',grainBlending?:0..1})",
+        "setNativeOutput({toneMapping:'none'|'aces',outputColorSpace:'linear-srgb'|'srgb'})",
+        "configureRootCallback('nonextensible-inherited'|'readonly-own'|'readonly-own-nested-default'|'harden-current'|'reflag-current'|'newer-callback'|'accessor-own'|'saved-callback-after-tail')",
+        'replaceHostRender() / restoreHostRender()',
+        'installOpaqueHostRender() / restoreOpaqueHostRender()',
+        'installNativeAfterRenderTail({sameRoot?:boolean}?) / restoreNativeAfterRenderTail()',
+        'hostAction(request|replaceEnvironment|replaceCamera|moveControls|installOpaqueRender|restoreOpaqueRender|installNativeAfterRenderTail|restoreNativeAfterRenderTail|setNativeOutput|configureRootCallback,...args)',
+        'set({host:owned|foreign-classic|foreign-common,sdkFirst,sdkSecond,postprocessing,hostDrive,fault:none|setup|render})',
+      ],
+      raw: 'raw returns real renderers, scene/camera/mesh/material/node identities, Errors and observations. snapshot is serializable. capture synchronously copies/reads/encodes only in a completed-frame notification (React/Vue), or immediately after a successful real native renderer.render return (Svelte). No retained borrowed canvas or asynchronous canvas-cache readback.',
+      captureDemand:
+        'capture registers its SDK image request before demanding one frame through the matching mounted public SDK lifecycle, preferring the selected-render consumer. edit(patch, sdk) uses that same public lifecycle, so explicit SDK edits, setGrain and SDK capture share a coordinator instead of also dirtying the foreign host driver. edit(patch) and edit(patch, host) preserve native-scene invalidation, as does captureHost. Without a mounted hook consumer, SDK demand keeps existing native invalidation. No pending-demand state, second clock, synthetic completion, or suppressed native frame is introduced.',
+      observationOwnership:
+        'Framework/app definitions preload before instrumentation or mount. raw.preInstrumentationGlobals retains the actual raf/cancel/warn/error/adapter function references captured before fixture hooks; dependency-owned import-time handlers are not overwritten on cleanup. disposeCalls observes the actual instance implementation captured by renderer ownership, not a required call to native super.dispose. disposeSettled counts fulfillment only; disposeRejected/disposeThrew preserve actual failures. Native context requests are forwarded only when initialization itself requests them; no probe pre-acquires a context.',
+      resourceOwnership:
+        'raw.records[].resources[].ownedDisposables inventories actual allocation-time native Mesh/geometry/material/Scene identities and captured callable methods before framework primitive flags can shadow them. Snapshot renderers[].ownedDisposables retains id/type/role/method/calls/outcome/events; resourceDisposals records genuine native event target IDs, with nativeTarget references only in raw data. All captured methods are invoked once with their original receivers; event taps remain installed through disposal. disposed is set only after actual calls and listener cleanup complete; native exceptions remain recorded and rethrown. Official QuadMesh shared geometry/camera are borrowed: their real dispose-event taps are observed and removed, never disposed by the fixture.',
+      leaseRegressionSeams:
+        'Selected offscreen-tail performs a real default root draw then an owned RenderTarget draw. Selected postprocess renders the actual root to an owned target, then a real texture-sampling native QuadMesh with its different camera to physical default output. Selected throw is an actual consumer Error. Opaque host rendering forwards only to its owned offscreen target. Native after-render reentry forwards the root Scene callback, then genuinely renders a different owned scene offscreen while the outer native invocation is pending. All paths restore prior targets in finally. Native observations retain monotonic entry tickets, nesting parents/depths and entry/return/throw order; an older outer return is not labeled newer native work. Callback ownership is restored only if still owned, never over a newer host callback. raw/snapshot selectedRenders, nativeAfterRenderTails and renderTargets retain actual native call/dispose provenance, not acceptance results. Tres notifySuccess is counted only when actually invoked; no fixture rule suppresses a swallowed SDK exception.',
+      grainRegressionSeam:
+        'Selected grain calls the real public @shadergradient/three createGrain with the actual native scene/renderer, live camera/public size and a fixture-owned structural ManagedSceneLease, following engine-smoke. It does not access SDK-private scene context or qualify managed exclusion. Grain on uses its real RenderPipeline/PassNode: the nested offscreen scene pass precedes final outer-quad physical output. Off calls the same public handle without appending a second raw render. setGrain calls actual update then explicit lifecycle invalidation; no second driver/clock. Original native GPUQueue.submit and GL draw calls retain their bytes/results and record actual invocation, public targets, real GL framebuffer binding and shared event order. Completion receipts freeze that native-work chronology inside the real loan. The owned original GrainHandle.dispose is invoked once after releasing replacement; only actual native targets encountered during rendering receive disposal-event observers, removed after that call. No private pipeline access, fabricated target disposal or acceptance claim.',
+      sameRootReentrySeam:
+        'installNativeAfterRenderTail({sameRoot:true}) borrows the exact root Scene/camera/children and renders them into its owned target inside the native root callback. Its guard still forwards the true prior callback but permits no second tail. Native guarded-callback observations retain actual receiver/scene/camera/current native invocation/targets. No extra Scene/geometry/material is allocated or disposed; conditional callback restoration and target retirement remain owner-scoped.',
+      nativeTailRetirementSeam:
+        'restoreNativeAfterRenderTail deactivates the captured forwarder before disposing its exact owned target/objects, even when an SDK or newer host callback currently wraps it. A blocked property restore never overwrites that owner; the inert callable only forwards its original receiver/arguments and cannot access retired targets. A later restore retries property ownership independently of already-completed resource retirement. saved-callback-after-tail acquisition is transactional, registers native resources as acquired, and preserves the original setup exception after conditional cleanup.',
+      nativeCallbackSeam:
+        'Root callbacks are observed on the actual bound host Scene before SDK mounting through an instance-only inherited callable that forwards the original callback. snapshot.rootCallbacks uses the runtime identity ledger, actual own descriptors/extensibility and at most 256 native callback events per root; phase baseline/newer-callback identifies the invoked host callable, target is the actual fourth callback argument (null for classic/default). Setup-only nonextensible-inherited/readonly-own retain that baseline. After a real SDK frame, harden-current keeps the current exact function while making its own data slot nonconfigurable/writable and flipping enumerable. newer-callback forwards only baseline, never the SDK hook. Both operations return current descriptor facts without rendering. setNativeOutput writes public r186 renderer constants and returns actual renderer/toneMapping/outputColorSpace values, not requested aliases. Newer output/callback ownership survives SDK-only unmount and is conditionally retired only with the fixture host.',
+      nativeAccessorSeam:
+        'accessor-own installs a genuine getter-only host callback before SDK mounting or after initial SDK callback handover. Every getter read increments snapshot.rootCallbacks[].accessorReads: odd reads return baseline, even reads return a genuine accessor-alternate callable that records its event then forwards baseline with the unchanged arguments/receiver. Descriptor inspection, operation results, snapshots and teardown never invoke callback getters; currentCallback is null for an effective accessor and ownDescriptor records actual getter/setter identities.',
+      nativeEnclosingSeam:
+        'readonly-own-nested-default retains the nonwritable actual root callback while a guarded genuine root onBeforeRender forwards the original callback and renders its fixture-owned auxiliary Scene to default output before the enclosing root draws. rootCallbacks[].nestedDefault records bounded before-callback/nested-default/outer-return events with actual native invocation/parent IDs, targets and outcomes; outer-return comes from the existing native render-return/throw observation, not a synthetic frame. Auxiliary Scene/mesh/geometry/material identities use the existing owned-resource inventory, retire exactly once with the host, and do not become SDK-owned. Both native targets and callback ownership are restored conditionally; no additional render driver is installed.',
+      nativeSavedCallbackSeam:
+        'saved-callback-after-tail captures the actual current own DATA callback only after a genuine SDK frame, without evaluating an accessor. Its genuine host wrapper preserves the descriptor, renders a fixture-owned auxiliary Scene into an owned offscreen target, restores both native targets, then invokes the saved callable with the exact original receiver/arguments. Existing root callback events mark saved-tail-entry/saved-callback; savedCallbackTail reports actual callback/scene/target identities, counters and owned-resource IDs, while existing native observations prove final-default then offscreen chronology. SDK-only unmount does not retire the newer host wrapper. Fixture retirement conditionally replaces only its own wrapper with native baseline, never reinstalls a retired SDK hook, and disposes its owned resources exactly once.',
+      limitations: [
+        'Revision 2 adds genuine foreign-host cases, not acceptance results. Svelte classic explicitly mounts real public external ShaderGradient solely to activate its SDK borrowed bridge; common Gradient/Mesh remains excluded as unported M3.3.',
+        'Svelte has no public SDK lifecycle hook in this pack wave: useThrelte supplies real context and forwarded native render completion, not SDK frame-loan evidence. Native useTask activity is explicitly fixture-owned and is not proof of SDK registerWork gating.',
+        'React/Vue temporal work uses public registerWork and final copies use public subscribeAfterRender.',
+        'React modern hooks reject classic WebGLRenderer by public contract. foreign-classic keeps its real native host/sibling live while a local boundary records that actual unsupported-renderer error. No classic React modern success is asserted.',
+        'Host final captures and SDK completed-frame captures are separate channels. A foreign RenderPipeline ScenePass plus final quad (or classic EffectComposer) is genuine output; arbitrary foreign/offscreen work must not be interpreted as SDK-ready output.',
+        'r186 ScenePass updates once per native renderer animation frame. Cross real frameBoundaries between causal pipeline captures; the fixture does not add a second driver or synthetic pass-cache invalidation.',
+        'hostFacts includes host-controlled camera/environment/control/render identities, selected-path observations and disposals. React foreign-common contains two independent public-hook consumers with layout-time invalidation/work registration before passive bridge retention.',
+        'Initialization hold forwards the real native requestAdapter result/error after release; unavailable WebGPU cannot be held. Actual initialization rejection requires a real browser/backend failure, not a fabricated scenario button.',
+        'Automatic commonGL must be qualified in a real null-adapter browser; backend=webgl2 is a separate forced-fallback cell.',
+        'Snapshots/counters/raw image differences are observations, never automatic acceptance. Parent must inspect causal pixels/regions, native draws, exact identities, transitions and retired schedulers.',
+      ],
+      ownership:
+        'Parent owns this output directory, server and cache. Shared Bun download cache permitted; never share node_modules across React18/Fiber8 and React19/Fiber9 cells. teardown restores every fixture descriptor/listener only after observed retirement; failures remain observable.',
+    }),
+  }
+  for (const [name, content] of Object.entries(files))
+    await writeFile(join(output, name), content, { flag: 'wx' })
+  console.log(
+    json({ prepared: output, artifacts, selected, dependencies, executed: [] })
+  )
 }
-if (selected.includes('react')) files['ReactApp.js'] = reactApp()
-if (selected.includes('vue')) files['VueApp.js'] = vueApp()
-if (selected.includes('svelte')) {
-  files['SvelteApp.svelte'] = svelteApp()
-  files['SvelteFixture.svelte'] = svelteFixture()
-  files['SvelteScene.svelte'] = svelteScene()
-  files['SvelteHost.svelte'] = svelteHost()
-  files['SvelteHostContext.svelte'] = svelteHostContext()
+
+export function createCanvasAppFiles(
+  config,
+  { vueServerRenderer = '@vue/server-renderer' } = {}
+) {
+  const { selected } = config
+  const appImports = selected
+    .map((kind) =>
+      kind === 'svelte'
+        ? "import SvelteApp from './SvelteApp.svelte'\nimport { render as renderSvelte } from 'svelte/server'"
+        : kind === 'react'
+          ? "import { ReactApp } from './ReactApp.js'\nimport React from 'react'\nimport { renderToString } from 'react-dom/server'"
+          : `import { VueApp } from './VueApp.js'\nimport { createSSRApp } from 'vue'\nimport { renderToString as renderVue } from '${vueServerRenderer}'`
+    )
+    .join('\n')
+  const renderBranches = selected
+    .map((kind) =>
+      kind === 'svelte'
+        ? "if (kind === 'svelte') { const result = await renderSvelte(SvelteApp, { props: { runtime } }); return { body: result.body, head: result.head } }"
+        : kind === 'react'
+          ? "if (kind === 'react') return { body: renderToString(React.createElement(ReactApp, { runtime })), head: '' }"
+          : "if (kind === 'vue') return { body: await renderVue(createSSRApp(VueApp, { runtime })), head: '' }"
+    )
+    .join('\n  ')
+  const files = {
+    'fixture-config.json': json(config),
+    'vite.config.mjs':
+      "import { defineConfig } from 'vite'\n" +
+      (selected.includes('svelte')
+        ? "import { svelte } from '@sveltejs/vite-plugin-svelte'\n"
+        : '') +
+      "export default defineConfig({ appType: 'mpa', cacheDir: '.cache/vite', plugins: [" +
+      (selected.includes('svelte') ? 'svelte()' : '') +
+      "], resolve: { dedupe: ['three', 'svelte', 'react', 'react-dom', 'vue'] }, ssr: { noExternal: " +
+      JSON.stringify([...Object.values(names), '@threlte/core']) +
+      " }, server: { host: '127.0.0.1', strictPort: true }, preview: { host: '127.0.0.1', strictPort: true } })\n",
+    'index.html':
+      '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Packed native Canvas only</title><!--app-head--><style>body{margin:0;background:#18202b;color:white;font:14px system-ui}button{margin:4px;padding:8px}#app{min-height:1px}.fallback{position:absolute;inset:0;background:#27344a}.stage{position:relative}canvas{display:block}</style></head><body><div id="app" data-ssr="false"><!--app-html--></div><script id="fixture-state" type="application/json">null</script><script type="module" src="/entry-client.js"></script></body></html>\n',
+    'model.js': modelSource(),
+    'runtime.js': `import { Mesh, BoxGeometry, MeshBasicNodeMaterial, MeshNormalNodeMaterial, QuadMesh, CanvasTarget, Color, WebGPURenderer, RenderTarget, NoToneMapping, ACESFilmicToneMapping, LinearSRGBColorSpace, SRGBColorSpace, REVISION } from 'three/webgpu'\nimport { MeshBasicMaterial, MeshNormalMaterial, WebGLRenderTarget } from 'three'\nimport { normalView, texture, uniform, vec4 } from 'three/tsl'\nimport { createGrain } from '@shadergradient/three'\nimport { config, defaults } from './model.js'\nexport const createRuntime = ${createRuntime.toString()}\n`,
+    'entry-client.js': clientEntry(selected),
+    'ssr-entry.js': `import { createRuntime } from './runtime.js'\nimport { initialModel, selectFramework } from './model.js'\n${appImports}\nexport async function render(search) {\n  const kind = selectFramework(search)\n  const model = initialModel(search)\n  const runtime = createRuntime(model)\n  const rendered = await renderApp(kind, runtime)\n  return { ...rendered, state: { kind, model } }\n}\nasync function renderApp(kind, runtime) {\n  ${renderBranches}\n  throw new Error('Framework not prepared: ' + kind)\n}\n`,
+    'server.mjs': serverSource(),
+    'host.js': hostSource(),
+  }
+  if (selected.includes('react')) files['ReactApp.js'] = reactApp()
+  if (selected.includes('vue')) files['VueApp.js'] = vueApp()
+  if (selected.includes('svelte')) {
+    files['SvelteApp.svelte'] = svelteApp()
+    files['SvelteFixture.svelte'] = svelteFixture()
+    files['SvelteScene.svelte'] = svelteScene()
+    files['SvelteHost.svelte'] = svelteHost()
+    files['SvelteHostContext.svelte'] = svelteHostContext()
+  }
+  return files
 }
-for (const [name, content] of Object.entries(files))
-  await writeFile(join(output, name), content, { flag: 'wx' })
-console.log(
-  json({ prepared: output, artifacts, selected, dependencies, executed: [] })
-)
 
 function createRuntime(initial = {}) {
   const model = { ...defaults, ...initial }
@@ -615,6 +647,7 @@ function createRuntime(initial = {}) {
     }
     if (gl) {
       try {
+        observed.canvas = id(gl.canvas)
         observed.framebuffer = id(gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING))
       } catch (error) {
         observed.bindingError = error
@@ -655,6 +688,27 @@ function createRuntime(initial = {}) {
       nativeObservationOrder: record.renderObservationOrder,
       nativeWorkSequence: record.nativeWorkSequence,
       nativeWork: work ? nativeWorkSnapshot(work) : null,
+    }
+  }
+  function sampleOutput(session = current, lifecycle = session.lifecycle) {
+    const { record } = session
+    const state = lifecycle.rendererState
+    const host = hosts.findLast((entry) => entry.renderer === session.renderer)
+    return {
+      renderer: record.id,
+      status: state.status,
+      generation: state.generation,
+      completed: metrics.completed,
+      ready: states.filter((state) => state.status === 'ready').length,
+      calls: record.renderCalls,
+      returns: record.renderReturns,
+      defaultReturns: record.renderDefaultReturns,
+      outputReturns: record.renderOutputTargetReturns,
+      loopActive: host?.loopIsActive?.(),
+      loopBefore: host?.path.nativeLoopBefore,
+      loopAfter: host?.path.nativeLoopAfter,
+      hostSuccesses: host?.path.nativeRenderSuccesses,
+      ...nativeReceipt(record),
     }
   }
   function createSelectedGrain(consumer, session) {
@@ -871,6 +925,7 @@ function createRuntime(initial = {}) {
     if (
       ![
         'selected-offscreen-tail',
+        'selected-output-target',
         'selected-postprocess',
         'opaque-host',
         'native-after-render-tail',
@@ -927,6 +982,115 @@ function createRuntime(initial = {}) {
     cleanups.push(record.dispose)
     return record
   }
+  // Copy a known background pixel in the same synchronous turn as the draw
+  // or loan, before the browser can discard the drawing buffer.
+  let cornerContext
+  function copyCanvasCorner(canvas) {
+    if (!cornerContext) {
+      const copy = document.createElement('canvas')
+      copy.width = copy.height = 1
+      cornerContext = copy.getContext('2d', { willReadFrequently: true })
+    }
+    cornerContext.clearRect(0, 0, 1, 1)
+    cornerContext.drawImage(canvas, canvas.width - 2, 1, 1, 1, 0, 0, 1, 1)
+    return Array.from(cornerContext.getImageData(0, 0, 1, 1).data)
+  }
+
+  function renderCanvasTargetProbe(session, mode) {
+    const { renderer, scene, objects, record } = session
+    const main = objects.main
+    const primary = renderer.getCanvasTarget()
+    const a = primary.domElement
+    const b = document.createElement('canvas')
+    b.dataset.fixtureCanvas = 'physical-output-b'
+    b.width = a.width
+    b.height = a.height
+    const alternate = new CanvasTarget(b)
+    const before = scene.onBeforeRender
+    const after = main.onAfterRender
+    const beforeDescriptor = Object.getOwnPropertyDescriptor(
+      scene,
+      'onBeforeRender'
+    )
+    const afterDescriptor = Object.getOwnPropertyDescriptor(
+      main,
+      'onAfterRender'
+    )
+    const colorSpace = renderer.outputColorSpace
+    const toneMapping = renderer.toneMapping
+    const background = scene.background
+    const evidence = {
+      a: id(a),
+      b: id(b),
+      width: a.width,
+      height: a.height,
+      initialA: copyCanvasCorner(a),
+      initialB: copyCanvasCorner(b),
+      entry: record.renderInvocationSequence + 1,
+    }
+    try {
+      const conversion = mode === 'canvas-conversion'
+      renderer.outputColorSpace = conversion
+        ? SRGBColorSpace
+        : LinearSRGBColorSpace
+      renderer.toneMapping = conversion ? ACESFilmicToneMapping : NoToneMapping
+      scene.background = new Color('#ee2211')
+      if (mode === 'canvas-b-at-entry') renderer.setCanvasTarget(alternate)
+      else {
+        const nested =
+          mode === 'canvas-b-with-nested-a' ? scene.clone(false) : null
+        if (nested) {
+          nested.background = new Color('#1133ee')
+          nested.environment = null
+          nested.add(objects.sibling.clone())
+        }
+        scene.onBeforeRender = function (...args) {
+          Reflect.apply(before, this, args)
+          if (nested) {
+            renderer.render(nested, session.camera())
+            evidence.nestedScene = id(nested)
+            evidence.nestedA = copyCanvasCorner(a)
+            evidence.nestedInvocation = record.renderInvocationSequence
+          }
+          renderer.setCanvasTarget(alternate)
+          evidence.switchInvocation = record.renderActive.at(-1)
+        }
+        main.onAfterRender = function (...args) {
+          Reflect.apply(after, this, args)
+          evidence.objectSawB = renderer.getCanvasTarget() === alternate
+          evidence.restoreInvocation = record.renderActive.at(-1)
+          renderer.setCanvasTarget(primary)
+        }
+      }
+      evidence.entryCanvas = id(renderer.domElement)
+      evidence.conversion = renderer.needsFrameBufferTarget
+      renderer.render(scene, session.camera())
+      evidence.exitCanvas = id(renderer.domElement)
+      evidence.finalA = copyCanvasCorner(a)
+      evidence.finalB = copyCanvasCorner(b)
+      evidence.sameNormalTargets =
+        renderer.getRenderTarget() === null &&
+        renderer.getOutputRenderTarget() === null
+      return evidence
+    } finally {
+      renderer.setCanvasTarget(primary)
+      renderer.outputColorSpace = colorSpace
+      renderer.toneMapping = toneMapping
+      scene.background = background
+      if (beforeDescriptor)
+        Object.defineProperty(scene, 'onBeforeRender', beforeDescriptor)
+      else delete scene.onBeforeRender
+      if (afterDescriptor)
+        Object.defineProperty(main, 'onAfterRender', afterDescriptor)
+      else delete main.onAfterRender
+      alternate.dispose()
+      // The probe owns this detached drawing buffer. Retire its swap chain,
+      // not the renderer or its primary canvas context.
+      if (renderer.backend.isWebGPUBackend && b.hasAttribute('data-engine'))
+        b.getContext('webgpu')?.unconfigure()
+    }
+  }
+
   function selectRender(options = {}) {
     if (
       !options ||
@@ -937,9 +1101,21 @@ function createRuntime(initial = {}) {
       throw new Error('selectRender accepts only an optional {mode} object')
     const mode = options.mode ?? 'normal'
     if (
-      !['normal', 'offscreen-tail', 'postprocess', 'grain', 'throw'].includes(
-        mode
-      )
+      ![
+        'normal',
+        'empty',
+        'output-target',
+        'draw-release',
+        'offscreen-tail',
+        'postprocess',
+        'grain',
+        'throw',
+        'throw-stop',
+        'canvas-b-at-entry',
+        'canvas-b-in-pass',
+        'canvas-b-with-nested-a',
+        'canvas-conversion',
+      ].includes(mode)
     )
       throw new Error('Invalid selected render mode')
     const consumer = [...consumers]
@@ -959,13 +1135,10 @@ function createRuntime(initial = {}) {
       throw new Error(
         'Selected ' + mode + ' requires a real common WebGPURenderer'
       )
-    const target = ['offscreen-tail', 'postprocess'].includes(mode)
-      ? createRenderTarget(
-          renderer,
-          mode === 'postprocess'
-            ? 'selected-postprocess'
-            : 'selected-offscreen-tail'
-        )
+    const target = ['offscreen-tail', 'postprocess', 'output-target'].includes(
+      mode
+    )
+      ? createRenderTarget(renderer, 'selected-' + mode)
       : undefined
     let postprocess
     if (mode === 'postprocess') {
@@ -1055,22 +1228,46 @@ function createRuntime(initial = {}) {
       returns: 0,
       throws: 0,
       sentinel:
-        mode === 'throw'
+        mode === 'throw' || mode === 'throw-stop'
           ? new Error('Fixture selected-render callback threw')
           : undefined,
     }
     selectedRenders.push(selected)
+    const captureFirstTurn = [
+      'empty',
+      'output-target',
+      'draw-release',
+      'throw',
+      'throw-stop',
+    ].includes(mode)
+    const canvasProbe = mode.startsWith('canvas-')
     selected.callback = (delta) => {
       selected.calls++
+      const sampled = (captureFirstTurn || canvasProbe) && selected.calls === 1
+      const before = sampled && sampleOutput(session, consumer.lifecycle)
       try {
-        if (mode === 'throw') throw selected.sentinel
-        if (mode === 'normal') renderer.render(session.scene, session.camera())
-        else {
+        if (mode === 'throw-stop')
+          hosts
+            .findLast((host) => !host.closed)
+            .framework()
+            .loopStop()
+        if (selected.sentinel) throw selected.sentinel
+        if (canvasProbe) {
+          selected.canvasOutput = renderCanvasTargetProbe(session, mode)
+        } else if (mode === 'normal' || mode === 'draw-release') {
+          renderer.render(session.scene, session.camera())
+          if (mode === 'draw-release') consumer.releaseSelected()
+        } else if (mode !== 'empty') {
           const previousTarget = renderer.getRenderTarget()
           const previousOutput = renderer.getOutputRenderTarget?.() ?? null
           try {
-            renderer.setOutputRenderTarget?.(null)
-            if (grain) {
+            renderer.setOutputRenderTarget?.(
+              mode === 'output-target' ? target.target : null
+            )
+            if (mode === 'output-target') {
+              renderer.setRenderTarget(null)
+              renderer.render(session.scene, session.camera())
+            } else if (grain) {
               renderer.setRenderTarget(null)
               renderSelectedGrain(grain, delta)
             } else if (postprocess) {
@@ -1094,6 +1291,26 @@ function createRuntime(initial = {}) {
         selected.throws++
         selected.error = error
         throw error
+      } finally {
+        // The adapter's notification and all synchronous loans have returned by
+        // this microtask; a later native scheduler turn is not this invocation.
+        if (sampled)
+          queueMicrotask(() => {
+            selected.firstTurn = {
+              before,
+              after: sampleOutput(session, consumer.lifecycle),
+              lease: selected.lease,
+              ...(canvasProbe && {
+                canvasOutput: selected.canvasOutput,
+                loans: consumers
+                  .filter(
+                    (entry) =>
+                      entry.mounted && entry.renderer === selected.renderer
+                  )
+                  .map((entry) => entry.lastFrame),
+              }),
+            }
+          })
       }
     }
     let release
@@ -1118,27 +1335,30 @@ function createRuntime(initial = {}) {
     selected.lease = 'active'
     consumer.releaseSelected = () => {
       if (selected.lease !== 'active') return
+      let result
+      let releaseFailed = false
       let releaseError
       try {
-        return release()
+        result = release()
       } catch (error) {
+        releaseFailed = true
         releaseError = error
         selected.releaseError = error
-        throw error
-      } finally {
-        selected.lease = 'released'
-        try {
-          retireResources()
-        } catch (cleanupError) {
-          selected.cleanupError = cleanupError
-          if (releaseError)
-            throw new AggregateError(
-              [releaseError, cleanupError],
-              'Selected release and cleanup failed'
-            )
-          throw cleanupError
-        }
       }
+      selected.lease = 'released'
+      try {
+        retireResources()
+      } catch (cleanupError) {
+        selected.cleanupError = cleanupError
+        if (releaseFailed)
+          throw new AggregateError(
+            [releaseError, cleanupError],
+            'Selected release and cleanup failed'
+          )
+        throw cleanupError
+      }
+      if (releaseFailed) throw releaseError
+      return result
     }
     consumer.lifecycle.invalidate()
   }
@@ -1150,6 +1370,7 @@ function createRuntime(initial = {}) {
       record.disposeCalls++
       const observation = {
         method: id(original),
+        at: performance.now(),
         initialized: this.initialized === true,
         backend: id(this.backend),
         device: id(this.backend?.device),
@@ -1528,9 +1749,15 @@ function createRuntime(initial = {}) {
           return Reflect.apply(original, this, [callback, ...args])
         }
     )
-    patch(WebGPURenderer.prototype, 'render', (original) =>
-      observeRender(original, true)
-    )
+    // Keep public render's exact identity for native/opaque host admission.
+    // In pinned r186.1 it delegates here synchronously. The explicit false
+    // call is Three's own final conversion, still part of the outer invocation.
+    patch(WebGPURenderer.prototype, '_renderScene', (original) => {
+      const observe = observeRender(original, true)
+      return function (...args) {
+        return Reflect.apply(args[2] === false ? original : observe, this, args)
+      }
+    })
     // Holding completion never returns a null adapter, substitute device or a
     // fabricated failure. The original native result/rejection is forwarded.
     if (navigator.gpu)
@@ -1737,17 +1964,26 @@ function createRuntime(initial = {}) {
       camera: id(camera()),
       context,
     })
-    const detachFrame = lifecycle?.subscribeAfterRender((frame) =>
-      complete(frame, 'public subscribeAfterRender loan')
-    )
-    const detachWork = lifecycle?.registerWork('animation', {
-      active: () => model.play,
-      tick: (delta) => tick(delta, objects),
-    })
+    let detach
+    if (lifecycle && model.initialSelection) {
+      detach = attachConsumer(lifecycle, 'owned-selection')
+      selectRender({ mode: 'empty' })
+    } else {
+      const detachFrame = lifecycle?.subscribeAfterRender((frame) =>
+        complete(frame, 'public subscribeAfterRender loan')
+      )
+      const detachWork = lifecycle?.registerWork('animation', {
+        active: () => model.play,
+        tick: (delta) => tick(delta, objects),
+      })
+      detach = () => {
+        detachWork?.()
+        detachFrame?.()
+      }
+    }
     invalidate()
     return () => {
-      detachWork?.()
-      detachFrame?.()
+      detach()
       if (current === session) current = undefined
       event('native-child-detached', { renderer: record.id })
     }
@@ -1795,6 +2031,7 @@ function createRuntime(initial = {}) {
       consumer.frames++
       consumer.lastFrame = {
         sequence: value.sequence,
+        canvas: id(value.canvas),
         width: value.width,
         height: value.height,
         renderTarget: id(lifecycle.renderer?.getRenderTarget()),
@@ -1829,6 +2066,7 @@ function createRuntime(initial = {}) {
       width: frame.width,
       height: frame.height,
       sequence: frame.sequence,
+      canvas: id(frame.canvas),
       renderer: id(session.renderer),
       at: performance.now(),
       ...nativeReceipt(session.record),
@@ -2440,6 +2678,8 @@ function createRuntime(initial = {}) {
     edit,
     frameBoundaries,
     teardown,
+    sampleOutput,
+    copyCanvasCorner,
     onState(state) {
       states.push(state)
       stateEvents.push({
@@ -2451,6 +2691,11 @@ function createRuntime(initial = {}) {
         glClears: metrics.glClears,
         completedNotifications: metrics.completed,
       })
+      if (state.status === 'ready' && current?.onFirstReady) {
+        const notify = current.onFirstReady
+        current.onFirstReady = undefined
+        notify()
+      }
     },
     mount() {
       set({ present: true })
@@ -2572,7 +2817,28 @@ function Geometry({ runtime, lifecycle }) {
   const objects = useMemo(() => runtime.makeObjects(runtime.model.host === 'foreign-classic'), [])
   useLayoutEffect(() => {
     const detach = runtime.attach({ renderer: native.gl, scene: native.scene, camera: () => native.get().camera, lifecycle, invalidate: lifecycle ? () => lifecycle.invalidate() : () => native.get().invalidate(), objects, context, contextRead: () => latest.current })
-    return () => { detach(); objects.dispose() }
+    let fault
+    if (lifecycle) runtime.raw.current.armDisconnectFault = original => {
+      if (fault) throw new Error('Fiber disconnect fault already armed')
+      const root = native.get()
+      const previous = root.events.disconnect
+      if (typeof previous !== 'function' || root.events.connected !== native.gl.domElement)
+        throw new Error('Disconnect fault requires connected native Fiber events')
+      fault = { original, calls: 0 }
+      root.setEvents({ disconnect() {
+        fault.calls++
+        Reflect.apply(previous, this, [])
+        fault.nativeDisconnected = !root.get().events.connected
+        fault.disconnectedAt = performance.now()
+        throw fault.original
+      } })
+      return fault
+    }
+    return () => {
+      detach()
+      objects.dispose()
+      if (fault) fault.childRetiredAt = performance.now()
+    }
   }, [native.gl, lifecycle, objects])
   return e(React.Fragment, null, e('primitive', { object: objects.main, dispose: null }), e('primitive', { object: objects.sibling, dispose: null }))
 }
@@ -2619,6 +2885,27 @@ function Foreign({ runtime }) {
         onCreated(state) {
           nativeState = state
           host.framework = () => ({ advance: state.get().advance, invalidate: state.get().invalidate, controls: state.get().controls, camera: state.get().camera })
+          host.observePublicAdvance = () => {
+            const current = state.get()
+            if (current.frameloop !== 'never') throw new Error('Expected native manual Fiber mode')
+            const original = current.advance
+            const evidence = { calls: 0, returns: 0, throws: [] }
+            const forward = function (...args) {
+              evidence.calls++
+              try {
+                const result = Reflect.apply(original, this, args)
+                evidence.returns++
+                return result
+              } catch (error) {
+                evidence.throws.push(error)
+                throw error
+              }
+            }
+            evidence.release = () => { if (state.get().advance === forward) state.set({ advance: original }) }
+            runtime.ownCleanup(evidence.release)
+            current.set({ advance: forward })
+            return evidence
+          }
           const request = () => { dirty = true }
           state.set({ invalidate: request, controls: host.controls })
           host.bind(state.scene, state.camera, request, camera => state.set({ camera }))
@@ -2674,7 +2961,8 @@ function vueApp() {
   return String.raw`import { defineComponent, h, inject, provide, computed, shallowRef, onMounted, onBeforeUnmount, onErrorCaptured, markRaw, unref } from 'vue'
 import { TresCanvas, useTresContext, useLoop } from '@tresjs/core'
 import { PerspectiveCamera } from 'three/webgpu'
-import { ShaderGradientCanvas, useGradientCanvas } from '@shadergradient/vue/webgpu'
+import { TresCanvas as WebGPUTresCanvas } from '@tresjs/core/webgpu'
+import { ShaderGradient, ShaderGradientCanvas, useGradientCanvas } from '@shadergradient/vue/webgpu'
 import { canvasProps } from './model.js'
 import { createForeignHost } from './host.js'
 const enclosingKey = Symbol('fixture-enclosing-context')
@@ -2700,14 +2988,18 @@ const HostDriver = defineComponent({
     const native = useTresContext(), host = props.host
     native.controls.value = markRaw(host.controls)
     host.framework = () => ({ invalidate: native.renderer.invalidate, advance: native.renderer.advance, replaceRenderFunction: native.renderer.replaceRenderFunction, loopStart: native.renderer.loop.start, loopStop: native.renderer.loop.stop, camera: native.camera.activeCamera.value, controls: native.controls.value })
+    host.loopIsActive = () => native.renderer.loop.isActive.value
     host.bind(native.scene.value, native.camera.activeCamera.value, () => native.renderer.invalidate(), camera => { native.camera.registerCamera(markRaw(camera), true); native.camera.setActiveCamera(camera) })
-    host.nativeSuccessSource = 'tres.renderer.onRender'
-    const rendered = native.renderer.onRender(renderer => host.recordNativeRenderSuccess(renderer))
+    const stock = props.runtime.model.stockTres
+    host.nativeSuccessSource = stock ? 'stock tres.renderer.onRender' : 'tres.renderer.onRender'
+    const rendered = native.renderer.onRender(renderer => host.recordNativeRenderSuccess(renderer, stock))
     const before = native.renderer.loop.onBeforeLoop(() => { host.path.nativeLoopBefore++ })
     const after = native.renderer.loop.onLoop(() => { host.path.nativeLoopAfter++ })
     onBeforeUnmount(() => { rendered.off(); before.off(); after.off() })
-    const renderHost = notifySuccess => { host.draw(); return host.notifySuccess(notifySuccess) }
-    useLoop().render(notifySuccess => host.nativeCaller(renderHost, notifySuccess))
+    if (!stock) {
+      const renderHost = notifySuccess => { host.draw(); return host.notifySuccess(notifySuccess) }
+      useLoop().render(notifySuccess => host.nativeCaller(renderHost, notifySuccess))
+    }
     return () => null
   },
 })
@@ -2718,11 +3010,12 @@ const Foreign = defineComponent({
     const camera = markRaw(new PerspectiveCamera(43, 1, 0.1, 100))
     const factory = ({ canvas }) => { host.value = createForeignHost(props.runtime, unref(canvas), camera); return markRaw(host.value.renderer) }
     onBeforeUnmount(() => { if (host.value) { const retirement = props.runtime.trackRetirement(host.value.close()); void retirement.catch(error => { props.runtime.report(error, 'foreign Vue teardown'); console.error(error) }) } })
-    return () => h(TresCanvas, { renderer: factory, camera, dpr: props.model.pixelDensity, renderMode: props.model.hostDrive ? 'always' : 'on-demand', enableProvideBridge: true, onError: error => { props.runtime.report(error, 'native foreign Tres error'); console.error(error) } }, { default: () => {
+    return () => h(props.model.stockTres ? WebGPUTresCanvas : TresCanvas, { renderer: factory, camera, dpr: props.model.pixelDensity, renderMode: props.model.hostDrive ? 'always' : 'on-demand', enableProvideBridge: true, onError: error => { props.runtime.report(error, 'native foreign Tres error'); console.error(error) } }, { default: () => {
       const model = props.model
       return host.value ? [
         h(HostDriver, { key: 'host-driver', runtime: props.runtime, host: host.value }),
         h(Geometry, { key: 'geometry', runtime: props.runtime, fault: model.fault }),
+        model.stockTres && model.sdkFirst ? h(ShaderGradient, { key: 'external-gradient', mode: 'external', animate: 'off', onError: error => props.runtime.report(error, 'stock external Gradient onError') }) : null,
         ...[['first', model.sdkFirst], ['second', model.sdkSecond]].map(([name, present]) => present ? h(ConsumerBoundary, { key: name, runtime: props.runtime, name }, { default: () => h(SDKConsumer, { runtime: props.runtime, name }) }) : null),
       ] : null
     } })
@@ -2827,11 +3120,12 @@ function svelteScene() {
   <T is={objects.main} dispose={false} />
   <T is={objects.sibling} dispose={false} />
   {#if session.host?.classic}
+    <!-- Bounded, separated meshes keep both removals optically observable. -->
     {#if model.sdkFirst}
-      <ShaderGradient mode="external" animate={model.play ? 'on' : 'off'} type="plane" positionX={-0.6} positionY={-1.1} positionZ={-0.3} onError={error => session.runtime.report(error, 'actual classic external Gradient first')} />
+      <ShaderGradient mode="external" animate={model.play ? 'on' : 'off'} type="sphere" uStrength={0} uAmplitude={0} positionX={-1.5} positionY={-0.65} positionZ={0.25} onError={error => session.runtime.report(error, 'actual classic external Gradient first')} />
     {/if}
     {#if model.sdkSecond}
-      <ShaderGradient mode="external" animate={model.play ? 'on' : 'off'} type="plane" positionX={0.6} positionY={-1.1} positionZ={-0.3} onError={error => session.runtime.report(error, 'actual classic external Gradient second')} />
+      <ShaderGradient mode="external" animate={model.play ? 'on' : 'off'} type="sphere" uStrength={0} uAmplitude={0} positionX={1.5} positionY={-0.65} positionZ={0.25} onError={error => session.runtime.report(error, 'actual classic external Gradient second')} />
     {/if}
   {/if}
 {/if}
@@ -2938,7 +3232,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => server.cl
 function modelSource() {
   return String.raw`import config from './fixture-config.json'
 export { config }
-export const defaults = { host: 'owned', sdkFirst: true, sdkSecond: true, postprocessing: false, hostDrive: false, fault: 'none', backend: 'auto', active: true, play: false, lazyLoad: false, respectReducedMotion: true, pixelDensity: 1, fov: 45, width: 480, height: 320, present: true, epoch: 0, contextValue: 'enclosing-A', preserveDrawingBuffer: false, powerPreference: 'default' }
+export const defaults = { host: 'owned', sdkFirst: true, sdkSecond: true, postprocessing: false, hostDrive: false, stockTres: false, initialSelection: false, nanThreshold: false, fault: 'none', backend: 'auto', active: true, play: false, lazyLoad: false, respectReducedMotion: true, pixelDensity: 1, fov: 45, width: 480, height: 320, present: true, epoch: 0, contextValue: 'enclosing-A', preserveDrawingBuffer: false, powerPreference: 'default' }
 export function initialModel(search = '') {
   const query = new URLSearchParams(search)
   const model = { ...defaults }
@@ -2956,7 +3250,7 @@ export function initialModel(search = '') {
   return model
 }
 export function selectFramework(search = '') { const kind = new URLSearchParams(search).get('framework') ?? config.selected[0]; if (!config.selected.includes(kind)) throw new Error('Framework not prepared: ' + kind); return kind }
-export const canvasProps = runtime => ({ backend: runtime.model.backend, active: runtime.model.active, lazyLoad: runtime.model.lazyLoad, respectReducedMotion: runtime.model.respectReducedMotion, pixelDensity: runtime.model.pixelDensity, fov: runtime.model.fov, preserveDrawingBuffer: runtime.model.preserveDrawingBuffer, powerPreference: runtime.model.powerPreference, pointerEvents: 'auto', onRendererState: runtime.onState, onError: error => runtime.report(error, 'Canvas onError') })
+export const canvasProps = runtime => ({ backend: runtime.model.backend, active: runtime.model.active, lazyLoad: runtime.model.lazyLoad, ...(runtime.model.nanThreshold ? { threshold: Number.NaN } : {}), respectReducedMotion: runtime.model.respectReducedMotion, pixelDensity: runtime.model.pixelDensity, fov: runtime.model.fov, preserveDrawingBuffer: runtime.model.preserveDrawingBuffer, powerPreference: runtime.model.powerPreference, pointerEvents: 'auto', onRendererState: runtime.onState, onError: error => runtime.report(error, 'Canvas onError') })
 `
 }
 
@@ -3374,10 +3668,22 @@ export function createForeignHost(runtime, canvas, camera = new PerspectiveCamer
     if (composer) { for (const node of composer.passes) node.dispose(); composer.dispose() }
     for (const texture of environments) texture.dispose()
   }
+  let stockDefaultReturns = 0
   const host = {
     renderer, camera, scene, controls, classic, closed: false, path, baseline: undefined,
     opaqueLoans, nativeAfterRenderTails, nativeRenderEvents, nativeCallerErrors, nativeSuccessSource: 'none',
-    recordNativeRenderSuccess(value) { path.nativeRenderSuccesses++; nativeRenderEvents.push({ renderer: value, at: performance.now() }) },
+    recordNativeRenderSuccess(value, stock = false) {
+      path.nativeRenderSuccesses++
+      nativeRenderEvents.push({ renderer: value, at: performance.now() })
+      if (!stock || nativeRecord.renderDefaultReturns === stockDefaultReturns) return
+      stockDefaultReturns = nativeRecord.renderDefaultReturns
+      const last = nativeRecord.renderObservations.at(-1)
+      if (last?.outcome !== 'returned' || last.renderTarget !== null || last.outputRenderTarget !== null ||
+          last.scene !== runtime.identify(host.scene) || last.camera !== runtime.identify(host.camera)) return
+      path.frames++
+      path.directFrames++
+      runtime.hostComplete(canvas)
+    },
     nativeCaller(callback, argument) {
       path.nativeCallerCalls++
       try { const result = callback(argument); path.nativeCallerReturns++; return result }
@@ -3444,7 +3750,7 @@ export function createForeignHost(runtime, canvas, camera = new PerspectiveCamer
     },
     configureRootCallback(mode) {
       if (host.closed) throw new Error('Cannot configure a retired native host')
-      if (!['nonextensible-inherited', 'readonly-own', 'readonly-own-nested-default', 'harden-current', 'newer-callback', 'accessor-own', 'saved-callback-after-tail'].includes(mode))
+      if (!['nonextensible-inherited', 'readonly-own', 'readonly-own-nested-default', 'harden-current', 'reflag-current', 'newer-callback', 'accessor-own', 'saved-callback-after-tail'].includes(mode))
         throw new Error('Unknown native root callback mode')
       if (!rootCallback) throw new Error('No bound native root callback to configure')
       const root = rootCallback.scene
@@ -3461,11 +3767,11 @@ export function createForeignHost(runtime, canvas, camera = new PerspectiveCamer
           Object.defineProperty(root, 'onAfterRender', { configurable: false, enumerable: descriptor?.enumerable ?? false, writable: false, value: rootCallback.baseline })
           if (mode === 'readonly-own-nested-default') installNestedDefault()
         }
-      } else if (mode === 'harden-current') {
+      } else if (mode === 'harden-current' || mode === 'reflag-current') {
         if (!runtime.raw.consumers.some(consumer => consumer.mounted && consumer.renderer === runtime.identify(renderer) && consumer.frames > 0) ||
           !descriptor || !('value' in descriptor) || typeof current !== 'function' || current === rootCallback.baseline)
-          throw new Error('Harden the current SDK callback only after its first completed native frame')
-        Object.defineProperty(root, 'onAfterRender', { configurable: false, enumerable: !descriptor.enumerable, writable: true, value: current })
+          throw new Error('Reflag the current SDK callback only after its first completed native frame')
+        Object.defineProperty(root, 'onAfterRender', { configurable: mode === 'reflag-current', enumerable: !descriptor.enumerable, writable: true, value: current })
       } else if (mode === 'accessor-own') {
         const baseline = rootCallback.baseline
         const observation = rootCallback
@@ -3894,4 +4200,11 @@ function svelteApp() {
   <SvelteFixture {runtime} />
 {/key}
 `
+}
+
+if (
+  process.argv[1] &&
+  pathToFileURL(resolve(process.argv[1])).href === import.meta.url
+) {
+  await main()
 }

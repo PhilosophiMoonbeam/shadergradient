@@ -23,6 +23,7 @@ let {
   fallback,
   backend = 'auto',
   pixelDensity = 1,
+  portableTransmission = false,
   fov = 45,
   pointerEvents = 'none',
   envBasePath = defaultEnvBasePath,
@@ -41,7 +42,6 @@ let {
 }: ShaderGradientCanvasProps = $props()
 
 let wrapper = $state.raw<HTMLDivElement>()
-let canvas = $state.raw<HTMLCanvasElement>()
 let mounted = $state(false)
 let visible = $state(false)
 let prefersReducedMotion = $state(false)
@@ -84,6 +84,9 @@ const eligible = $derived(mounted && visible)
 const settings: CanvasSettings = {
   get pixelDensity() {
     return density
+  },
+  get portableTransmission() {
+    return portableTransmission
   },
   get fov() {
     return fieldOfView
@@ -152,9 +155,10 @@ const lifecycle = provideCanvasContext(
 
 interface RendererGeneration {
   readonly owner: RendererOwner
+  readonly canvas: HTMLCanvasElement | undefined
   readonly renderer: WebGPURenderer | undefined
   readonly state: RendererState
-  initialize(element: HTMLCanvasElement): void
+  bindCanvas(element: HTMLCanvasElement | null): void
   onBoundaryError(cause: unknown): void
   dispose(): Promise<void>
 }
@@ -273,14 +277,18 @@ function createGeneration(
 
   session = {
     owner,
+    get canvas() {
+      return element
+    },
     get renderer() {
       return renderer
     },
     get state() {
       return state
     },
-    initialize(target) {
-      if (started || revoked) return
+    bindCanvas(target) {
+      if (!target || started || revoked || untrack(() => generation) !== session)
+        return
       started = true
       element = target
       target.addEventListener('webglcontextrestored', restored)
@@ -350,6 +358,7 @@ function createGeneration(
       renderer = undefined
       revoked = true
       element?.removeEventListener('webglcontextrestored', restored)
+      element = undefined
       if (previous) releaseCanvasRenderer(lifecycle, previous)
       // Pending initialization has no native subtree to dismantle. Revoke it
       // synchronously; the public owner awaits every late settlement itself.
@@ -469,13 +478,6 @@ $effect(() => {
     pendingRetirement = owned.dispose()
   }
 })
-// A new generation can become observable before its keyed canvas is bound.
-// Reserve the actual node from that binding, never the outgoing canvas ref.
-function bindCanvas(target: HTMLCanvasElement | null) {
-  const owned = untrack(() => generation)
-  canvas = target ?? undefined
-  if (owned && target) untrack(() => owned.initialize(target))
-}
 </script>
 
 <div
@@ -486,16 +488,18 @@ function bindCanvas(target: HTMLCanvasElement | null) {
 >
   {#if generation}
     {#key generation}
+      <!-- A keyed branch can update during removal before its teardown runs. -->
+      {@const owned = untrack(() => generation)}
       <canvas
-        bind:this={() => canvas, bindCanvas}
+        bind:this={() => owned?.canvas, (target) => owned?.bindCanvas(target)}
         class="shadergradient-canvas"
       ></canvas>
-      {#if generation.renderer && canvas && wrapper}
-        <svelte:boundary onerror={generation.onBoundaryError}>
+      {#if owned?.renderer && owned.canvas && wrapper}
+        <svelte:boundary onerror={owned.onBoundaryError}>
           <SceneRoot
-            {canvas}
+            canvas={owned.canvas}
             dom={wrapper}
-            renderer={generation.renderer}
+            renderer={owned.renderer}
             {lifecycle}
           >
             {@render children?.()}

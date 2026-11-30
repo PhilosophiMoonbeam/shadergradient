@@ -12,14 +12,23 @@ import { attachEvidence } from './evidence'
 export type Observation = FixtureObservation
 export type Draw = {
   serial: number
+  backend: 'webgl2' | 'webgpu'
+  kind: 'draw' | 'clear' | 'submit'
   linked: boolean
   uniforms: Record<string, number | number[]>
+  raster?: {
+    offscreen: boolean
+    viewport: number[]
+    framebuffer: number
+    error: number
+  }
   pixels: null | {
     width: number
     height: number
     nonclearPixels: number
     clear: number[]
   }
+  pixelError?: string
 }
 export interface NativeProjectMetadata {
   /** F28: set on workspace/packed plain and Kit projects only. No preparation here. */
@@ -36,22 +45,195 @@ export interface NativeProjectMetadata {
 declare global {
   interface Window {
     nativeFeatureDraws: WeakMap<HTMLCanvasElement, Draw[]>
+    nativeRenderContexts: {
+      canvas: HTMLCanvasElement
+      context: object
+      backend: 'webgl2' | 'webgpu'
+      lost: boolean | null
+      deviceDestroyed: number | null
+      device?: { destroy(): void }
+      scope: string | null
+    }[]
   }
 }
 
-/** Observe real public WebGL draw calls; do not replace rendering, uniforms or shaders. */
+/** Observe native work independently of fixture readiness and public material slots. */
 export async function installDrawObserver(page: Page) {
   await page.addInitScript(() => {
+    if (window.nativeFeatureDraws) return
     const records = new WeakMap<HTMLCanvasElement, Draw[]>()
+    // getError() consumes the driver's fault. Keep the first fault for this
+    // canvas/context in the bounded history even after later successful work.
+    const firstGLErrors = new WeakMap<HTMLCanvasElement, Draw>()
     window.nativeFeatureDraws = records
+    const contexts: Window['nativeRenderContexts'] = []
+    window.nativeRenderContexts = contexts
+    const getContext = HTMLCanvasElement.prototype.getContext
+    Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+      configurable: true,
+      writable: true,
+      value: function (this: HTMLCanvasElement, ...args: unknown[]) {
+        const context = Reflect.apply(getContext, this, args) as object | null
+        if (
+          context &&
+          (args[0] === 'webgl2' || args[0] === 'webgpu') &&
+          !contexts.some((entry) => entry.context === context)
+        ) {
+          contexts.push({
+            canvas: this,
+            context,
+            backend: args[0] === 'webgpu' ? 'webgpu' : 'webgl2',
+            lost: args[0] === 'webgpu' ? null : false,
+            deviceDestroyed: null,
+            scope:
+              this.closest(
+                '[data-testid^="mirror-source-"], [data-testid="mirror-duplicate"], [data-testid^="mirror-view-"]'
+              )?.getAttribute('data-testid') ?? null,
+          })
+        }
+        return context
+      },
+    })
     const readbacks = new WeakMap<HTMLCanvasElement, Uint8Array>()
     let serial = 0
-    const prototype = WebGL2RenderingContext.prototype
+    const append = (
+      canvas: HTMLCanvasElement,
+      record: Omit<Draw, 'serial'>
+    ) => {
+      const draws = records.get(canvas) ?? []
+      const draw = { ...record, serial: ++serial }
+      if (record.raster?.error && !firstGLErrors.has(canvas))
+        firstGLErrors.set(canvas, draw)
+      draws.push(draw)
+      if (draws.length > 64)
+        draws.splice(draws[0] === firstGLErrors.get(canvas) ? 1 : 0, 1)
+      records.set(canvas, draws)
+    }
+    // Associate submissions with canvases whose current texture was actually
+    // acquired in this submission, not every canvas sharing a device.
+    type Device = { queue: object; lost: Promise<unknown> }
+    type GPUContext = {
+      canvas: HTMLCanvasElement
+      configure(options: { device: Device }): void
+      getCurrentTexture(): object
+    }
+    const globals = globalThis as unknown as Record<
+      string,
+      { prototype: Record<string, Function> } | undefined
+    >
+    const gpuContext = globals.GPUCanvasContext?.prototype
+    const gpuQueue = globals.GPUQueue?.prototype
+    const devices = new WeakMap<object, Device>()
+    const acquired = new WeakMap<object, Set<HTMLCanvasElement>>()
+    const gpuReadbacks = new WeakMap<
+      HTMLCanvasElement,
+      CanvasRenderingContext2D
+    >()
+    const gpuPixels = (
+      canvas: HTMLCanvasElement
+    ): Pick<Draw, 'pixels' | 'pixelError'> => {
+      try {
+        let context = gpuReadbacks.get(canvas)
+        if (!context) {
+          const copy = document.createElement('canvas')
+          context =
+            copy.getContext('2d', { willReadFrequently: true }) ?? undefined
+          if (!context)
+            throw new Error('Actual GPU canvas readback requires Canvas 2D')
+          gpuReadbacks.set(canvas, context)
+        }
+        const width = Math.min(1024, canvas.width)
+        const height = Math.min(1024, canvas.height)
+        if (width === 0 || height === 0) return { pixels: null }
+        if (context.canvas.width !== width) context.canvas.width = width
+        if (context.canvas.height !== height) context.canvas.height = height
+        context.clearRect(0, 0, width, height)
+        // Copy the submitted current texture in this task, before presentation
+        // expires it. Never acquire a WebGL context on the native GPU canvas.
+        context.drawImage(
+          canvas,
+          Math.floor((canvas.width - width) / 2),
+          Math.floor((canvas.height - height) / 2),
+          width,
+          height,
+          0,
+          0,
+          width,
+          height
+        )
+        const bytes = context.getImageData(0, 0, width, height).data
+        let nonclearPixels = 0
+        for (let offset = 0; offset < bytes.length; offset += 4)
+          if (bytes[offset + 3] > 0) nonclearPixels++
+        return {
+          pixels: { width, height, nonclearPixels, clear: [0, 0, 0, 0] },
+        }
+      } catch (cause) {
+        return { pixels: null, pixelError: String(cause) }
+      }
+    }
+    if (gpuContext && gpuQueue) {
+      const configure = gpuContext.configure
+      gpuContext.configure = function (
+        this: GPUContext,
+        options: { device: Device }
+      ) {
+        const result = Reflect.apply(configure, this, [options])
+        devices.set(this, options.device)
+        const entry = contexts.find((entry) => entry.context === this)
+        if (entry)
+          void options.device.lost.then(() => {
+            entry.lost = true
+          })
+        if (entry) entry.device = options.device as Device & { destroy(): void }
+        return result
+      }
+      const texture = gpuContext.getCurrentTexture
+      gpuContext.getCurrentTexture = function (this: GPUContext) {
+        const result = Reflect.apply(texture, this, [])
+        const device = devices.get(this)
+        if (device) {
+          const canvases =
+            acquired.get(device.queue) ?? new Set<HTMLCanvasElement>()
+          canvases.add(this.canvas)
+          acquired.set(device.queue, canvases)
+        }
+        return result
+      }
+      const submit = gpuQueue.submit
+      gpuQueue.submit = function (this: object, ...args: unknown[]) {
+        const result = Reflect.apply(submit, this, args)
+        for (const canvas of acquired.get(this) ?? [])
+          append(canvas, {
+            backend: 'webgpu',
+            kind: 'submit',
+            linked: false,
+            uniforms: {},
+            ...gpuPixels(canvas),
+          })
+        acquired.get(this)?.clear()
+        return result
+      }
+      const devicePrototype = globals.GPUDevice?.prototype
+      if (devicePrototype) {
+        const destroy = devicePrototype.destroy
+        devicePrototype.destroy = function (this: Device) {
+          const result = Reflect.apply(destroy, this, [])
+          for (const entry of contexts)
+            if (devices.get(entry.context) === this)
+              entry.deviceDestroyed = (entry.deviceDestroyed ?? 0) + 1
+          return result
+        }
+      }
+    }
+    const prototype = globalThis.WebGL2RenderingContext?.prototype
+    if (!prototype) return
     for (const key of [
       'drawArrays',
       'drawElements',
       'drawArraysInstanced',
       'drawElementsInstanced',
+      'clear',
     ] as const) {
       const original = prototype[key]
       Object.defineProperty(prototype, key, {
@@ -64,14 +246,16 @@ export async function installDrawObserver(page: Page) {
           const program = this.getParameter(
             this.CURRENT_PROGRAM
           ) as WebGLProgram | null
-          if (!program) return
+          if (!program && key !== 'clear') return
           const uniforms: Draw['uniforms'] = {}
-          const count = this.getProgramParameter(
-            program,
-            this.ACTIVE_UNIFORMS
-          ) as number
+          const count = program
+            ? (this.getProgramParameter(
+                program,
+                this.ACTIVE_UNIFORMS
+              ) as number)
+            : 0
           for (let i = 0; i < count; i++) {
-            const info = this.getActiveUniform(program, i)
+            const info = this.getActiveUniform(program!, i)
             if (
               !info ||
               !/^(u(Time|Loop|LoopDuration|NoiseStrength|NoiseDensity|Frequency|Amplitude|C[123][rgb])|viewMatrix|projectionMatrix|modelMatrix|modelViewMatrix)$/.test(
@@ -79,9 +263,9 @@ export async function installDrawObserver(page: Page) {
               )
             )
               continue
-            const location = this.getUniformLocation(program, info.name)
+            const location = this.getUniformLocation(program!, info.name)
             if (!location) continue
-            const value: unknown = this.getUniform(program, location)
+            const value: unknown = this.getUniform(program!, location)
             if (typeof value === 'number') uniforms[info.name] = value
             else if (ArrayBuffer.isView(value))
               uniforms[info.name] = Array.from(
@@ -133,15 +317,23 @@ export async function installDrawObserver(page: Page) {
               pixels = { width, height, nonclearPixels, clear }
             }
           }
-          const draws = records.get(canvas) ?? []
-          draws.push({
-            serial: ++serial,
-            linked: !!this.getProgramParameter(program, this.LINK_STATUS),
+          append(canvas, {
+            backend: 'webgl2',
+            kind: key === 'clear' ? 'clear' : 'draw',
+            linked:
+              !!program &&
+              !!this.getProgramParameter(program, this.LINK_STATUS),
             uniforms,
+            raster: {
+              offscreen: this.getParameter(this.FRAMEBUFFER_BINDING) !== null,
+              viewport: Array.from(
+                this.getParameter(this.VIEWPORT) as Int32Array
+              ),
+              framebuffer: this.checkFramebufferStatus(this.FRAMEBUFFER),
+              error: this.getError(),
+            },
             pixels,
           })
-          if (draws.length > 64) draws.shift()
-          records.set(canvas, draws)
         },
       })
     }
@@ -172,15 +364,24 @@ export async function nonblank(canvas: Locator) {
   const draw = await canvas.evaluate((element) =>
     window.nativeFeatureDraws
       .get(element as HTMLCanvasElement)
-      ?.findLast((value) => value.linked && value.pixels !== null)
+      ?.findLast(
+        (value) =>
+          value.kind === 'submit' ||
+          (value.kind === 'draw' && value.linked && value.pixels !== null)
+      )
   )
   expect(
     draw,
-    'actual linked default-framebuffer draw is observed before browser discards it'
+    'actual canvas draw or canvas-associated GPU submission is observed'
   ).toBeTruthy()
+  expect(draw!.pixelError, 'native canvas pixel copy succeeds').toBeUndefined()
+  expect(
+    draw!.pixels,
+    'actual submitted canvas pixels are readable'
+  ).not.toBeNull()
   expect(
     draw!.pixels!.nonclearPixels,
-    'real GPU RGBA differs from actual GL clear color/alpha; CSS background is not evidence'
+    'actual GPU canvas pixels contain rendered content; CSS background is not evidence'
   ).toBeGreaterThan(0)
   const bytes = await canvas.screenshot()
   const png = PNG.sync.read(bytes)
@@ -312,12 +513,7 @@ export function axesPixelEvidence(
 export class NativeFixture {
   readonly canvas: Locator
   readonly diagnostics: string[] = []
-  private advancing = false
-  private queryControlled = false
-  constructor(
-    readonly page: Page,
-    readonly info: TestInfo
-  ) {
+  constructor(readonly page: Page, readonly info: TestInfo) {
     this.canvas = page.locator(
       '[data-gradient-main] canvas, [data-testid="managed-placement"] canvas'
     )
@@ -364,26 +560,36 @@ export class NativeFixture {
         window.nativeFeatureDraws.get(element as HTMLCanvasElement) ?? []
     )
   }
-  async frame(
-    canvas = this.canvas,
-    after = 0,
-    matches: Record<string, number> = {}
-  ) {
+  async frame(canvas = this.canvas, after = 0) {
     await expect
       .poll(
-        async () =>
-          (await this.draws(canvas)).some(
+        async () => {
+          let work = (await this.draws(canvas)).filter(
+            (draw) => draw.serial > after
+          )
+          if (canvas === this.canvas) {
+            const state = await this.snapshot()
+            if (
+              state.rendererState?.status !== 'ready' ||
+              !state.canvas?.backend ||
+              state.rendererState.backend !== state.canvas.backend
+            )
+              return false
+            work = work.filter((draw) => draw.backend === state.canvas!.backend)
+          }
+          for (const draw of work) {
+            if (draw.raster)
+              expect(draw.raster.error, 'actual WebGL draw error').toBe(0)
+            expect(draw.pixelError, 'actual GPU pixel readback').toBeUndefined()
+          }
+          return work.some(
             (draw) =>
-              draw.serial > after &&
-              draw.linked &&
-              Object.entries(matches).every(
-                ([name, value]) =>
-                  typeof draw.uniforms[name] === 'number' &&
-                  Math.abs((draw.uniforms[name] as number) - value) < 0.0001
-              )
-          ),
+              draw.kind === 'submit' ||
+              (draw.kind === 'draw' && draw.linked && draw.pixels !== null)
+          )
+        },
         {
-          message: `linked affected GPU draw ${JSON.stringify(matches)}`,
+          message: 'actual initialized backend completes native canvas work',
           timeout: 15000,
         }
       )
@@ -400,55 +606,22 @@ export class NativeFixture {
     )
     if (predicate)
       await this.wait(predicate, `actual scene after ${JSON.stringify(patch)}`)
-    if (patch.animate !== undefined) this.advancing = patch.animate === 'on'
-    if (patch.control !== undefined)
-      this.queryControlled = patch.control === 'query'
-    const uniforms: Record<string, number> = {}
-    const mesh = (await this.snapshot()).scene!.meshes[0]
-    if (!this.advancing) {
-      // Observe resolved time: range/loop/query legitimately remap the input seek.
-      uniforms.uTime = mesh.time
-    }
-    if (!this.queryControlled)
-      for (const name of [
-        'uStrength',
-        'uDensity',
-        'uFrequency',
-        'uAmplitude',
-      ] as const) {
-        // Public Core vertex semantics: all variants consume strength; glass
-        // consumes no density, and only defaults/positionMix sphere consume
-        // the frequency/amplitude spiral. Absent knobs are not GL uniforms.
-        if (name === 'uDensity' && mesh.shader === 'glass') continue
-        if (
-          (name === 'uFrequency' || name === 'uAmplitude') &&
-          !(
-            mesh.type === 'sphere' &&
-            (mesh.shader === 'defaults' || mesh.shader === 'positionMix')
-          )
-        )
-          continue
-        const uniformName =
-          name === 'uStrength'
-            ? 'uNoiseStrength'
-            : name === 'uDensity'
-              ? 'uNoiseDensity'
-              : name
-        if (typeof patch[name] === 'number')
-          uniforms[uniformName] = patch[name]!
-      }
-    await this.frame(this.canvas, before, uniforms)
+    await this.frame(this.canvas, before)
     return this.snapshot()
   }
   async configure(patch: FixtureCanvasConfig) {
+    const before = (await this.canvas.count())
+      ? (await this.draws()).at(-1)?.serial ?? 0
+      : 0
     await this.page.evaluate(
       (value) => window.gradientFixture!.configureCanvas(value),
       patch
     )
-    await this.frame()
+    await this.frame(this.canvas, before)
     return this.snapshot()
   }
   async resize(width: number, height: number) {
+    const before = (await this.draws()).at(-1)?.serial ?? 0
     await this.canvas.evaluate(
       (element, size) => {
         const wrapper = element.closest(
@@ -476,6 +649,7 @@ export class NativeFixture {
         Math.abs(state.canvas!.cssHeight - height) < 0.01,
       'actual consumer CSS canvas resize'
     )
+    await this.frame(this.canvas, before)
   }
   async capture(name: string, canvas = this.canvas) {
     await this.frame(canvas)

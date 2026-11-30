@@ -1,0 +1,10 @@
+'use client'
+
+export { ShaderGradientCanvas } from './Canvas'
+export { ShaderGradient } from './Gradient'
+export { ShaderGradientSource } from './Source'
+export { ShaderGradientView } from './View'
+export { createGradientSource } from './source-handle'
+export { useGradientCanvas } from './context'
+export { presets, presetsArray } from '@shadergradient/core'
+export type * from './types'

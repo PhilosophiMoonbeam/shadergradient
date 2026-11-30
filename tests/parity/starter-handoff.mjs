@@ -264,6 +264,8 @@ async function copiedFiles(root, source, hashOptions) {
  * paths. Original source locks/configuration are archived byte-for-byte, never
  * consumed as install inputs. provenancePath is absolute for the caller.
  * Optional sourceFramework is an evidence label only.
+ * With captureSourceReferences disabled, the caller must omit the unused
+ * source lock/workspace files. No archived references enter that build view.
  *
  * No locks are generated or qualified here. On error, partialOwnedOutput is the
  * acquired root or null; nothing is deleted and all started IO has settled.
@@ -276,6 +278,7 @@ export async function stageStarterHandoff({
   pinManifest,
   signal,
   sourceFramework,
+  captureSourceReferences = true,
 }) {
   let root
   let owned = false
@@ -285,6 +288,7 @@ export async function stageStarterHandoff({
     check()
     assert.equal(typeof copySources, 'function', 'copySources is required')
     assert.equal(typeof pinManifest, 'function', 'pinManifest is required')
+    assert.equal(typeof captureSourceReferences, 'boolean')
     if (sourceFramework !== undefined) {
       assert.ok(
         typeof sourceFramework === 'string' &&
@@ -389,14 +393,16 @@ export async function stageStarterHandoff({
     }
     const originalManifestSHA256 = sha256(manifestBytes)
     const sourceReferencePaths = []
-    for (const file of Object.keys(starterSourceReferenceFiles)) {
-      const info = await optionalStat(join(source, file), check)
-      if (info) {
-        assert.ok(
-          info.isFile() && !info.isSymbolicLink(),
-          `Invalid original starter source reference: ${file}`
-        )
-        sourceReferencePaths.push(file)
+    if (captureSourceReferences) {
+      for (const file of Object.keys(starterSourceReferenceFiles)) {
+        const info = await optionalStat(join(source, file), check)
+        if (info) {
+          assert.ok(
+            info.isFile() && !info.isSymbolicLink(),
+            `Invalid original starter source reference: ${file}`
+          )
+          sourceReferencePaths.push(file)
+        }
       }
     }
 
@@ -421,6 +427,12 @@ export async function stageStarterHandoff({
         originalFiles.has(file),
         `copySources omitted the original source reference: ${file}`
       )
+    if (!captureSourceReferences)
+      for (const file of Object.keys(starterSourceReferenceFiles))
+        assert.ok(
+          !originalFiles.has(file),
+          `Historical source reference became a build input: ${file}`
+        )
 
     check()
     await mkdir(join(root, '.qualification'))

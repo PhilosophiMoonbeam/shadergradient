@@ -2,6 +2,7 @@
   import { onDestroy, onMount, tick } from 'svelte'
   import { Canvas } from '@threlte/core'
   import { Mesh, MeshPhysicalMaterial } from 'three'
+  import { resolveGradientSettings } from '@shadergradient/core'
   import {
     ShaderGradient,
     ShaderGradientCanvas,
@@ -16,13 +17,23 @@
     GradientSettingsInput,
     GradientSourceHandle,
     PresetName,
+    BackendPreference,
+    RendererState,
+    RendererBackend,
   } from '@shadergradient/svelte'
   import type {
     FixtureCanvasConfig,
     FixtureExternalConfig,
   } from './fixture-types'
-  import { createFixture } from './fixture'
+  import {
+    createFixture,
+    rendererBackend,
+    rendererContext,
+    type MirrorSceneRefs,
+  } from './fixture'
+  import MirrorSceneProbe from './MirrorSceneProbe.svelte'
   import SceneProbe from './SceneProbe.svelte'
+  import ScopedStudioCanvas from './ScopedStudioCanvas.svelte'
   import ExternalScene from './ExternalScene.svelte'
   import Fallback from './Fallback.svelte'
   import BindingRegression from './BindingRegression.svelte'
@@ -45,6 +56,7 @@
     pixelDensity: number
     maxDimension: number
     canvas: {
+      backend?: BackendPreference
       fov?: number
       envBasePath?: string
       respectReducedMotion?: boolean
@@ -95,9 +107,9 @@
   ]
   const mirrorTreeIds: MirrorTreeId[] = ['main', 'independent']
   const mirrorHandles: Record<MirrorSourceId, GradientSourceHandle> = {
-    A: createGradientSource({ label: 'Main mirrors A' }),
-    B: createGradientSource({ label: 'Independent mirrors B' }),
-    C: createGradientSource({ label: 'Main rebind C' }),
+    A: createGradientSource({ label: 'Native mirror' }),
+    B: createGradientSource({ label: 'Native mirror' }),
+    C: createGradientSource({ label: 'Native mirror' }),
   }
   let mirrorTrees = $state.raw<Record<MirrorTreeId, MirrorSourceConfig>>({
     main: {
@@ -203,6 +215,10 @@
         frames: 0,
         lastFrame: null as null | {
           sequence: number
+          canvasIdentity: number
+          producerIdentity: number
+          rendererIdentity: number | null
+          backend: RendererBackend | null
           generation: number
           width: number
           height: number
@@ -217,6 +233,10 @@
       frames: number
       lastFrame: null | {
         sequence: number
+        canvasIdentity: number
+        producerIdentity: number
+        rendererIdentity: number | null
+        backend: RendererBackend | null
         generation: number
         width: number
         height: number
@@ -225,12 +245,33 @@
       }
     }
   >
-  // Identities are weak; only the latest context per handle is retained for loss proof.
-  const mirrorContexts = new WeakMap<WebGL2RenderingContext, number>()
+  // Weak identity observations never retain a borrowed CompletedFrame or its canvas.
+  const mirrorIdentities = new WeakMap<object, number>()
+  let mirrorIdentityCount = 0
+  function mirrorIdentity(value: object) {
+    let identity = mirrorIdentities.get(value)
+    if (identity === undefined) {
+      identity = ++mirrorIdentityCount
+      mirrorIdentities.set(value, identity)
+    }
+    return identity
+  }
+  const mirrorFrameOrigins = new WeakMap<
+    HTMLCanvasElement,
+    { source: MirrorSourceId; generation: number; sequence: number }
+  >()
+  const mirrorSeenContexts = new WeakSet<object>()
   let mirrorObservedContexts = 0
-  const mirrorLatestContexts: Partial<
-    Record<MirrorSourceId, WebGL2RenderingContext>
-  > = {}
+  const mirrorProducers: Partial<Record<MirrorSourceId, MirrorSceneRefs>> = {}
+  let mirrorRendererStates = $state.raw<
+    Partial<Record<MirrorTreeId, RendererState>>
+  >({})
+  function attachMirrorRenderer(id: MirrorSourceId, refs: MirrorSceneRefs) {
+    mirrorProducers[id] = refs
+    return () => {
+      if (mirrorProducers[id] === refs) delete mirrorProducers[id]
+    }
+  }
   const mirrorFrameStops: (() => void)[] = []
   const mirrorWrapperStops = new Map<MirrorViewId, () => void>()
   const mirrorPendingRequests = new Set<() => void>()
@@ -314,9 +355,10 @@
   function mirrorSnapshot() {
     const entries: { identity: number; lost: boolean }[] = []
     for (const id of mirrorSourceIds) {
-      const context = mirrorLatestContexts[id]
+      const renderer = mirrorProducers[id]?.renderer
+      const context = renderer ? rendererContext(renderer) : null
       if (!context) continue
-      const identity = mirrorContexts.get(context)!
+      const identity = mirrorIdentity(context)
       if (entries.some((entry) => entry.identity === identity)) continue
       entries.push({ identity, lost: context.isContextLost() })
     }
@@ -327,15 +369,27 @@
           id,
           {
             state: mirrorState(id),
+            handleIdentity: mirrorIdentity(mirrorHandles[id]),
+            rendererIdentity: mirrorProducers[id]
+              ? mirrorIdentity(mirrorProducers[id]!.renderer)
+              : null,
+            backend: mirrorProducers[id]
+              ? rendererBackend(mirrorProducers[id]!.renderer)
+              : null,
             demand: mirrorHandles[id].demand,
             ...mirrorFrameRecords[id],
-            contextIdentity: mirrorLatestContexts[id]
-              ? (mirrorContexts.get(mirrorLatestContexts[id]!) ?? null)
-              : null,
+            contextIdentity:
+              mirrorProducers[id] &&
+              rendererContext(mirrorProducers[id]!.renderer)
+                ? mirrorIdentity(
+                    rendererContext(mirrorProducers[id]!.renderer)!
+                  )
+                : null,
           },
         ])
       ),
       trees: mirrorTrees,
+      rendererStates: mirrorRendererStates,
       views: Object.fromEntries(
         mirrorViewIds.map((id) => {
           const record = mirrorRecords[id]
@@ -430,7 +484,14 @@
       return mirrorSnapshot()
     },
     context(id: MirrorSourceId) {
-      return mirrorLatestContexts[id] ?? null
+      const renderer = mirrorProducers[id]?.renderer
+      return renderer ? rendererContext(renderer) : null
+    },
+    renderer(id: MirrorSourceId) {
+      return mirrorProducers[id]?.renderer ?? null
+    },
+    refs(id: MirrorSourceId) {
+      return mirrorProducers[id] ?? null
     },
     requestFrame(
       id: MirrorSourceId
@@ -543,13 +604,8 @@
         else Reflect.apply(originalDraw, this, arguments)
         record.copies += 1
         if (!(image instanceof HTMLCanvasElement)) return
-        let source: MirrorSourceId | undefined
-        for (const candidate of mirrorSourceIds) {
-          if (mirrorLatestContexts[candidate]?.canvas === image) {
-            source = candidate
-            break
-          }
-        }
+        const origin = mirrorFrameOrigins.get(image)
+        const source = origin?.source
         if (source === undefined) {
           record.lastCopy = null
           record.error = {
@@ -571,7 +627,7 @@
           }
         const copy = record.lastCopy
         copy.source = source
-        copy.generation = mirrorFrameRecords[source].lastFrame!.generation
+        copy.generation = origin!.generation
         copy.sourceWidth = image.width
         copy.sourceHeight = image.height
         copy.width = canvas.width
@@ -700,19 +756,25 @@
         mirrorHandles[id].subscribeFrames((frame, token) => {
           const record = mirrorFrameRecords[id]
           record.frames += 1
-          // This canvas already rendered WebGL2; asking for its existing context
-          // observes identity, and never constructs another canvas or renderer.
-          const previous = mirrorLatestContexts[id]
-          const context =
-            previous?.canvas === frame.canvas
-              ? previous
-              : frame.canvas.getContext('webgl2')
-          let contextIdentity: number | null = null
-          if (context) {
-            if (!mirrorContexts.has(context))
-              mirrorContexts.set(context, ++mirrorObservedContexts)
-            contextIdentity = mirrorContexts.get(context)!
-            mirrorLatestContexts[id] = context
+          const renderer = mirrorProducers[id]?.renderer
+          const context = renderer ? rendererContext(renderer) : null
+          const contextIdentity = context ? mirrorIdentity(context) : null
+          let origin = mirrorFrameOrigins.get(frame.canvas)
+          if (!origin) {
+            origin = {
+              source: id,
+              generation: token.generation,
+              sequence: frame.sequence,
+            }
+            mirrorFrameOrigins.set(frame.canvas, origin)
+          } else {
+            origin.source = id
+            origin.generation = token.generation
+            origin.sequence = frame.sequence
+          }
+          if (context && !mirrorSeenContexts.has(context)) {
+            mirrorSeenContexts.add(context)
+            mirrorObservedContexts += 1
           }
           record.lastFrame ??= {
             sequence: 0,
@@ -720,6 +782,10 @@
             width: 0,
             height: 0,
             contextIdentity: null,
+            canvasIdentity: 0,
+            producerIdentity: 0,
+            rendererIdentity: null,
+            backend: null,
             preserveDrawingBuffer: null,
           }
           const last = record.lastFrame
@@ -727,10 +793,12 @@
           last.generation = token.generation
           last.width = frame.width
           last.height = frame.height
-          if (last.contextIdentity !== contextIdentity) {
-            last.preserveDrawingBuffer =
-              context?.getContextAttributes()?.preserveDrawingBuffer ?? null
-          }
+          last.canvasIdentity = mirrorIdentity(frame.canvas)
+          last.producerIdentity = mirrorIdentity(token)
+          last.rendererIdentity = renderer ? mirrorIdentity(renderer) : null
+          last.backend = renderer ? rendererBackend(renderer) : null
+          last.preserveDrawingBuffer =
+            context?.getContextAttributes()?.preserveDrawingBuffer ?? null
           last.contextIdentity = contextIdentity
         })
       )
@@ -750,7 +818,7 @@
     if (controller.api.mirrors === mirrorApi) delete controller.api.mirrors
     for (const id of mirrorSourceIds) {
       mirrorHandles[id].dispose()
-      delete mirrorLatestContexts[id]
+      delete mirrorProducers[id]
     }
   })
 
@@ -768,6 +836,7 @@
   })
   let canvasConfig = $state<FixtureCanvasConfig>({
     pixelDensity: 1,
+    backend: 'auto',
     fov: 45,
     lazyLoad: true,
     threshold: 0,
@@ -783,6 +852,12 @@
   let wrapper = $state.raw<HTMLElement>()
   let selectedPreset = $state<PresetName | 'glass-study'>('halo')
   let cameraOutput = $state.raw<CameraUpdate>()
+  let rendererOutput = $state.raw<RendererState | null>(null)
+  const requestedSettings = $derived(resolveGradientSettings(settings))
+  function reportRendererState(state: RendererState) {
+    if (!presentationAlive) return
+    rendererOutput = state
+  }
   let errorOutput = $state('')
   let prefersReducedMotion = $state(false)
   const effectiveAnimate = $derived.by(() => {
@@ -824,10 +899,15 @@
   let hostAngle = $state(0)
   let independentColor = $state('#35e3b1')
   let independentTime = $state(2)
+  let independentStates = $state.raw<Partial<Record<'A' | 'B', RendererState>>>(
+    {}
+  )
+  let independentErrors = $state.raw<Partial<Record<'A' | 'B', string>>>({})
   let observer: IntersectionObserver | undefined
   const controller = createFixture({
     wrapper: () => wrapper,
     config: () => canvasConfig,
+    requestedSettings: () => requestedSettings,
     mounted: () => mounted,
     external: () => external,
     update: (patch) => {
@@ -863,17 +943,22 @@
   let presentationProbe: Parameters<typeof controller.attach>[1] | undefined
   let presentationAlive = true
   let effectiveVariant = $state<string | null>(null)
-  const effectiveShader = $derived(effectiveVariant?.split(':')[0])
+  const effectiveShader = $derived(requestedSettings.shader)
   // Observe the actual resolved material through the existing probe boundary.
   // No query parser, polling, render task or per-frame snapshot allocation.
   const presentationController: typeof controller = {
     ...controller,
-    attach(channel, probe) {
-      if (presentationAlive && channel === 'main') {
+    attach(channel, probe, token) {
+      if (
+        presentationAlive &&
+        channel === 'main' &&
+        token &&
+        controller.isCanvasCurrent(token)
+      ) {
         presentationProbe = probe
         effectiveVariant = null
       }
-      const release = controller.attach(channel, probe)
+      const release = controller.attach(channel, probe, token)
       return () => {
         if (presentationAlive && presentationProbe === probe) {
           presentationProbe = undefined
@@ -891,6 +976,10 @@
         mesh.material instanceof MeshPhysicalMaterial
       ) {
         const variant = mesh.material.customProgramCacheKey()
+        if (variant !== effectiveVariant) effectiveVariant = variant
+      } else if (mesh instanceof Mesh && !Array.isArray(mesh.material)) {
+        // Native node materials expose actual uniforms, not a shader-name brand.
+        const variant = `${mesh.material.type} · ${mesh.geometry.type}`
         if (variant !== effectiveVariant) effectiveVariant = variant
       }
       controller.notify()
@@ -1016,11 +1105,9 @@
   }
   function reportError(error: GradientError) {
     errorOutput = `${error.code}: ${error.message}`
-    controller.error(error)
   }
   function cameraUpdate(update: CameraUpdate) {
     cameraOutput = update
-    controller.cameraUpdate(update)
   }
   // This observer measures real viewport entry/exit; fixture visibility moves the
   // actual wrapper instead of overriding the native visibility/motion lifecycle.
@@ -1145,29 +1232,32 @@
             data-testid="gradient-wrapper"
           >
             {#if mounted}
-              <ShaderGradientCanvas
+              <ScopedStudioCanvas
+                controller={presentationController}
                 {...canvasConfig}
                 data-gradient-main
                 style="width:100%;height:100%;"
                 onError={reportError}
+                onRendererState={reportRendererState}
+                onCameraUpdate={cameraUpdate}
+                aria-hidden={false}
               >
-                {#snippet fallback(state)}<Fallback
+                {#snippet fallback(state, scoped)}<Fallback
                     {state}
-                    {controller}
+                    controller={scoped}
                   />{/snippet}
-                <SceneProbe
-                  controller={presentationController}
-                  channel="main"
-                />
-                {#if effectiveShader === 'glass'}
-                  <GlassStudyScene />
-                {/if}
-                <ShaderGradient
-                  {...settings}
-                  onCameraUpdate={cameraUpdate}
-                  onError={reportError}
-                />
-              </ShaderGradientCanvas>
+                {#snippet children(scoped)}
+                  <SceneProbe controller={scoped} channel="main" />
+                  {#if effectiveShader === 'glass'}
+                    <GlassStudyScene />
+                  {/if}
+                  <ShaderGradient
+                    {...settings}
+                    onCameraUpdate={scoped.cameraUpdate}
+                    onError={scoped.error}
+                  />
+                {/snippet}
+              </ScopedStudioCanvas>
             {:else}<p>
                 Managed Canvas unmounted. Independent and host scenes remain
                 available.
@@ -1196,6 +1286,14 @@
                 ? JSON.stringify(cameraOutput)
                 : 'Camera callback pending'}</output
             >
+            <span class="native-mode-label"
+              >Resolved input: {requestedSettings.shader} / {requestedSettings.type}</span
+            >
+            <output aria-label="Renderer status" aria-live="polite">
+              {rendererOutput?.backend ?? 'Backend pending'} · {rendererOutput?.status ??
+                'Not yet observed'} · generation {rendererOutput?.generation ??
+                'pending'}
+            </output>
             {#if errorOutput}<p class="studio-error" role="alert">
                 Last reported error: {errorOutput}
               </p>{/if}
@@ -1392,6 +1490,12 @@
                 and FOV changes do not.
               </p>
               <label
+                >Renderer backend<select bind:value={canvasConfig.backend}>
+                  <option value="auto">Auto · WebGPU / WebGL2 fallback</option>
+                  <option value="webgl2">Explicit common WebGL2</option>
+                </select></label
+              >
+              <label
                 ><input
                   type="checkbox"
                   bind:checked={canvasConfig.preserveDrawingBuffer}
@@ -1567,18 +1671,48 @@
               <ShaderGradientCanvas
                 pixelDensity={1}
                 lazyLoad={false}
+                aria-hidden={false}
+                onRendererState={(state) => {
+                  independentStates = { ...independentStates, A: state }
+                }}
+                onError={(error) => {
+                  independentErrors = {
+                    ...independentErrors,
+                    A: `${error.code}: ${error.message}`,
+                  }
+                }}
                 style="width:100%;height:100%"
-                ><ShaderGradient
+              >
+                {#snippet fallback(state)}
+                  <p role="status">
+                    Mint preview {state.status}. Mint, sand and lavender remain
+                    the intended palette.
+                  </p>
+                {/snippet}
+                <ShaderGradient
                   {...presets.mint.props}
                   grain="off"
                   animate="off"
                   color1={independentColor}
                   uTime={independentTime}
+                  onError={(error) => {
+                    independentErrors = {
+                      ...independentErrors,
+                      A: `${error.code}: ${error.message}`,
+                    }
+                  }}
                 /></ShaderGradientCanvas
               >
             </div>
             <figcaption>
               <span>Instance A / Mint</span><span>Your color &amp; time</span>
+              <span aria-live="polite"
+                >{independentStates.A?.backend ?? 'Backend pending'} · {independentStates
+                  .A?.status ?? 'deferred'}</span
+              >
+              {#if independentErrors.A}<span role="alert"
+                  >{independentErrors.A}</span
+                >{/if}
             </figcaption>
           </figure>
           <figure class="native-instance">
@@ -1586,16 +1720,46 @@
               <ShaderGradientCanvas
                 pixelDensity={1}
                 lazyLoad={false}
+                aria-hidden={false}
+                onRendererState={(state) => {
+                  independentStates = { ...independentStates, B: state }
+                }}
+                onError={(error) => {
+                  independentErrors = {
+                    ...independentErrors,
+                    B: `${error.code}: ${error.message}`,
+                  }
+                }}
                 style="width:100%;height:100%"
-                ><ShaderGradient
+              >
+                {#snippet fallback(state)}
+                  <p role="status">
+                    Sunset preview {state.status}. A warm decorative multicolor
+                    background.
+                  </p>
+                {/snippet}
+                <ShaderGradient
                   {...presets.sunset.props}
                   grain="off"
                   animate="off"
                   uTime={7}
+                  onError={(error) => {
+                    independentErrors = {
+                      ...independentErrors,
+                      B: `${error.code}: ${error.message}`,
+                    }
+                  }}
                 /></ShaderGradientCanvas
               >
             </div>
             <figcaption>
+              <span aria-live="polite"
+                >{independentStates.B?.backend ?? 'Backend pending'} · {independentStates
+                  .B?.status ?? 'deferred'}</span
+              >
+              {#if independentErrors.B}<span role="alert"
+                  >{independentErrors.B}</span
+                >{/if}
               <span>Instance B / Sunset</span><span
                 >Independent · paused at 7</span
               >
@@ -1811,6 +1975,7 @@
                   pixelDensity={config.pixelDensity}
                   maxDimension={config.maxDimension}
                   style="width:100%;height:100%"
+                  aria-hidden={false}
                   onError={recordMirrorError}
                 >
                   {#snippet fallback(state)}
@@ -1831,7 +1996,11 @@
           {/if}
         {/each}
       </div>
-      <p class="native-source-status" data-testid="mirror-source-status">
+      <p
+        class="native-source-status"
+        data-testid="mirror-source-status"
+        aria-live="polite"
+      >
         {#each mirrorSourceIds as id (id)}
           {@const state = mirrorHandles[id].state}
           <span
@@ -1840,6 +2009,13 @@
                 · {state.error.code}: {state.error.message}</span
               >{/if}
           </span>
+        {/each}
+        {#each mirrorTreeIds as tree (tree)}
+          {@const state = mirrorRendererStates[tree]}
+          <span
+            >{tree} renderer: {state?.backend ?? 'Backend pending'} · {state?.status ??
+              'deferred'}</span
+          >
         {/each}
       </p>
       {#each mirrorTreeIds as tree (tree)}
@@ -1853,13 +2029,26 @@
               data-testid={`mirror-source-${tree}`}
               source={mirrorHandles[config.source]}
               gradient={config.gradient}
-              canvas={config.canvas}
+              canvas={{
+                ...config.canvas,
+                onRendererState: (state) => {
+                  if (!mirrorAlive) return
+                  mirrorRendererStates = {
+                    ...mirrorRendererStates,
+                    [tree]: state,
+                  }
+                },
+              }}
               width={config.width}
               height={config.height}
               pixelDensity={config.pixelDensity}
               maxDimension={config.maxDimension}
               onError={recordMirrorError}
-            />
+            >
+              <MirrorSceneProbe
+                attach={(refs) => attachMirrorRenderer(config.source, refs)}
+              />
+            </ShaderGradientSource>
             {#snippet failed(error)}
               <p role="alert">
                 Mirror {tree} producer: {mirrorError(
@@ -2085,8 +2274,10 @@
       <p class="native-observation-note">
         Frame, copy and pixel observations are pull-only development fixtures,
         not per-frame UI. Unobservable GPU allocation/disposal metrics stay
-        null; observed WebGL identities and actual context-loss status are not
-        GPU-memory certificates.
+        null; actual renderer, canvas and handle identities and context-loss
+        status are not GPU-memory certificates. Owned-main renderer call,
+        settlement and error counters exclude the classic external host; its
+        actual disposal calls are reported separately.
       </p>
     </section>
     <footer class="studio-footer">

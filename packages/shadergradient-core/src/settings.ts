@@ -1,10 +1,10 @@
-import { presets } from '@shadergradient/core'
+import { presets } from './presets'
 import type {
   ExternalSettingsInput,
   GradientSettingsInput,
   ResolvedExternalSettings,
   ResolvedGradientSettings,
-} from './types.js'
+} from './settings-types'
 
 type SettingsKey = keyof ResolvedGradientSettings
 type MutableSettings = {
@@ -113,8 +113,8 @@ function queryParams(urlString: string): URLSearchParams {
     question !== -1
       ? text.slice(question + 1)
       : text.includes('/') || text.includes('://')
-        ? ''
-        : text
+      ? ''
+      : text
   return new URLSearchParams(query)
 }
 

@@ -1,0 +1,160 @@
+{
+  "contractVersion": 1,
+  "policyId": "m1.7-common-engine-fixed-phase-2026-11-10-neutral-optics-r2",
+  "status": "frozen-before-new-matched-captures",
+  "recipeDesignId": "m1.7-neutral-optics-r2-2026-11-10",
+  "recipeDesignReason": "Frozen before new matched modern captures: neutral variants use sphere cameraZoom4 for unclipped framing and glass reflection0.92 for accepted clear GlassStudio roughness0.08. Exact authored Core preset records and paused capture overrides are unchanged. Pixel tolerances are unchanged. Earlier frosted kernel captures and policies remain unmodified and are not clear-refraction proof.",
+  "scope": "Modern native Svelte and additive React/Vue webgpu entries using the same public Core/Three artifacts. Legacy screenshots and five cosmic remixes are retained baselines, not exact Core presets or matched-phase acceptance.",
+  "changes": "A policy change requires an explicit reason, a new policyId and a new complete capture set. Preserve previous images, metrics, failures and verdicts. Never tune thresholds to already-seen images.",
+  "recipes": {
+    "module": "tests/parity/recipes.mjs",
+    "factory": "createParityRecipes(publicCoreNamespace)",
+    "corePresetCount": 10,
+    "shaderGeometryCount": 12,
+    "roundtripProof": "assertRecipeRoundtrips(publicCoreNamespace)",
+    "presetMeaning": "authoredSettings is resolver-projected public presets[name].props. settings is a separately labeled fixed-phase, paused capture projection. No editor/export metadata, invented preset prop, or cosmic-remix alias.",
+    "requiredFrameworks": ["react", "svelte", "vue"],
+    "backendPreferences": ["webgl2", "auto"],
+    "viewportIds": ["square", "wide-dpr2", "tall-fractional"],
+    "fixedRawElapsed": 2.5,
+    "fixedResolvedTime": 2.5,
+    "loop": "off",
+    "range": "disabled",
+    "animate": "off",
+    "transitions": false,
+    "captureAfter": "Current-generation successful selected final render, selected HDR disabled/ready, settled camera and exact raster size. Source/View additionally requires a fresh synchronous copied-ready frame. No arbitrary sleep substitutes for readiness."
+  },
+  "provenanceRequired": [
+    "policyId",
+    "recipeDesignId",
+    "recipeId",
+    "fullRequestedSettings",
+    "resolvedSettings",
+    "publicArtifactHashes",
+    "actualBackend",
+    "initializedBackendEvidence",
+    "capabilityAndExecutionClass",
+    "browserVersion",
+    "osAndGraphicsAdapterEvidence",
+    "rendererGeneration",
+    "finalFrameSequence",
+    "rawElapsed",
+    "resolvedTime",
+    "logicalCSSDimensions",
+    "effectiveDPR",
+    "actualRasterDimensions",
+    "cameraProjectionAndPose",
+    "HDRResponseURLStatusSHA256",
+    "environmentState",
+    "actualOutputColorSpace",
+    "actualToneMapping",
+    "actualToneMappingExposure",
+    "selectedFinalPath",
+    "actualDrawCounters",
+    "consoleErrors",
+    "pageErrors"
+  ],
+  "colorAndAssets": {
+    "rendererOutputColorSpace": "srgb-linear",
+    "toneMapping": "none",
+    "toneMappingExposure": 1,
+    "finalConversion": "One engine-owned final output stage; no shader-local extra gamma, global ColorManagement mutations or browser image normalization.",
+    "capture": "Unmodified PNG of actual raster canvas; decoded 8-bit sRGB RGBA. Keep the matching full viewport PNG for context. Compare canvas with canvas, not arbitrary CSS crops.",
+    "mattePalette": "Scalar palette channels remain authored encoded RGB.",
+    "glassTint": "Physical tint is linear-sRGB; do not compare scalar and glass vector slots as equal numeric channels.",
+    "HDR": "All frameworks receive the same unmodified checked-in Radiance bytes and SHA256 from recipes.hdrAssets at /hdr/. Only selected HDR is requested. HTTP200 containing SPA HTML is failure, not loading success.",
+    "background": "#171923",
+    "glass": "Use recipes.glassScene: actual opaque MeshBasicMaterial backing, grid bars and red/blue boxes behind the neutral glass geometry. Keep transforms, opacity and asset selection fixed; no precomposited photo, image blend or transparent stand-in."
+  },
+  "metrics": {
+    "channelUnits": "8-bit code values in [0,255], RGB only; alpha checked separately",
+    "pixelError": "max(abs(reference.R-candidate.R),abs(reference.G-candidate.G),abs(reference.B-candidate.B))",
+    "meanAbsoluteChannelError": "sum absolute RGB channel differences divided by width*height*3",
+    "p99PixelError": "Sorted per-pixel error at zero-based index ceil(0.99*N)-1",
+    "differingPixelFraction": "count(pixelError > pixelDifferenceCutoff) / (width*height)",
+    "dimensions": "Exact raster dimensions, no resampling, alignment, blur, masks, clipping or per-image exposure/color correction.",
+    "alpha": "Exact opaque alpha255 for these opaque-backdrop capture recipes; record any differing alpha as failure."
+  },
+  "comparisons": {
+    "sameBackendSameExecution": {
+      "reasonId": "COMMON_ENGINE_MATCHED_PHASE",
+      "reason": "All three native adapters delegate to the same engine, material, geometry, phase, camera, HDR and final-output implementation. Allow only small 8-bit raster rounding at antialiased boundaries, not different noise/deformation, palette, field framing or lighting.",
+      "pixelDifferenceCutoff": 2,
+      "maxDifferingPixelFraction": 0.001,
+      "maxMeanAbsoluteChannelError": 0.1,
+      "maxP99PixelError": 2,
+      "allLimitsRequired": true,
+      "humanReviewRequired": true
+    },
+    "crossBackendOrExecution": {
+      "reasonId": "EXPLICIT_SOFTWARE_AND_BACKEND_ARITHMETIC",
+      "reason": "Common WebGL2 and actual WebGPU, especially software rasterizers, can differ in compiler precision, transmission filtering and antialiasing. This is a separately labeled comparison, never a wider replacement for the same-backend gate.",
+      "pixelDifferenceCutoff": 16,
+      "maxDifferingPixelFraction": 0.01,
+      "maxMeanAbsoluteChannelError": 3,
+      "maxP99PixelError": 16,
+      "allLimitsRequired": true,
+      "humanReviewRequired": true,
+      "sameBackendGateStillRequired": true,
+      "hardwareClaimFromSoftwareAllowed": false
+    },
+    "legacyVersusModern": {
+      "reasonId": "JUSTIFIED_MODERN_VIEW_SPACE_LIGHTING",
+      "pixelEquivalenceRequired": false,
+      "required": "Review preserved originals plus modern originals. Canonical noise, palette, deformation and phase remain; all seven non-glass lit variants intentionally use displaced view-space position/direction and normal. Old exact rim/specular pixels are not the target. Fog is enabled only on defaults/sphere and positionMix/sphere among matte variants; physical glass retains its own fog behavior."
+    },
+    "viewCrop": {
+      "reasonId": "PUBLIC_CENTER_COVER_FORMULA",
+      "maxSourceRectangleCoordinateError": 0.000001,
+      "requireActualRasterDimensions": true,
+      "requireFreshSequenceAfterResizeReentryRebind": true,
+      "requireImmediateClearWhenSourceNonready": true,
+      "reason": "Compare actual drawImage source rectangle to the public bounded center-cover formula; image interpolation cannot justify a wrong crop or stale replay."
+    }
+  },
+  "capabilityPolicy": {
+    "backendIdentity": "Only the initialized binding/backend flags inspected by the real engine. Never requested preference, navigator.gpu, renderer constructor, isWebGPU class flag or selected render path.",
+    "auto": "Actual common WebGPU or common WebGL2 fallback is successful auto selection. Record which actually initialized and rendered.",
+    "forcedWebgl2": "Must actually initialize/render the common WebGL2 backend; unsupported is an explicit unavailable cell, not a passing pixel comparison.",
+    "webgpuUnavailable": "Preserve exact null-adapter/initialization/device/permission evidence and mark the WebGPU-specific cell unavailable. Continue all reachable real fallback cells. Unavailable is neither failure suppression nor WebGPU success.",
+    "software": "Record software graphics stack and actual backend separately. Real presenting software WebGPU qualifies only that labeled seam, never hardware coverage.",
+    "unknownExecution": "Do not infer hardware from successful adapter acquisition or class name. Mark unknown until evidence identifies execution class.",
+    "errors": "Retain console/page/network/HDR/shader/render/copy/loss errors. A previously ready surface becomes failed/lost immediately on current-generation error. Never use a screenshot or selected-path count to overrule failure.",
+    "readiness": "deferred, initializing and initialized are not final-ready. unavailable, failed and pending remain distinct. No fake GPU, disabled failure probes, synthetic publications, skipped required fallback or blanket whole-SDK acceptance."
+  },
+  "observations": {
+    "contract": "apps/parity-lab/src/contract.ts",
+    "adapterExport": "mountAdapter: MountLabAdapter",
+    "unmeasured": "null, never fabricated zero or a requested-value echo",
+    "counters": "selectedDirect/selectedGrain are routing decisions; actualRendererCalls/actualPipelineCalls/actualBackendDrawCalls are separate observed work. completedFinalFrames, sourcePublications and viewCopies are different boundaries, not synonyms.",
+    "pause": "At a settled final-frame boundary with no demand, compare cumulative observations across500ms: zero rawElapsed/resolvedTime/sdkTicks/actual draws/publications/copies deltas. Explicit paused redraw produces output without time advance. Do not claim every dependency RAF stops; stock Three and approved Tres housekeeping are disclosed.",
+    "external": "Observe host renderer/scene/camera/environment/controls identities, projection/output settings and render path before, during and after unmountGradient; host must continue real output and receive zero borrowed renderer disposals.",
+    "ownedDisposal": "Canvas alone disposes its renderer exactly once after in-flight work settles. Revoke readiness/publication before retirement; zero late frames/ready transitions. SDK Source/View do not dispose the caller handle.",
+    "zeroDemand": "Mounted producer reservation survives with no hidden GPU Canvas; one-shot demand does not advance time; cancelled/rebound leases never copy old frames.",
+    "geometrySwitch": "Crossing the glass-plane boundary changes geometry/material, not mesh identity, elapsed time, camera, environment or host. Unchanged props retain material/uniform identities."
+  },
+  "review": {
+    "requiredArtifacts": [
+      "original-reference-canvas-PNG",
+      "original-candidate-canvas-PNG",
+      "both-full-viewport-PNGs",
+      "numeric-metrics",
+      "unmodified-diff-PNG",
+      "observation-JSON",
+      "provenance-JSON",
+      "review-verdict"
+    ],
+    "criteria": [
+      "visible nonblank surface",
+      "correct field and deformation",
+      "matched phase and framing",
+      "palette and light response",
+      "physical glass refraction of real opaque geometry",
+      "grain density and no trailing raw output",
+      "correct source crops",
+      "no seam/wedge/black output regression"
+    ],
+    "authority": "Numeric gates AND direct original-image review. Automated judgment alone, ready labels and draw counters cannot prove visual acceptance. Preserve failed and unavailable cases; no selective recapture replacing originals.",
+    "captureIsolation": "Use independently installed public packages and native framework integration. Raw public Node imports/SSR/request isolation are separate required evidence, not implied by successful browser images."
+  }
+}

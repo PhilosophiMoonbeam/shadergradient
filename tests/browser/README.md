@@ -20,9 +20,9 @@ xvfb-run -a -s '-screen 0 2560x2160x24 -nolisten tcp' bun run test:e2e
 public SDK providers, independent installation and F26 runtime/SSR verification,
 followed by serial browser waves and cleanup. Do not run `prepare:e2e && test:e2e`: that
 prepares twice. `prepare:e2e` alone is a preparation operation, not a browser
-matrix pass. The controller owns servers, one worker, zero retries and the
-five-hour matrix deadline. Do not run concurrent controllers against the same
-checkout/ports.
+matrix pass. The controller owns servers, one worker, zero retries and a
+five-hour active-use deadline covering preparation through the browser matrix.
+Do not run concurrent controllers against the same checkout or ports.
 
 Each owned server has a bounded 120-second startup-readiness window. A refused
 connection or a reset before any HTTP response remains not-ready within that
@@ -69,7 +69,7 @@ Default runs create `/var/tmp/shadergradient-e2e-<id>/prepared-native-consumers.
 Keep artifacts only when deliberately retaining a prepared consumer for diagnosis;
 normal integrated cleanup releases owned consumers and processes.
 
-The default configuration defines **51 projects**; this is membership, not an
+The default configuration defines **52 projects**; this is membership, not an
 execution claim:
 
 - Twelve legacy Chromium projects: `vue-library`, `vue-dev`, `nuxt-dev`,
@@ -83,12 +83,16 @@ execution claim:
   native retirement coverage.
 - Three `framework-ownership-{chromium,firefox,webkit}` projects exercise the
   packed React, Vue and Svelte managed, external, Source/View and classic hosts.
+- One `native-kit-hmr-chromium` project watches a real dependency edit and
+  restoration in an isolated Kit dev app using the admitted packed peers.
+  It checks the same live scene through both edits and retirement on navigation.
 
 Managed ports are **3105–3109** for legacy consumers, **3110** native plain,
 **3111** native Kit, **3112–3113** packed current plain/Kit, **3115–3116** packed
-lower plain/Kit, **3114** private lifecycle/HMR support and **5290–5295** packed
-framework ownership fixtures. They must be free. Servers are not normal dev sessions and
-are started/stopped by wave ownership. The only external-server escape is legacy:
+lower plain/Kit, **3114** private lifecycle support, **3198** isolated Kit dev HMR
+and **5290–5295** packed framework ownership fixtures. They must be free.
+Servers are owned by the test wave, not normal dev sessions. The only
+external-server escape is legacy:
 start its four apps separately on 3005–3008, then explicitly run
 `E2E_USE_DEV_SERVERS=1 E2E_SCOPE=legacy bun run playwright test`.
 It does not cover native preparation or the canonical integrated matrix.
@@ -129,6 +133,24 @@ node tests/svelte/package-consumers.mjs --prepare-only \
   --artifact-root "$PERF_SESSION/consumers" \
   --manifest "$PERF_SESSION/consumers/prepared-native-consumers.json"
 ```
+
+To measure installed adapters, run one isolated cell at a time. The command
+requires the selected backend to produce native work and matching completed
+frames; it fails on a different backend instead of treating it as a pass.
+`--smoke` runs one pair. Omit it to run 100 managed/Source pairs, with separate
+active, paused, invalidation and retirement evidence.
+
+```sh
+xvfb-run -a node tests/parity/run-performance.mjs \
+  --manifest "$PERF_SESSION/consumers/prepared-native-consumers.json" \
+  --framework react --backend webgl2 \
+  --output-dir "$PERF_SESSION/react-webgl2" --smoke
+```
+
+Repeat for `svelte` and `vue`, and for `webgpu` in a browser with a real
+presenting WebGPU backend. Use a new output directory per cell and retain the
+reports. This measures work in one owned browser document; it does not measure
+allocation or establish GPU memory reclamation.
 
 For the source-attributed workspace setup actually characterized, start these
 two owned servers in separate terminals after core/native builds:
@@ -248,8 +270,10 @@ Deadlines still fail and retain evidence; they never skip remaining consumers,
 retry failed cases or relax behavioral assertions.
 
 Runtime structured evidence stays bounded to **128 MiB**. Original starter PNGs
-use a separate **576 MiB** content-addressed archive (12 reports × 64 captures,
-with at most 64 MiB of logical JSON per report before base64 removal). Metadata
+use a separate **576 MiB** content-addressed archive. The admitted starter
+and renderer preferences define its slots: 12 native reports and 14 framework
+reports in the full run, up to 64 captures and 64 MiB of logical JSON per report
+before base64 removal. Metadata
 retains every check, failure, frame and crop; it records the exact original JSON
 SHA-256 and byte count. Replacing each PNG reference with its canonical base64
 and removing `evidenceRetention` reconstructs that compact JSON byte-for-byte.

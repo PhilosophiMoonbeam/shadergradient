@@ -31,6 +31,9 @@ import type {
   ShaderGradientSourceProps,
 } from './types'
 
+const useBrowserLayoutEffect =
+  typeof window === 'undefined' ? useEffect : useLayoutEffect
+
 interface SourceConfiguration {
   width: number
   height: number
@@ -40,6 +43,7 @@ interface SourceConfiguration {
   fov: number
   envBasePath: string
   respectReducedMotion: boolean
+  portableTransmission: boolean
   backend: NonNullable<ShaderGradientSourceProps['canvas']>['backend']
   preserveDrawingBuffer: boolean
   powerPreference: WebGLPowerPreference
@@ -272,6 +276,7 @@ function configuration(props: ShaderGradientSourceProps): SourceConfiguration {
         : 45,
     envBasePath: props.canvas?.envBasePath ?? defaultEnvBasePath,
     respectReducedMotion: props.canvas?.respectReducedMotion ?? true,
+    portableTransmission: props.canvas?.portableTransmission ?? false,
     backend: props.canvas?.backend ?? 'auto',
     preserveDrawingBuffer: props.canvas?.preserveDrawingBuffer ?? false,
     powerPreference: props.canvas?.powerPreference ?? 'default',
@@ -289,6 +294,7 @@ function sameConfiguration(
     previous.fov === next.fov &&
     previous.envBasePath === next.envBasePath &&
     previous.respectReducedMotion === next.respectReducedMotion &&
+    previous.portableTransmission === next.portableTransmission &&
     previous.backend === next.backend &&
     previous.preserveDrawingBuffer === next.preserveDrawingBuffer &&
     previous.powerPreference === next.powerPreference
@@ -907,7 +913,7 @@ function createBinding(
 // lifetime is replayable without disposing either Core or Canvas ownership.
 // React.memo compares configuration/activity as real update inputs so the
 // managed Gradient synchronizes layout changes, but not children-only edits.
-const SourceGradient = memo(function SourceGradient({
+const SourceGradient = /*#__PURE__*/ memo(function SourceGradient({
   session,
   settings,
   elapsedTimeUpdated,
@@ -915,7 +921,15 @@ const SourceGradient = memo(function SourceGradient({
   session: SourceCanvasSession
   settings: ResolvedGradientSettings
   elapsedTimeUpdated?: (elapsedTime: number) => void
-  configuration: readonly [number, number, number, number, string, boolean]
+  configuration: readonly [
+    number,
+    number,
+    number,
+    number,
+    string,
+    boolean,
+    boolean,
+  ]
   active: boolean
 }) {
   return (
@@ -935,7 +949,15 @@ function SourceScene({
   active,
 }: {
   session: SourceCanvasSession
-  configuration: readonly [number, number, number, number, string, boolean]
+  configuration: readonly [
+    number,
+    number,
+    number,
+    number,
+    string,
+    boolean,
+    boolean,
+  ]
   active: boolean
 }) {
   const content = useSyncExternalStore(
@@ -1028,7 +1050,7 @@ export function ShaderGradientSource(props: ShaderGradientSourceProps) {
     const owner = binding.current
     if (owner?.source === source) owner.configure(props)
   })
-  useLayoutEffect(() => {
+  useBrowserLayoutEffect(() => {
     // Cleanup notifications can synchronously commit a different source.
     if (latest.current.source !== source) return
     retirement.current ??= createRetirement(() => latest.current)
@@ -1094,6 +1116,7 @@ export function ShaderGradientSource(props: ShaderGradientSourceProps) {
           fov={size.fov}
           envBasePath={size.envBasePath}
           respectReducedMotion={size.respectReducedMotion}
+          portableTransmission={size.portableTransmission}
           active={active}
           lazyLoad={false}
           pointerEvents='none'
@@ -1116,6 +1139,7 @@ export function ShaderGradientSource(props: ShaderGradientSourceProps) {
               size.fov,
               size.envBasePath,
               size.respectReducedMotion,
+              size.portableTransmission,
             ]}
             active={active}
           />
@@ -1130,6 +1154,7 @@ export function ShaderGradientSource(props: ShaderGradientSourceProps) {
       size.fov,
       size.envBasePath,
       size.respectReducedMotion,
+      size.portableTransmission,
     ]
   )
   return (

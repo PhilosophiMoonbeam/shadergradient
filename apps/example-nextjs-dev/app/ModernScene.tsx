@@ -12,13 +12,39 @@ import {
 } from '@shadergradient/react/webgpu'
 import { useThree } from '@react-three/fiber'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
-import type { Camera, Material, Mesh, Scene } from 'three'
+import type { Camera, Light, Material, Mesh, Scene } from 'three'
 
-type SceneCommitObserver = (generation: number, paused: boolean) => void
+type SceneCommitObserver = (
+  generation: number,
+  paused: boolean,
+  inspectWaterLighting: boolean
+) => void
 
 function uniformNumber(material: Material | null, name: string) {
   const value: unknown = material?.userData[name]?.value
   return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+const paletteSlots = [
+  'uC1r',
+  'uC1g',
+  'uC1b',
+  'uC2r',
+  'uC2g',
+  'uC2b',
+  'uC3r',
+  'uC3g',
+  'uC3b',
+] as const
+
+type WaterLighting = {
+  ambientCount: number
+  ambientIntensity: number | null
+  ambientIsWhite: boolean
+  otherLightCount: number
+  outputColorSpace: string
+  toneMapping: number
+  palette: (number | null)[]
 }
 
 function createStudyProbe() {
@@ -31,6 +57,7 @@ function createStudyProbe() {
   let sceneCommitRevision = 0
   let sceneCommitGeneration: number | null = null
   let sceneCommittedPaused: boolean | null = null
+  let inspectWaterLighting = false
   let frame: {
     generation: number
     sequence: number
@@ -58,6 +85,7 @@ function createStudyProbe() {
       status: 'ready' | 'disabled'
       textureIdentity: string | null
     }
+    waterLighting: WaterLighting | null
     camera: {
       identity: string
       x: number
@@ -75,10 +103,15 @@ function createStudyProbe() {
       retirement.requested = false
       retirement.settled = false
     },
-    commitScene(generation: number, paused: boolean) {
+    commitScene(
+      generation: number,
+      paused: boolean,
+      observeWaterLighting: boolean
+    ) {
       sceneCommitRevision += 1
       sceneCommitGeneration = generation
       sceneCommittedPaused = paused
+      inspectWaterLighting = observeWaterLighting
     },
     observe() {
       return {
@@ -97,6 +130,10 @@ function createStudyProbe() {
           camera: { ...frame.camera },
           material: { ...frame.material },
           environment: { ...frame.environment },
+          waterLighting: frame.waterLighting && {
+            ...frame.waterLighting,
+            palette: [...frame.waterLighting.palette],
+          },
         },
         retirement: { ...retirement },
         errors: errors.map((error) => ({ ...error })),
@@ -182,6 +219,7 @@ function createStudyProbe() {
           roughness: null,
         },
         environment: { status: 'disabled', textureIdentity: null },
+        waterLighting: null,
         camera: { identity: '', x: 0, y: 0, z: 0, zoom: null, fov: null },
       }
       frame.generation = context.rendererState.generation
@@ -216,6 +254,42 @@ function createStudyProbe() {
           : null
       frame.environment.status = environment
       frame.environment.textureIdentity = scene.environment?.uuid ?? null
+      // The Time Study opts in only for Cosmic WaterPlane. Read the actual
+      // completed scene, not the requested control or a second settings store.
+      if (sameCommitGeneration && inspectWaterLighting) {
+        frame.waterLighting ??= {
+          ambientCount: 0,
+          ambientIntensity: null,
+          ambientIsWhite: false,
+          otherLightCount: 0,
+          outputColorSpace: '',
+          toneMapping: 0,
+          palette: Array<number | null>(paletteSlots.length).fill(null),
+        }
+        const lighting = frame.waterLighting
+        lighting.ambientCount = 0
+        lighting.ambientIntensity = null
+        lighting.ambientIsWhite = false
+        lighting.otherLightCount = 0
+        lighting.outputColorSpace = context.renderer.outputColorSpace
+        lighting.toneMapping = context.renderer.toneMapping
+        for (const child of scene.children) {
+          const light = child as Light & { isAmbientLight?: boolean }
+          if (!light.isLight) continue
+          if (!light.isAmbientLight) {
+            ++lighting.otherLightCount
+            continue
+          }
+          ++lighting.ambientCount
+          lighting.ambientIntensity = light.intensity
+          const { r, g, b } = light.color
+          lighting.ambientIsWhite = r === 1 && g === 1 && b === 1
+        }
+        for (let index = 0; index < paletteSlots.length; ++index)
+          lighting.palette[index] = uniformNumber(material, paletteSlots[index])
+      } else {
+        frame.waterLighting = null
+      }
       frame.camera.identity = camera.uuid
       frame.camera.x = camera.position.x
       frame.camera.y = camera.position.y
@@ -255,12 +329,14 @@ function FinalOutput({
   capture,
   commitScene,
   scenePaused,
+  inspectWaterLighting,
 }: {
   publish: (observation: SceneObservation) => void
   bind: (context: CanvasLifecycleContext | undefined) => void
   capture: ReturnType<typeof createStudyProbe>['capture']
   commitScene: SceneCommitObserver
   scenePaused: boolean
+  inspectWaterLighting: boolean
 }) {
   const lifecycle = useGradientCanvas()
   const scene = useThree((state) => state.scene)
@@ -270,7 +346,11 @@ function FinalOutput({
   // desired button state. Observe only: no setState/invalidation/native work.
   // The next actual completed frame copies this generation-bound commit stamp.
   useLayoutEffect(() => {
-    commitScene(lifecycle.rendererState.generation, scenePaused)
+    commitScene(
+      lifecycle.rendererState.generation,
+      scenePaused,
+      inspectWaterLighting
+    )
   })
   useLayoutEffect(() => {
     bind(lifecycle)
@@ -327,12 +407,14 @@ export function ModernCanvas({
   backend,
   onObservation,
   scenePaused,
+  inspectWaterLighting = false,
   ...options
 }: Omit<CanvasOptions, 'backend' | 'onError' | 'onRendererState'> & {
   children: ReactNode
   backend: BackendPreference
   onObservation: (observation: SceneObservation) => void
   scenePaused: boolean
+  inspectWaterLighting?: boolean
 }) {
   const committed = useRef(onObservation)
   const live = useRef(true)
@@ -430,6 +512,7 @@ export function ModernCanvas({
         capture={inspection.capture}
         commitScene={inspection.commitScene}
         scenePaused={scenePaused}
+        inspectWaterLighting={inspectWaterLighting}
       />
     </ShaderGradientCanvas>
   )

@@ -22,7 +22,7 @@ export function ShaderGradient(passedProps: GradientT) {
       arrayFormat: 'index',
     }) as any
 
-  const { lightType, envPreset, brightness, grain, toggleAxis, ...others } =
+  const { lightType, envPreset, brightness, grain, grainBlending, toggleAxis } =
     props
 
   return (
@@ -33,7 +33,7 @@ export function ShaderGradient(passedProps: GradientT) {
         brightness={brightness}
         envPreset={envPreset}
       />
-      {grain !== 'off' && <PostProcessing />}
+      {grain !== 'off' && <PostProcessing grainBlending={grainBlending} />}
 
       {toggleAxis && <Axis />}
       <Controls {...props} onCameraUpdate={onCameraUpdate} />

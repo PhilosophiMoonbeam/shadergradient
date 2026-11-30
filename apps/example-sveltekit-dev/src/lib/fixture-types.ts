@@ -1,13 +1,18 @@
 import type {
+  BackendPreference,
   CameraUpdate,
   CanvasFallbackState,
   ExternalSettingsInput,
   GradientSettingsInput,
   GradientType,
   ShaderName,
+  RendererState,
+  ResolvedGradientSettings,
+  ResolvedExternalSettings,
 } from '@shadergradient/svelte'
 
 export interface FixtureCanvasConfig {
+  backend?: BackendPreference
   pixelDensity?: number
   fov?: number
   envBasePath?: string
@@ -29,21 +34,33 @@ export interface FixtureMeshObservation {
   materialUuid: string
   geometryType: string
   materialType: string
-  shader: ShaderName
-  type: GradientType
+  // Modern materials have no public variant brand; never echo requested inputs.
+  shader: ShaderName | null
+  type: GradientType | null
+  materialFamily: 'classic' | 'node' | 'unknown'
+  vertexCount: number
   position: [number, number, number]
   rotationRadians: [number, number, number]
   wireframe: boolean
-  roughness: number
-  time: number
-  loop: number
-  loopDuration: number
+  roughness: number | null
+  transmission: number | null
+  thickness: number | null
+  ior: number | null
+  metalness: number | null
+  side: number | null
+  transparent: boolean
+  time: number | null
+  loop: number | null
+  loopDuration: number | null
   colors: [
-    [number, number, number],
-    [number, number, number],
-    [number, number, number]
+    [number | null, number | null, number | null],
+    [number | null, number | null, number | null],
+    [number | null, number | null, number | null]
   ]
   uniformsIdentity: number
+  uniformSlotIdentities: Record<string, number>
+  timeSlotIdentity: number
+  scalarUniforms: Record<string, number>
 }
 export interface FixtureErrorObservation {
   code: string
@@ -55,6 +72,8 @@ export interface FixtureObservation {
   visible: boolean
   reducedMotion: boolean
   fallback: CanvasFallbackState['status'] | null
+  rendererState: RendererState | null
+  requestedSettings: ResolvedGradientSettings
   canvas: null | {
     identity: number
     rendererIdentity: number
@@ -63,7 +82,10 @@ export interface FixtureObservation {
     bufferWidth: number
     bufferHeight: number
     dpr: number
-    contextLost: boolean
+    backend: 'webgpu' | 'webgl2' | null
+    rendererFamily: 'common' | 'classic'
+    contextIdentity: number | null
+    contextLost: boolean | null
   }
   scene: null | {
     uuid: string
@@ -86,6 +108,7 @@ export interface FixtureObservation {
     rendererIdentity: number
     initialRendererIdentity: number
     gradientMeshCount: number
+    requestedSettings: ResolvedExternalSettings[]
   }
   cameraUpdates: CameraUpdate[]
   errors: FixtureErrorObservation[]
@@ -98,7 +121,10 @@ export interface FixtureObservation {
     textureDisposals: number
     passDisposals: number | null
     targetDisposals: number | null
-    rendererDisposals: number
+    rendererDisposals: number | null
+    rendererDisposalSettlements: number | null
+    rendererDisposalErrors: number | null
+    classicRendererDisposals: number
     contextLosses: number
   }
 }

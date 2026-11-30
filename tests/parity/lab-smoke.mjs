@@ -1,7 +1,9 @@
 // Preparation only: no installation, build, check, browser or service.
-// API: await prepareLabFixture({ directory, repoRoot, recipes, framework, installedConsumerRoot?, nativeOwnershipObserver?:boolean }).
+// API: await prepareLabFixture({ directory, repoRoot, recipes, framework, installedConsumerRoot?, nativeOwnershipObserver?:boolean, cycleDriver?:boolean }).
 // Opt-in returns ownershipEntry/ownershipEntryPath; its early native observer loads before main.js.
 // The optional installed mode resolves public entries in a fresh consumer-cwd Node ESM process.
+// With cycleDriver, the installed /main.js exports mountNextLabCycle(mode)
+// for the owned driver to call after awaiting the current window.__lab.unmount().
 // Parent owns the returned Vite command (supply --port), browser and final directory.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -36,6 +38,7 @@ export async function prepareLabFixture({
   framework,
   installedConsumerRoot,
   nativeOwnershipObserver = false,
+  cycleDriver = false,
 } = {}) {
   if (
     typeof directory !== 'string' ||
@@ -50,9 +53,13 @@ export async function prepareLabFixture({
     )
   if (typeof nativeOwnershipObserver !== 'boolean')
     throw new Error('nativeOwnershipObserver must be a boolean')
+  if (typeof cycleDriver !== 'boolean')
+    throw new Error('cycleDriver must be a boolean')
   const root = await realpath(resolve(repoRoot))
   const foundation = join(root, 'apps/parity-lab')
   const installed = installedConsumerRoot !== undefined
+  if (cycleDriver && !installed)
+    throw new Error('cycleDriver requires an installed consumer')
   if (
     installed &&
     (typeof installedConsumerRoot !== 'string' || !installedConsumerRoot)
@@ -619,6 +626,36 @@ export default {
   preview: { host: '127.0.0.1', strictPort: true },
 }
 `
+  const runtime = `(${createLabRuntime.toString()})`
+  const boot = cycleDriver
+    ? `const createLabRuntime = ${runtime}
+let cycle
+async function mountLabCycle(initialMode) {
+  const next = { state: 'mounting' }
+  cycle = next
+  try {
+    await createLabRuntime({ core, getRendererBackend, mountAdapter, recipes, metadata, initialMode, cycle: next })
+    next.state = 'mounted'
+  } catch (error) {
+    next.failure = error
+    next.state = 'failed'
+    throw error
+  }
+}
+
+export async function mountNextLabCycle(mode) {
+  if (mode !== 'managed' && mode !== 'source')
+    throw new Error('Lab cycle mode must be managed or source')
+  if (cycle.state === 'failed') throw cycle.failure
+  if (cycle.state === 'mounting')
+    throw new Error('A native lab cycle mount is already in progress')
+  if (cycle.state !== 'retired')
+    throw new Error('Call and await window.__lab.unmount() before mounting another lab cycle')
+  await mountLabCycle(mode)
+}
+
+await mountLabCycle()`
+    : `await ${runtime}({ core, getRendererBackend, mountAdapter, recipes, metadata })`
   const entry = `import * as core from '@shadergradient/core'
 import { mountAdapter } from ${JSON.stringify(
     installed ? './app/src/' + adapterName : fsImport(adapter)
@@ -632,7 +669,7 @@ import metadata from './metadata.json'
 const current = createParityRecipes(core)
 assertRecipeRoundtrips(core, current)
 if (JSON.stringify(current) !== JSON.stringify(recipes)) throw new Error('Consumer public Core recipes differ from prepared frozen inputs')
-await (${createLabRuntime.toString()})({ core, getRendererBackend, mountAdapter, recipes, metadata })
+${boot}
 `
   const files = {
     'package.json': json({
@@ -726,6 +763,8 @@ async function createLabRuntime({
   mountAdapter,
   recipes,
   metadata,
+  initialMode,
+  cycle,
 }) {
   const params = new URLSearchParams(location.search)
   const framework = params.get('framework') ?? metadata.framework
@@ -737,6 +776,8 @@ async function createLabRuntime({
   if (!['auto', 'webgl2', 'webgpu'].includes(preference))
     throw new Error('Unsupported backend option')
   const element = document.getElementById('lab')
+  if (cycle && (!element || element.querySelector('canvas')))
+    throw new Error('Lab cycle requires #lab without old render canvases')
   const handles = new Map(),
     images = new Map(),
     pending = new Set(),
@@ -974,13 +1015,36 @@ async function createLabRuntime({
           scale: object.scale.toArray(),
         })
       })
+      const backend = getRendererBackend(renderer) ?? null
+      const gl = backend === 'webgl2' ? renderer.backend.gl : null
+      const debug = gl?.getExtension('WEBGL_debug_renderer_info')
+      const adapterInfo =
+        backend === 'webgpu' ? renderer.backend.device.adapterInfo : null
       roots.push({
         role,
         renderer: {
           identity: identity(renderer),
           canvas: identity(renderer.domElement),
           initialized: renderer.initialized === true,
-          backend: getRendererBackend(renderer) ?? null,
+          backend,
+          // Read the selected root's actual backend in the same completion
+          // callback as the original and material facts, not a separate probe.
+          executionDevice: gl
+            ? {
+                vendor: debug && gl.getParameter(debug.UNMASKED_VENDOR_WEBGL),
+                renderer:
+                  debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL),
+                version: gl.getParameter(gl.VERSION),
+              }
+            : adapterInfo
+              ? {
+                  vendor: adapterInfo.vendor,
+                  architecture: adapterInfo.architecture,
+                  device: adapterInfo.device,
+                  description: adapterInfo.description,
+                  fallback: adapterInfo.isFallbackAdapter,
+                }
+              : null,
           outputColorSpace: renderer.outputColorSpace,
           toneMapping: renderer.toneMapping,
           toneMappingExposure: renderer.toneMappingExposure,
@@ -1467,11 +1531,18 @@ async function createLabRuntime({
       observation: entry.observation,
       native: entry.native,
       completion: entry.completion,
+      ...(entry.settingsProjection
+        ? { settingsProjection: entry.settingsProjection }
+        : {}),
       boundary: entry.boundary,
       originals,
       views: entry.views ?? null,
       ...(await captureEvidence(label)),
-      fixture: { metadata, request: entry.request },
+      fixture: {
+        metadata,
+        request: entry.request,
+        gradientUnmounted: entry.gradientUnmounted,
+      },
     }
   }
   async function captureEvidence(label) {
@@ -1644,6 +1715,20 @@ async function createLabRuntime({
       expectedSource,
       actualSourceSize: clone(observation?.size ?? null),
       views: currentViews,
+    }
+  }
+  function projectCompletedSettings(selectedRequest, frame) {
+    // Replay the raw public input only at an admitted physical completion.
+    // This is not a renderer readback; facts() independently samples Three.
+    const external = selectedRequest.mode === 'external'
+    return {
+      revision: selectedRequest.revision,
+      generation: frame.generation,
+      sequence: frame.sequence,
+      resolver: external ? 'resolveExternalSettings' : 'resolveGradientSettings',
+      settings: external
+        ? core.resolveExternalSettings(selectedRequest.gradient)
+        : core.resolveGradientSettings(selectedRequest.gradient),
     }
   }
   async function capture(label, { timeoutMs = 30000 } = {}) {
@@ -1854,6 +1939,11 @@ async function createLabRuntime({
                   // Stay on the ORIGINAL subscription for genuine RO/native work.
                   return
                 }
+                if (
+                  observation.finalFrame.generation !==
+                  observation.rendererState.generation
+                )
+                  return
                 const rasters = {
                     producer: copy(frame.canvas, frame.width, frame.height),
                   },
@@ -1896,6 +1986,10 @@ async function createLabRuntime({
                   native: facts(sourceBinding ? sourceBinding.token : false),
                   rasters,
                   views,
+                  settingsProjection: projectCompletedSettings(
+                    selectedRequest,
+                    observation.finalFrame
+                  ),
                   completion: {
                     sourceId: id,
                     generation: token.generation,
@@ -1908,6 +2002,7 @@ async function createLabRuntime({
                   },
                   boundary: 'public-source-synchronous-loan',
                   request: transparentRequest(),
+                  gradientUnmounted,
                 }
                 retain(label, entry)
                 finish()
@@ -1925,8 +2020,19 @@ async function createLabRuntime({
         } else {
           const listener = (frame, binding) => {
             try {
-              if (finished || binding.role !== request.mode) return
+              if (
+                finished ||
+                request !== selectedRequest ||
+                binding.role !== selectedRequest.mode ||
+                bindings.get(binding.token) !== binding
+              )
+                return
               const observation = observe()
+              if (
+                observation?.revision !== selectedRequest.revision ||
+                frame.generation !== observation.rendererState.generation
+              )
+                return
               const hostOnly = request.mode === 'external' && gradientUnmounted
               if (request.mode === 'external') {
                 const host = observation?.host
@@ -1987,6 +2093,9 @@ async function createLabRuntime({
                 observation,
                 native: facts(binding.token),
                 rasters: { canvas: image },
+                settingsProjection: hostOnly
+                  ? null
+                  : projectCompletedSettings(selectedRequest, frame),
                 completion:
                   request.mode === 'external'
                     ? {
@@ -2001,6 +2110,7 @@ async function createLabRuntime({
                     ? 'actual-external-host-completed-frame'
                     : 'actual-selected-native-final-frame',
                 request: transparentRequest(),
+                gradientUnmounted,
               }
               retain(label, entry)
               finish()
@@ -2065,6 +2175,11 @@ async function createLabRuntime({
   }
   async function unmount() {
     if (retirement) return retirement
+    if (cycle?.state === 'mounting' || (cycle && retired))
+      throw new Error(
+        'Cannot unmount during native lab mount or retirement reentry'
+      )
+    if (cycle?.state === 'mounted') cycle.state = 'retiring'
     retired = true
     retirement = (async () => {
       for (const job of [...pending]) job.cancel()
@@ -2099,7 +2214,18 @@ async function createLabRuntime({
       if (failure) throw failure
       return observe()
     })()
-    return retirement
+    // Only exact unmount settlement unlocks the successor, including caller
+    // handle disposal after the real adapter's retirement has settled.
+    if (cycle?.state !== 'retiring') return retirement
+    try {
+      const result = await retirement
+      cycle.state = 'retired'
+      return result
+    } catch (error) {
+      cycle.failure = error
+      cycle.state = 'failed'
+      throw error
+    }
   }
   window.__lab = {
     snapshot: observe,
@@ -2209,7 +2335,7 @@ async function createLabRuntime({
     unmount,
   }
   try {
-    const mode = params.get('mode') ?? 'managed'
+    const mode = initialMode ?? params.get('mode') ?? 'managed'
     request = makeRequest({
       mode,
       recipeId: params.get('recipe') ?? 'variant:defaults:plane',

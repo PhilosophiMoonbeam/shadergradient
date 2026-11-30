@@ -1,7 +1,6 @@
 import { readFile, writeFile, mkdir, readdir, open } from 'node:fs/promises'
-import { createWriteStream } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { resolve, join, dirname } from 'node:path'
 import { chromium } from '@playwright/test'
 import { PNG } from 'pngjs'
@@ -11,7 +10,7 @@ import { directory, repository, packageInfo, startFixture } from './server.mjs'
 const options = {}
 for (let i = 2; i < process.argv.length; i += 2) {
   const flag = process.argv[i]
-  if (!['--out', '--phase', '--reference', '--only', '--adapter', '--commands', '--consumers',
+  if (!['--out', '--phase', '--reference', '--only', '--adapter', '--consumers',
     '--react-root', '--vue-root', '--launch-args', '--observed', '--host-evidence'].includes(flag) || !process.argv[i + 1])
     throw new Error(`Unknown or missing argument: ${flag}`)
   options[flag.slice(2).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = process.argv[i + 1]
@@ -113,34 +112,6 @@ for (const evidence of hostEvidence) {
     const item = evidence.artifacts[i]
     await artifact(row, item.role, `host-${i}.${item.role === 'host-image' ? 'png' : 'log'}`, await readFile(resolve(item.path)))
   }
-}
-const selectedCommands = options.commands === 'all' ? commandScenarios.map((item) => item.id)
-  : (options.commands || '').split(',').filter(Boolean)
-for (const id of selectedCommands)
-  if (!commandScenarios.some((item) => item.id === id)) throw new Error(`Unknown command: ${id}`)
-// Framer's clean dist output must precede the ordinary React package build.
-const commandOrder = [...commandScenarios].sort((a, b) =>
-  (a.id === 'build-framer-bundle' ? -1 : b.id === 'build-framer-bundle' ? 1 : 0))
-for (const scenario of commandOrder.filter((item) => selectedCommands.includes(item.id))) {
-  const row = index.results.find((item) => item.id === scenario.id)
-  if (row.status !== 'unexercised') throw new Error(`Refusing to rerun imported command: ${row.id}`)
-  row.startedAt = new Date().toISOString()
-  const start = Date.now()
-  const logPath = join('artifacts', `${row.id}.command.log`)
-  const stream = createWriteStream(join(options.out, logPath), { flags: 'wx' })
-  const child = spawn(scenario.argv[0], scenario.argv.slice(1), { cwd: repository, stdio: ['ignore', 'pipe', 'pipe'] })
-  child.stdout.pipe(stream, { end: false }); child.stderr.pipe(stream, { end: false })
-  let spawnError
-  const outcome = await new Promise((done) => {
-    child.on('error', (error) => { spawnError = String(error); done({ code: null, signal: null }) })
-    child.on('close', (code, signal) => done({ code, signal }))
-  })
-  await new Promise((done) => stream.end(done))
-  row.exitCode = outcome.code; row.signal = outcome.signal; row.durationMs = Date.now() - start
-  row.status = outcome.code === 0 ? 'passed' : 'failed'
-  row.reason = spawnError || `Process exit ${outcome.code}, signal ${outcome.signal || 'none'}`
-  row.artifacts.push({ role: 'command-log', path: logPath, sha256: hash(await readFile(join(options.out, logPath))) })
-  await save()
 }
 const consumers = options.consumers ? JSON.parse(await readFile(resolve(options.consumers), 'utf8')) : {}
 const launchArgs = options.launchArgs ? JSON.parse(options.launchArgs) : []

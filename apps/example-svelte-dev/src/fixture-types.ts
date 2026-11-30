@@ -5,9 +5,15 @@ import type {
   GradientSettingsInput,
   GradientType,
   ShaderName,
+  BackendPreference,
+  RendererBackend,
+  RendererState,
+  ResolvedGradientSettings,
+  ResolvedExternalSettings,
 } from '@shadergradient/svelte'
 
 export interface FixtureCanvasConfig {
+  backend?: BackendPreference
   pixelDensity?: number
   fov?: number
   envBasePath?: string
@@ -29,21 +35,34 @@ export interface FixtureMeshObservation {
   materialUuid: string
   geometryType: string
   materialType: string
-  shader: ShaderName
-  type: GradientType
+  /** Only classic materials publish their variant in a public compilation key. */
+  shader: ShaderName | null
+  type: GradientType | null
   position: [number, number, number]
   rotationRadians: [number, number, number]
   wireframe: boolean
-  roughness: number
-  time: number
-  loop: number
-  loopDuration: number
+  roughness: number | null
+  time: number | null
+  loop: number | null
+  loopDuration: number | null
+  transmission: number | null
+  thickness: number | null
+  ior: number | null
+  metalness: number | null
+  side: number | null
+  transparent: boolean
   colors: [
-    [number, number, number],
-    [number, number, number],
-    [number, number, number]
+    [number | null, number | null, number | null],
+    [number | null, number | null, number | null],
+    [number | null, number | null, number | null],
   ]
   uniformsIdentity: number
+  timeSlotIdentity: number
+  materialFamily: 'classic' | 'node' | 'unknown'
+  vertexCount: number
+  /** Actual scalar slots; values are pulled from material.userData, not props. */
+  scalarUniforms: Record<string, number>
+  uniformSlotIdentities: Record<string, number>
 }
 export interface FixtureErrorObservation {
   code: string
@@ -55,6 +74,9 @@ export interface FixtureObservation {
   visible: boolean
   reducedMotion: boolean
   fallback: CanvasFallbackState['status'] | null
+  rendererState: RendererState | null
+  /** Core-resolved inputs, not an assertion about compiled shader identity. */
+  requestedSettings: ResolvedGradientSettings
   canvas: null | {
     identity: number
     rendererIdentity: number
@@ -63,7 +85,10 @@ export interface FixtureObservation {
     bufferWidth: number
     bufferHeight: number
     dpr: number
-    contextLost: boolean
+    backend: RendererBackend | null
+    rendererFamily: 'classic' | 'common'
+    contextIdentity: number | null
+    contextLost: boolean | null
   }
   scene: null | {
     uuid: string
@@ -86,6 +111,7 @@ export interface FixtureObservation {
     rendererIdentity: number
     initialRendererIdentity: number
     gradientMeshCount: number
+    requestedSettings: ResolvedExternalSettings[]
   }
   cameraUpdates: CameraUpdate[]
   errors: FixtureErrorObservation[]
@@ -98,7 +124,14 @@ export interface FixtureObservation {
     textureDisposals: number
     passDisposals: number | null
     targetDisposals: number | null
-    rendererDisposals: number
+    /** Owned-main underlying common calls only; null while attribution is unknown. */
+    rendererDisposals: number | null
+    /** Separate actual classic-host calls; never added to the owned-main series. */
+    classicRendererDisposals: number
+    /** Settled async owned-main calls (fulfilled or rejected); same null coverage. */
+    rendererDisposalSettlements: number | null
+    /** Owned-main synchronous throws or async rejections; same null coverage. */
+    rendererDisposalErrors: number | null
     contextLosses: number
   }
 }

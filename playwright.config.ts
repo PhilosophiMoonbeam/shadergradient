@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { defineConfig, type PlaywrightTestConfig } from '@playwright/test'
 import { chromiumLaunchOptions } from './tests/browser/chromium.mjs'
+import { kitHmrPort } from './tests/browser/kit-hmr.mjs'
 
 const useDevServers = process.env.E2E_USE_DEV_SERVERS === '1'
 const scope = process.env.E2E_SCOPE ?? 'all'
@@ -55,7 +56,7 @@ if (
   !(useDevServers && scope === 'legacy')
 ) {
   throw new Error(
-    'Use pnpm test:e2e (or test:e2e:native/test:e2e:legacy); append Playwright arguments after --. Explicit legacy external servers require E2E_USE_DEV_SERVERS=1 E2E_SCOPE=legacy.'
+    'Use bun run test:e2e (or bun run test:e2e:native / bun run test:e2e:legacy); append Playwright arguments after --. Explicit legacy external servers require E2E_USE_DEV_SERVERS=1 E2E_SCOPE=legacy.'
   )
 }
 const projects: NonNullable<PlaywrightTestConfig['projects']> = []
@@ -278,6 +279,24 @@ if (scope !== 'legacy') {
     throw new Error(
       'Packed ownership projects require the root-owned fixture manifest handoff'
     )
+  projects.push({
+    name: 'native-kit-hmr-chromium',
+    testMatch: /svelte-kit-hmr\.spec\.ts$/,
+    metadata: {
+      integrationServer: 'native-kit-hmr',
+      kitHmrRegistration: process.env.E2E_KIT_HMR_REGISTRATION,
+    },
+    use: {
+      browserName: 'chromium',
+      launchOptions: chromiumLaunchOptions,
+      baseURL: `http://127.0.0.1:${kitHmrPort}`,
+      viewport: { width: 1024, height: 820 },
+      deviceScaleFactor: 1,
+      reducedMotion: 'reduce',
+      serviceWorkers: 'block',
+    },
+  })
+
   for (const browserName of ['chromium', 'firefox', 'webkit'] as const)
     projects.push({
       name: `framework-ownership-${browserName}`,

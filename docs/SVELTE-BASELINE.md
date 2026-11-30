@@ -1,14 +1,14 @@
 # Legacy adapter compatibility baseline (F02)
 
-> Historical F02 evidence: commands and package-manager versions below describe
-> captured executions, not current runnable instructions. Preserve those rows
-> verbatim. The repository now requires Bun/Bunx; use the
-> [current browser guide](../tests/browser/README.md) for its single owned
-> `bun run test:e2e` preparation and matrix. Do not run the old alternatives.
+> F02 and F04 are closed. The commands, package-manager versions and paths
+> below are archival evidence, not instructions to rerun either workflow.
+> For new build and browser qualification, use the [canonical owned Bun run](../tests/browser/README.md#canonical-owned-run)
+> (`bun run test:e2e`), which owns preparation and the browser matrix. Do not
+> run the archived commands or prepend a separate preparation.
 
 ## Evidence state and scope
 
-The fixture/harness sources in `tests/svelte/baseline` are implemented and exercised. **The corrected full v3 capture recorded 76 passing and 22 failing adapter scenarios, with 24 command/host/consumer rows unexercised within that index.** The first two infrastructure failures remain preserved separately. Source inspection, a build, the preexisting browser suite, and a browser feature capture are different evidence. A failing characterization is not converted into a passing regression reference.
+The historical fixture/harness in `tests/svelte/baseline` produced the corrected full v3 capture: **76 passing and 22 failing adapter scenarios, with 24 command/host/consumer rows unexercised within that index.** The first two infrastructure failures remain preserved separately. Source inspection, a build, the preexisting browser suite, and a browser feature capture are different evidence. A failing characterization is not converted into a passing regression reference.
 
 The orchestrator's separate initial command record is `/home/bbferko/.cache/shadergradient-a0q/evidence/initial-commands.json`, source baseline `785dcd4`, Node `24.15.0`, pnpm `10.12.4`. Its reported observations are:
 
@@ -28,7 +28,7 @@ The orchestrator's separate initial command record is `/home/bbferko/.cache/shad
 | Full isolated-host v3 capture                                          | **76 passed, 22 failed, 24 unexercised**, no infrastructure error; all 98 React/Vue feature scenarios attempted                                    | `artifact://215`; `/home/bbferko/.cache/shadergradient-a0q/evidence/baseline-pre-v3/evidence-index.json` |
 | Shared UI `build`                                                      | Passed with preexisting side-effect/unused-import warnings                                                                                         | `artifact://206`                                                                                         |
 | Next workspace development runtime                                     | Actual initial/sphere/water-plane canvas output; no page errors observed; owned tab/service stopped                                                | External evidence `next-initial.webp`, `next-sphere.webp`, `next-water-plane.webp`                       |
-| Standalone React consumer builds / real Framer and Figma host sessions | Not exercised; a registry starter or hosted remote component is not the extraction candidate                                                       | Reproducible recipes and missing host prerequisites below                                                |
+| Standalone React consumer builds / real Framer and Figma host sessions | Not exercised; a registry starter or hosted remote component is not the extraction candidate                                                       | Archived recipes and missing host prerequisites below                                                    |
 
 The Next failure includes unused setters in `app/loop/page.tsx` (`setUFrequency`, `setRange`, `setRangeStart`, `setRangeEnd`), JSX comment text at lines 393/404/411, and unused `color1`/`setColor1` plus explicit `any` in `app/page.tsx`. Do not disable lint, change dependencies, fix unrelated app code, or reinterpret the build as passing. A successful Next development render does not erase this production-build failure.
 
@@ -36,7 +36,7 @@ The existing browser run reported multiple-Three-instance and unsupported `WEBGL
 
 `initial-commands.json` is not silently converted into richer evidence: it does not contain every exact timestamp, exit code or raw local log needed by the harness's optional import format. Keep it as an authoritative separate observation index, or export the original command outputs with their actual provenance for `--observed`; **do not rerun completed gates just to fill fields**.
 
-The initial harness failure was package-entry resolution: installed Vite `8.2.2` exports its root as `./dist/node/index.js` without `module`/`main`, while the first resolver invented `index.js`. The resolver now selects the actual public export map (including browser/import and Node/import conditions) and checks the selected file. The second attempt exposed a different harness-infrastructure failure: Vite analyzed the dormant Vue import in the React fixture. Framework hosts are now separate modules, with exactly one selected by the server. No scenario inputs, assertion thresholds, adapter production code or Vue update semantics were changed to fit results. Preserve both failed directories unchanged; the next full capture uses **`baseline-pre-v3`**.
+The initial harness failure was package-entry resolution: installed Vite `8.2.2` exports its root as `./dist/node/index.js` without `module`/`main`, while the first resolver invented `index.js`. The corrected resolver selects the actual public export map (including browser/import and Node/import conditions) and checks the selected file. The second attempt exposed a different harness-infrastructure failure: Vite analyzed the dormant Vue import in the React fixture. Framework hosts became separate modules, with exactly one selected by the server. No scenario inputs, assertion thresholds, adapter production code or Vue update semantics were changed to fit results. Both failed directories are preserved unchanged; the corrected full capture is **`baseline-pre-v3`**.
 
 The ten v2 Vue failures remain observations, not green expectations:
 
@@ -51,7 +51,7 @@ New captures fail fast only on an unambiguous script HTTP failure or page error 
 
 ### Accepted pre-extraction reference and exceptions
 
-F04 uses the immutable **v3** index and its successful captures, not v1/v2 infrastructure failures or the earlier feasibility probe. Both adapters attempted all twelve shader/geometry combinations, ten presets and the declared query/camera/time/grain/HDR/export scenarios. Preserve all 22 observed failures:
+F04 used the immutable **v3** index and its successful captures, not v1/v2 infrastructure failures or the earlier feasibility probe. Both adapters attempted all twelve shader/geometry combinations, ten presets and the declared query/camera/time/grain/HDR/export scenarios. Preserve all 22 observed failures:
 
 - React: positionMix/sphere emitted a real fragment-shader compilation error (`linearToRelativeLuminance` overload); cosmic/waterPlane and interstella had low sampled diversity; sparse/invalid/repeated-fragment queries failed after React's wholesale query replacement; the fractional-camera case emitted no callback; three synthetic HDR scenes had low diversity; deliberate HDR 404 removed the visible Canvas; live HDR did not yield an assigned environment within the observation window.
 - Vue: the ten categories above were observed again—low-diversity cosmic/waterPlane, interstella and three synthetic HDR scenes; camera movement without a new settled callback in the capture window; pause/negative-seek assertions; and deliberate HDR 404.
@@ -60,17 +60,17 @@ These are failures under the frozen workload and thresholds, not confirmed unive
 
 ## Owned, isolated implementation
 
-- `scenarios.mjs`: deeply frozen, versioned scenario inputs, capture policy, build commands and existing-consumer IDs. Preserve the same file across F04. Preset names resolve the real public preset values; the exact resolved props and source hashes are retained in every run, so an extraction changing a preset cannot hide behind its name.
+- `scenarios.mjs`: deeply frozen, versioned scenario inputs, capture policy, archived command rows and existing-consumer IDs. Preset names resolve the real public preset values; the exact resolved props and source hashes are retained in every run, so an extraction changing a preset cannot hide behind its name.
 - `fixture/index.html`, `fixture/fixture.mjs`, `fixture/react.mjs` and `fixture/vue.mjs`: common observation/configuration plus isolated real framework hosts. Each server resolves exactly one host, with ordinary React `createRoot` or Vue `createApp` and the unchanged adapter's own Canvas/gradient. No production/app edits, alternative renderer, virtual clock, reduced geometry, shader replacement or shared Playwright config.
 - `server.mjs`: uses the existing Vue development app's Vite installation; resolves React/Three/Fiber from the existing Next development consumer, and Vue/Three/Tres from the Vue development consumer. It requires the real built adapter export, never falls back to source. Ports 3194/3195 are strict; an occupied port fails rather than attaching to another service. Runtime dependencies are deduplicated inside each isolated fixture, not upgraded.
-- `run.mjs`: standalone executable via `node`; sequential Chromium contexts and fixture servers; real pointer/touch interactions; raw logs, PNGs, traces, provenance and pre/post comparison. It does not invoke builds unless explicitly requested with `--commands`.
+- `run.mjs`: standalone Node diagnostic harness with sequential Chromium contexts and fixture servers, real pointer/touch interactions, raw logs, PNGs, traces, provenance and same-generation pre/post comparison. It does not execute command rows; `--commands` is retired.
 - `evidence.schema.json`: version-1 machine-readable index/provenance contract. The index records every scenario, including those not selected or lacking a consumer URL.
 
 The browser-local `Mesh.onBeforeRender` wrapper only observes real uniforms, topology, transforms, material settings, camera, environment and renderer/backend after forwarding the original method. It neither writes adapter state nor adds a render/scheduler path. The bounded time/camera samples are observations, not a claim of GPU-memory measurement. Contexts are fresh per feature scenario; servers and contexts are closed at run end.
 
-## Exact first capture
+## Archived first-capture recipe
 
-Use the existing prepared workspace and browser installation. The implementation worker has run no installs, builds, tests, linters, formatters or browser checks. If adapter builds have already passed, **do not rebuild them for this command**:
+The v3 capture used a prepared workspace and browser installation with the frozen inputs from `0464f57`. This is the archived invocation, not a command for the current checkout:
 
 ```sh
 node tests/svelte/baseline/run.mjs \
@@ -78,9 +78,9 @@ node tests/svelte/baseline/run.mjs \
   --phase pre
 ```
 
-`--out` must be absent or empty; the runner refuses overwrite. The generated `evidence-index.json` is incrementally updated and references SHA-256-addressed artifact entries under its adjacent `artifacts/` directory. Vite's generated cache stays under the supplied output directory, not in tracked sources. Keep the complete pre directory immutable until F04 and review finish.
+The runner requires an absent or empty `--out` and refuses overwrite. The generated `evidence-index.json` is incrementally updated and references SHA-256-addressed artifact entries under its adjacent `artifacts/` directory. Vite's generated cache stays under the supplied output directory, not in tracked sources. The original pre directory remains immutable.
 
-If the validated Chromium backend needs explicit flags, pass the **same exact flags** to pre and post, for example:
+The historical recipe also documented a SwiftShader variant. A comparable pre/post pair must have the same exact launch flags:
 
 ```sh
 node tests/svelte/baseline/run.mjs \
@@ -114,16 +114,9 @@ React replaces its visual prop bag wholesale in query mode; Vue retains props fo
 
 ## Historical existing-consumer runtime recipes
 
-The table and command JSON below preserve the original pnpm-era reproduction
-recipe, not current execution instructions. They are non-runnable under current
-Bun-only policy; preserve exact command receipts, failures and hashes unchanged.
-For current workspace servers use `bun run --filter PACKAGE dev`; for prepared
-independent consumers use `bun --cwd DIR run dev`. The standalone Next app has no
-dev script: from its directory use `bunx --no-install next dev` with the required
-host/port arguments. Preparation/installs remain integration-owner prerequisites.
-The current root `bun run test:e2e` owns one preparation; never prepend another.
-Keep genuine Node compatibility captures on Node. Use Biome first for tooling
-checks; compiler/type checks are separate semantic checks, not formatter substitutes.
+The table and command JSON below preserve the original pnpm-era recipe as
+archived evidence, not current execution instructions. Preserve exact command
+receipts, failures and hashes unchanged.
 
 | Consumer ID                      | Exact server command from repository root                                                         | URL                      |
 | -------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------ |
@@ -135,9 +128,9 @@ checks; compiler/type checks are separate semantic checks, not formatter substit
 | `consumer-vue-vite-standalone`   | `pnpm --dir apps/examples/example-vite-vue exec vite --host 127.0.0.1 --port 3217 --strictPort`   | `http://127.0.0.1:3217/` |
 | `consumer-nuxt-standalone`       | `pnpm --dir apps/examples/example-nuxtjs exec nuxt dev --host 127.0.0.1 --port 3218`              | `http://127.0.0.1:3218/` |
 
-The standalone Next example has no `dev` script; use `exec next dev`, not an invented `dev` script. Nested standalone apps are not root workspace members. Their dependency installs/packing are orchestrator-owned prerequisites, not a side effect of this harness. Existing Vue standalone preparation is in `tests/browser/prepare.mjs`/`pnpm prepare:e2e`; it packs/installs those consumers. Existing React standalone apps have their own manifests and may resolve a registry React adapter, not this checkout. Record that actual version; do not call registry rendering proof of the F04 candidate. If a prerequisite is absent, retain the original install/start failure as evidence rather than substituting a different app or package.
+The standalone Next example had no `dev` script. Nested standalone apps were not root workspace members; preparation and packing were orchestrator-owned prerequisites, not a side effect of the harness. Existing React standalone apps could resolve a registry React adapter instead of the checkout; registry rendering was not proof of the F04 candidate.
 
-Supply an external JSON object with only actually running endpoints; commands must match what was really used (including an `npx --yes pnpm@10.12.4` prefix if used):
+The historical input format recorded only actually running endpoints and the exact observed server argv, including any wrapper. The runner records that argv without launching the server:
 
 ```json
 {
@@ -183,7 +176,7 @@ node tests/svelte/baseline/run.mjs \
 
 Consumer cases record HTTP status, visible real canvas, nontrivial RGB pixels, browser errors, screenshot and actual installed dependency/entry hashes. Nuxt also follows `Away` then `Back to gradient`, verifying canvas removal/recreation. A missing endpoint stays unexercised; an endpoint that fails stays failed. These are runtime checks, not production-build proof.
 
-To exercise **all frozen feature inputs under another existing consumer's dependency tuple**, use an additional isolated capture, keeping the local adapter build but resolving peers from that consumer. Examples:
+The archived recipe also included isolated feature captures under different existing consumer dependency tuples. These kept the local adapter build but resolved peers from that consumer:
 
 ```sh
 node tests/svelte/baseline/run.mjs --phase pre \
@@ -202,22 +195,23 @@ node tests/svelte/baseline/run.mjs --phase pre \
 
 This is explicitly a Vite-hosted adapter/peer characterization, separate from Next/Nuxt SSR/navigation. Neither kind of evidence substitutes for the other.
 
-## Build evidence without unnecessary reruns
+## Archived build evidence and observed imports
 
 All named existing build consumers and original browser preparation/tests have explicit immutable command rows. By default these rows remain unexercised **within this index**, rather than being inferred from a fixture render. Keep the parent initial command index beside it.
 
-For a genuinely not-yet-run command, opt in by ID, e.g. `--commands build-react-vite-standalone,build-next-standalone`. `--commands all` exists for a fresh environment only; **do not use it when the orchestrator already captured those gates**. The runner streams raw stdout/stderr into artifacts and preserves nonzero exits. When both are explicitly selected, Framer's clean build runs before ordinary React build. Do not select Framer alone immediately before browser fixtures: restore the ordinary React build first with its already-authorized command, since `dist` is shared. Commands require `pnpm` available on PATH; ordinary capture does not.
+The current runner rejects `--commands` and never executes the archived command
+rows. For new build and browser qualification, use the
+[canonical owned Bun run](../tests/browser/README.md#canonical-owned-run) instead.
 
-Existing browser suite: the actual root script already prepares once. Use either `pnpm test:e2e`, or `pnpm prepare:e2e` followed by `pnpm exec playwright test`, never root `test:e2e` after another unnecessary preparation. Keep every failure verbatim.
-
-To import already observed commands without executing them, pass `--observed /absolute/path/observed.json`, an array with this shape, populated from real command records:
+To import already observed historical commands without executing them, pass
+`--observed /absolute/path/observed.json`, an array populated from real command records:
 
 ```text
 [{ id, command: [exact executable and arguments], commit, startedAt,
    cwd, versions, exitCode, log: "/absolute/path/raw-output.log", source }]
 ```
 
-`id` must be a known command row; the actual command must retain that row's arguments, although a pinned `npx pnpm` wrapper is allowed. Actual integer exit code, timestamp, commit and existing raw log are required. The runner copies/hashes the log and does not permit rerunning an imported row. Never invent a missing timestamp/exit code from a pass/fail summary.
+`id` must be a known command row and the recorded argv must retain that row's arguments. Preserve the exact historic executable and argv, including any wrapper that was actually used; do not translate them to Bun. An actual integer exit code, timestamp, commit and existing raw log are required. The runner records the argv and copies and hashes the log; it never executes the recorded command. Do not invent missing values from a pass/fail summary.
 
 ## Framer and Figma applicability
 
@@ -228,9 +222,9 @@ A passing Framer bundle/plugin or Figma plugin build proves only that build. Act
 
 Do not manufacture `framer`/`figma` globals, proxy host success or mock these APIs. Without a real authorized host capture, `host-framer`/`host-figma` stay explicitly unexercised. The harness can import actual evidence using `--host-evidence /absolute/path/hosts.json`, an array of `{ id, status, reason, hostVersion, startedAt, commit, steps, remoteAssets, artifacts: [{ role, path }] }`. Require at least `host-log` and `host-image` roles pointing at real files; artifact bytes are copied and hashed. Status can be `passed`, `failed`, or `unsupported` with its actual cause. Preserve the local-vs-hosted distinction in `reason` and `remoteAssets`.
 
-## F04 unchanged-candidate comparison
+## Archived F04 unchanged-candidate comparison
 
-After the orchestrator builds the unchanged extraction candidate once, retain the pre fixture inputs and run:
+F04 used the frozen harness and matching v3 inputs after the orchestrator built the extraction candidate once. The archived recipe was:
 
 ```sh
 node tests/svelte/baseline/run.mjs \
@@ -239,9 +233,9 @@ node tests/svelte/baseline/run.mjs \
   --reference /home/bbferko/.cache/shadergradient-a0q/evidence/baseline-pre-v3/evidence-index.json
 ```
 
-Repeat each captured alternate peer tuple with its same `--adapter`/`--react-root`/`--vue-root` flags and matching pre index. Run existing consumer routes again separately with the same actual server commands and candidate artifacts.
+The historical comparison recipe called for matching `--adapter`/`--react-root`/`--vue-root` flags and pre index for each alternate peer tuple, with separate consumer-route observations.
 
-Post comparison requires byte-identical scenario, harness, server, fixture and schema hashes plus the same policy. Changing assertions or fixture code invalidates the old reference rather than silently relaxing it. The post index records the original pre-index hash. Static uniforms, geometry, material settings, transforms, camera/environment and relevant public export/camera payload semantics also compare exactly after object-key canonicalization.
+Post comparison still requires byte-identical scenario, harness, server, fixture and schema hashes plus the same policy. The current checkout's runner and scenarios differ from the frozen v3 inputs, so the current runner rejects the v3 pre index; keep it with its historical generation. Do not regenerate or edit it to bypass the check. The post index records the original pre-index hash. Static uniforms, geometry, material settings, transforms, camera/environment and relevant public export/camera payload semantics also compare exactly after object-key canonicalization.
 
 Successful static pre captures compare only when browser/Playwright/launch arguments, Three revision, GL backend/device and resolved dependency tuple match. The fixed tolerance is per-channel delta **8**, allowing at most **0.5%** of pixels to exceed it (including alpha). Capture dimensions are fixed at 480×320, DPR 1. Paused grain is spatially deterministic in the existing halftone shader and participates in static comparison. Pre PNG hashes are checked before comparison. Exceeding tolerance fails; there is no update-snapshots mode. A mismatched engine is explicitly non-comparable, never cross-engine byte equality.
 

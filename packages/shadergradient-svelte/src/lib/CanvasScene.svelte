@@ -3,12 +3,12 @@
   import { fromStore } from 'svelte/store'
   import type { PerspectiveCamera } from 'three'
   import { useCanvasLifecycle } from './canvas-context.svelte.js'
-  import type { CanvasSceneProps } from './types.js'
+  import type { CanvasSceneProps, GradientRenderer } from './types.js'
 
   let { children, onReady }: CanvasSceneProps = $props()
   const lifecycle = useCanvasLifecycle()
 
-  const threlte = useThrelte()
+  const threlte = useThrelte<GradientRenderer>()
   const currentCamera = fromStore(threlte.camera)
 
   $effect(() => {

@@ -1,7 +1,8 @@
-import { defineConfig } from 'tsup'
+import { defineConfig, type Options } from 'tsup'
 import http from 'http'
 import fs from 'fs'
 import path from 'path'
+import { createRequire } from 'node:module'
 import { Server as SocketIO } from 'socket.io'
 import { globby } from 'globby'
 import commonjsPlugin from '@chialab/esbuild-plugin-commonjs'
@@ -39,36 +40,23 @@ export default defineConfig(async (options) => {
 
   const basePath = path.join(process.cwd(), 'src')
 
-  // react-reconciler (a @react-three/fiber dep) is CJS-only and ships a dev/prod split via index.js.
-  // - esbuild alone can't convert its `require("react")` to an import (-> "Dynamic require not supported")
-  // - @chialab/esbuild-plugin-commonjs converts the require, but always picks the DEV build (overrides
-  //   our `define`) which crashes against Framer's production react, and corrupts the prod.min build.
-  // So we resolve react-reconciler straight to its production file and wrap it ourselves: provide a tiny
-  // `require` shim backed by real ESM imports of react/scheduler. commonjsPlugin still handles zustand/scheduler.
-  const [reconcilerProd] = await globby([
-    path.join(
-      process.cwd(),
-      '../../node_modules/.pnpm/react-reconciler@*/node_modules/react-reconciler/cjs/react-reconciler.production.min.js'
-    ),
-    path.join(
-      process.cwd(),
-      'node_modules/.pnpm/react-reconciler@*/node_modules/react-reconciler/cjs/react-reconciler.production.min.js'
-    ),
-  ])
-
-  // scheduler has the same dev/prod split + commonjs interop issue. react-reconciler calls
-  // scheduler.unstable_scheduleCallback on unmount (removeChild); when scheduler is wrapped as a
-  // lazy/getter commonjs module its export is undefined at call time -> "__export16 is not a function".
-  const [schedulerProd] = await globby([
-    path.join(
-      process.cwd(),
-      '../../node_modules/.pnpm/scheduler@*/node_modules/scheduler/cjs/scheduler.production.min.js'
-    ),
-    path.join(
-      process.cwd(),
-      'node_modules/.pnpm/scheduler@*/node_modules/scheduler/cjs/scheduler.production.min.js'
-    ),
-  ])
+  // Resolve the production files through the actual importers, not a package
+  // manager's store. Resolve up front so a missing file fails the build.
+  const sdkRequire = createRequire(import.meta.url)
+  const fiberEntry = fs.realpathSync(sdkRequire.resolve('@react-three/fiber'))
+  const fiberDist = path.dirname(fiberEntry) + path.sep
+  const fiberRequire = createRequire(fiberEntry)
+  const reconcilerProd = fiberRequire.resolve(
+    'react-reconciler/cjs/react-reconciler.production.min.js'
+  )
+  const constantsProd = fiberRequire.resolve(
+    'react-reconciler/cjs/react-reconciler-constants.production.min.js'
+  )
+  // Both import scheduler; keep their lookup scopes even if it is deduped.
+  const schedulerFile = 'scheduler/cjs/scheduler.production.min.js'
+  const fiberSchedulerProd = fiberRequire.resolve(schedulerFile)
+  const reconcilerSchedulerProd =
+    createRequire(reconcilerProd).resolve(schedulerFile)
 
   // Wrap a CJS file as an eager ESM module: provide module/exports (and a require shim), inline the
   // source, then `export default module.exports`. Eager evaluation means consumers see a fully
@@ -82,69 +70,74 @@ export default defineConfig(async (options) => {
       'export default module.exports;',
     ].join('\n')
 
-  const reconcilerProdPlugin = {
+  // The generic CJS transform can select the development entry or expose lazy
+  // scheduler exports, neither of which works in Framer's production React.
+  const reconcilerProdPlugin: NonNullable<Options['esbuildPlugins']>[number] = {
     name: 'react-prod-cjs-wrap',
-    setup(build: any) {
-      if (reconcilerProd) {
-        build.onResolve({ filter: /^react-reconciler$/ }, () => ({
-          path: reconcilerProd,
-          namespace: 'rr-prod',
-        }))
-        build.onLoad({ filter: /.*/, namespace: 'rr-prod' }, async () => {
-          const code = await fs.promises.readFile(reconcilerProd, 'utf8')
-          return {
-            contents: [
-              'import * as __react from "react";',
-              'import * as __scheduler from "scheduler";',
-              cjsWrap(
-                code,
-                'var require = (id) => id === "react" ? (__react.default || __react)' +
-                  ' : id === "scheduler" ? (__scheduler.default || __scheduler)' +
-                  ' : (() => { throw new Error("react-reconciler unexpected require: " + id) })();'
-              ),
-            ].join('\n'),
-            loader: 'js',
-            resolveDir: path.dirname(reconcilerProd),
-          }
-        })
-      }
-      if (schedulerProd) {
-        build.onResolve({ filter: /^scheduler$/ }, () => ({
-          path: schedulerProd,
-          namespace: 'sched-prod',
-        }))
-        build.onLoad({ filter: /.*/, namespace: 'sched-prod' }, async () => {
-          const code = await fs.promises.readFile(schedulerProd, 'utf8')
-          // fiber imports scheduler with named imports (unstable_scheduleCallback, unstable_IdlePriority, ...).
-          // Re-export every `exports.X` from the inlined module as a named ESM export (eager snapshot).
-          const names = [
-            ...new Set(
-              [...code.matchAll(/exports\.([A-Za-z_0-9$]+)\s*=/g)].map(
-                (m) => m[1]
-              )
+    setup(build) {
+      const namespace = 'react-cjs-prod'
+      build.onResolve(
+        { filter: /^(react-reconciler(\/constants)?|scheduler)$/ },
+        (args) => {
+          if (
+            args.namespace === namespace &&
+            args.importer === reconcilerProd &&
+            args.path === 'scheduler'
+          )
+            return { path: reconcilerSchedulerProd, namespace }
+
+          if (args.namespace !== 'file' || !args.importer.startsWith(fiberDist))
+            return
+          const file =
+            args.path === 'react-reconciler'
+              ? reconcilerProd
+              : args.path === 'react-reconciler/constants'
+                ? constantsProd
+                : fiberSchedulerProd
+          return { path: file, namespace }
+        }
+      )
+      build.onLoad({ filter: /.*/, namespace }, async (args) => {
+        const code = await fs.promises.readFile(args.path, 'utf8')
+        let contents: string
+        if (args.path === reconcilerProd) {
+          contents = [
+            'import * as __react from "react";',
+            'import * as __scheduler from "scheduler";',
+            cjsWrap(
+              code,
+              'var require = (id) => id === "react" ? (__react.default || __react)' +
+                ' : id === "scheduler" ? (__scheduler.default || __scheduler)' +
+                ' : (() => { throw new Error("react-reconciler unexpected require: " + id) })();'
             ),
-          ]
-          const named = names
-            .map((n) => `export var ${n} = module.exports.${n};`)
-            .join('\n')
-          return {
-            contents:
-              cjsWrap(
-                code,
-                'var require = (id) => { throw new Error("scheduler unexpected require: " + id) };'
-              ) +
-              '\n' +
-              named,
-            loader: 'js',
-            resolveDir: path.dirname(schedulerProd),
+          ].join('\n')
+        } else {
+          const message = `${path.basename(args.path)} unexpected require: `
+          contents = cjsWrap(
+            code,
+            `var require = (id) => { throw new Error(${JSON.stringify(message)} + id) };`
+          )
+          // Fiber imports real named exports from scheduler and constants.
+          const names = new Set<string>()
+          for (const [, name] of code.matchAll(
+            /exports\.([A-Za-z_$][\w$]*)\s*=/g
+          )) {
+            if (names.has(name)) continue
+            names.add(name)
+            contents += `\nexport var ${name} = module.exports.${name};`
           }
-        })
-      }
+        }
+        return { contents, loader: 'js', resolveDir: path.dirname(args.path) }
+      })
     },
   }
 
   return {
-    entry: await globby([`${basePath}/**/*.(t|j)s*`, `!${basePath}/**/*.d.ts`]),
+    entry: await globby([
+      `${basePath}/**/*.(t|j)s*`,
+      `!${basePath}/**/*.d.ts`,
+      `!${basePath}/webgpu/**`,
+    ]),
     platform: 'browser',
     format: ['esm'],
     dts: {
@@ -152,13 +145,7 @@ export default defineConfig(async (options) => {
     },
     minify: false, // disable minify for framer (minified build has react-reconciler error)
     clean: true,
-    // Force the production build of react-reconciler (bundled via @react-three/fiber). Without this its
-    // index.js dev/prod branch resolves to the DEV build, whose act-environment / DEV-warning code
-    // (warnIfUpdatesNotWrappedWithActDEV, isConcurrentActEnvironment) reads React internals that Framer's
-    // production react doesn't expose -> "Cannot read properties of undefined (reading 'current')".
-    // NOTE: do NOT add @chialab/esbuild-plugin-commonjs here — it overrides this define (re-introducing the
-    // DEV build) and corrupts react-reconciler.production.min.js (__exportNN is not a function). esbuild's
-    // native CJS interop bundles three/react-reconciler/zustand fine on its own.
+    // Keep the production branch for dependencies outside the eager wrappers.
     define: {
       'process.env.NODE_ENV': JSON.stringify('production'),
     },

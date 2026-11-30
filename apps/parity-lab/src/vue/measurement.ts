@@ -1,4 +1,4 @@
-import { nextTick, shallowRef } from 'vue'
+import { getCurrentScope, nextTick, shallowRef } from 'vue'
 import { getRendererBackend } from '@shadergradient/three'
 import type {
   CanvasLifecycleContext,
@@ -176,7 +176,7 @@ const nativeLogicalEdge = (buffer: number, dpr: number) => {
   return logical
 }
 
-/** App-local public-object instrumentation. No SDK state or Source publication is fabricated. */
+/** App-local native instrumentation. No SDK state or Source publication is fabricated. */
 export class VueLabMeasurement {
   readonly requests
   readonly gradientMounted
@@ -909,6 +909,8 @@ export class VueLabMeasurement {
   private instrumentHostDispatch(record: RecordBinding) {
     const manager = record.root.renderer
     const loop = manager.loop
+    const hostScope = getCurrentScope()
+    if (!hostScope) throw new Error('Host dispatch requires a Vue owner scope')
     const dispatch: HostDispatch = {
       issued: 0,
       activeDispatch: null,
@@ -944,7 +946,14 @@ export class VueLabMeasurement {
         dispatch.activeDispatch = null
       }
     }
-    let end = after(finish)
+    // Reordering from a subscriber's SDK scope must not transfer ownership.
+    const registerFinish = () => {
+      const subscription = hostScope.run(() => after(finish))
+      if (!subscription)
+        throw new Error('Cannot observe a retired host dispatch')
+      return subscription
+    }
+    let end = registerFinish()
     const measuredBefore: typeof before = (callback) =>
       before((context) => {
         let returned = false
@@ -968,7 +977,7 @@ export class VueLabMeasurement {
           if (!returned) dispatch.activeDispatch = null
         }
       })
-      end = after(finish)
+      end = registerFinish()
       return subscription
     }
     const measuredRendered: typeof rendered = (callback) =>
@@ -1150,9 +1159,7 @@ export class VueLabMeasurement {
     record.restore.push(() => {
       if (scene.add === measuredAdd) scene.add = add
     })
-    const render = renderer.render
     const measurement = this
-    let depth = 0
     let canvasDraws = 0
     let entryDispatch: number | null = null
     let entryRevision = -1
@@ -1160,72 +1167,87 @@ export class VueLabMeasurement {
     let entryLayout = false
     let sceneCompleted = false
     let directOutput = false
-    const measuredRender: typeof renderer.render = function (
-      this: WebGPURenderer,
-      object,
-      camera
-    ) {
-      measurement.increment('actualRendererCalls')
-      const output = depth === 0 && this.getRenderTarget() === null
-      const path =
-        object === scene
-          ? 'direct'
-          : 'isQuadMesh' in object && object.isQuadMesh === true
-            ? 'grain'
-            : null
-      const revision = measurement.request.revision
-      const revoked = measurement.requestedDisposal || !record.attached
-      if (output && path && measurement.request.mode === 'source') {
-        // Revoke the old receipt before the new physical output. If an earlier
-        // Core consumer throws, no stale ready/copy can attest the new raster.
-        measurement.final = null
-        measurement.sourceReceipt = null
-      }
-      const layout =
-        output && path !== null && measurement.matchesLayout(record)
-      if (output && path)
-        measurement.increment(
-          path === 'direct' ? 'selectedDirect' : 'selectedGrain'
-        )
-      depth++
-      try {
-        const result = render.call(this, object, camera)
-        if (
-          output &&
-          path &&
-          getRendererBackend(this) &&
-          this.getRenderTarget() === null
-        ) {
-          if (revoked) measurement.lateFrames++
-          else {
-            record.pending = path
-            record.revision = revision
-            record.layoutAtEntry = layout
-          }
-        }
-        return result
-      } catch (cause) {
-        reportHostRenderError?.({
-          code: 'renderer',
-          message: 'The native host render failed.',
-          cause,
-        })
-        throw cause
-      } finally {
-        depth--
-      }
-    }
     if (!record.dispatch) {
+      // Leave the SDK's public render lease intact. Three 0.186.1 delegates
+      // synchronously here; its inner `false` calls are stock output conversion.
+      const native = renderer as WebGPURenderer & {
+        _renderScene(
+          ...args: [
+            ...Parameters<WebGPURenderer['render']>,
+            useFrameBufferTarget?: boolean,
+          ]
+        ): unknown
+      }
+      const render = native._renderScene
       const renderDescriptor = Object.getOwnPropertyDescriptor(
-        renderer,
-        'render'
+        native,
+        '_renderScene'
       )
-      renderer.render = measuredRender
+      let depth = 0
+      const measuredRender: typeof render = function (
+        this: WebGPURenderer,
+        object,
+        _camera,
+        useFrameBufferTarget
+      ) {
+        if (useFrameBufferTarget === false)
+          return Reflect.apply(render, this, arguments)
+        measurement.increment('actualRendererCalls')
+        const output = depth === 0 && this.getRenderTarget() === null
+        const path =
+          object === scene
+            ? 'direct'
+            : 'isQuadMesh' in object && object.isQuadMesh === true
+              ? 'grain'
+              : null
+        const revision = measurement.request.revision
+        const revoked = measurement.requestedDisposal || !record.attached
+        if (output && path && measurement.request.mode === 'source') {
+          // Revoke the old receipt before the new physical output. If an earlier
+          // Core consumer throws, no stale ready/copy can attest the new raster.
+          measurement.final = null
+          measurement.sourceReceipt = null
+        }
+        const layout =
+          output && path !== null && measurement.matchesLayout(record)
+        if (output && path)
+          measurement.increment(
+            path === 'direct' ? 'selectedDirect' : 'selectedGrain'
+          )
+        depth++
+        try {
+          const result = Reflect.apply(render, this, arguments)
+          if (
+            output &&
+            path &&
+            getRendererBackend(this) &&
+            this.getRenderTarget() === null
+          ) {
+            if (revoked) measurement.lateFrames++
+            else {
+              record.pending = path
+              record.revision = revision
+              record.layoutAtEntry = layout
+            }
+          }
+          return result
+        } catch (cause) {
+          reportHostRenderError?.({
+            code: 'renderer',
+            message: 'The native host render failed.',
+            cause,
+          })
+          throw cause
+        } finally {
+          depth--
+        }
+      }
+      native._renderScene = measuredRender
       record.restore.push(() => {
-        if (renderer.render === measuredRender) {
+        if (native._renderScene === measuredRender) {
           if (renderDescriptor)
-            Object.defineProperty(renderer, 'render', renderDescriptor)
-          else Reflect.deleteProperty(renderer, 'render')
+            Object.defineProperty(native, '_renderScene', renderDescriptor)
+          else Reflect.deleteProperty(native, '_renderScene')
         }
       })
     } else {

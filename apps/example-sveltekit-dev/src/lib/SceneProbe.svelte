@@ -10,14 +10,18 @@
   } from 'three'
   import { untrack } from 'svelte'
   import type { FixtureObserver, SceneProbe } from './fixture'
+  import type { GradientRenderer } from '@shadergradient/three'
+  import { isCommonRenderer } from './renderer-observation'
 
   let {
     observer,
     kind = 'native',
-  }: { observer: FixtureObserver; kind?: 'native' | 'host' } = $props()
+    lifetime,
+  }: { observer: FixtureObserver; kind?: 'native' | 'host'; lifetime?: object } = $props()
   const owner = untrack(() => observer)
   const target = untrack(() => kind)
-  const context = useThrelte()
+  const token = untrack(() => lifetime)
+  const context = useThrelte<GradientRenderer>()
   const renderer = context.renderer
   const scene = context.scene
   const probe: SceneProbe = {
@@ -31,7 +35,7 @@
     initialCameraUuid: context.camera.current.uuid,
     initialEnvironmentUuid: scene.environment?.uuid ?? null,
   }
-  const release = owner.connect(probe, target)
+  const release = owner.connect(probe, target, token)
   const cleanups: (() => void)[] = []
   const watched = new WeakSet<object>()
   const watchedMeshes = new WeakSet<Object3D>()
@@ -106,47 +110,62 @@
     },
   })
   let pendingScreenRender = false
+  let live = true
+  let renderStageOpen = false
   const originalRender = renderer.render
   const wrappedRender: typeof renderer.render = function (
     this: typeof renderer,
     renderedScene,
     camera
   ) {
+    const defaultOutput =
+      this.getRenderTarget() === null &&
+      (!isCommonRenderer(this) || this.getOutputRenderTarget() === null)
     owner.counters.rendererCalls++
-    originalRender.call(this, renderedScene, camera)
-    if (this.getRenderTarget() === null) pendingScreenRender = true
+    const result = originalRender.call(this, renderedScene, camera)
+    if (renderStageOpen && defaultOutput) pendingScreenRender = true
+    return result
   }
   renderer.render = wrappedRender
-  const originalDispose = renderer.dispose
+  const originalDispose = renderer.dispose.bind(renderer)
   const wrappedDispose = () => {
-    owner.counters.rendererDisposals++
-    try {
-      originalDispose.call(renderer)
-    } finally {
-      if (renderer.render === wrappedRender) renderer.render = originalRender
-      if (renderer.dispose === wrappedDispose)
-        renderer.dispose = originalDispose
-    }
+    if (!isCommonRenderer(renderer)) owner.counters.classicRendererDisposals++
+    pendingScreenRender = false
+    // Observe the existing Canvas/host disposal authority and preserve its promise.
+    return originalDispose()
   }
-  // Threlte 8.6.1 reads renderer.dispose at teardown (not a captured bound method).
-  // Keep this instance wrapper through child destruction until actual disposal.
   renderer.dispose = wrappedDispose
   const contextLost = () => {
     owner.counters.contextLosses++
   }
   renderer.domElement.addEventListener('webglcontextlost', contextLost)
+  useTask(
+    () => {
+      pendingScreenRender = false
+      renderStageOpen = true
+    },
+    {
+      stage: context.renderStage,
+      before: context.autoRenderTask,
+      autoInvalidate: false,
+    }
+  )
   const post = useStage(Symbol('fixture-after-final-composition'), {
     after: context.renderStage,
   })
   useTask(
     () => {
-      if (!pendingScreenRender) return
+      renderStageOpen = false
+      if (!live || !pendingScreenRender) return
       pendingScreenRender = false
-      owner.complete(probe)
+      if (renderer.domElement.width <= 0 || renderer.domElement.height <= 0)
+        return
+      if (target === 'host' || owner.rendererReady(token)) owner.complete(probe)
     },
     { stage: post, autoInvalidate: false }
   )
   $effect.pre(() => () => {
+    live = false
     release()
     if (scene.add === wrappedAdd) scene.add = originalAdd
     // Native helper teardown may follow this sibling's teardown in the same flush.

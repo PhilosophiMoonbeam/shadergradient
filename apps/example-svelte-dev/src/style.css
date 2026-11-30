@@ -46,6 +46,7 @@ body {
   font: 0.72rem ui-monospace, monospace;
   text-align: right;
   overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .native-studio .preview {

@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import type { MeshPhysicalMaterial } from 'three'
 import { Geometry } from './Geometry'
 import { MeshT } from '@/types'
 import { Materials } from './Materials'
@@ -35,6 +37,7 @@ export function Mesh({
 
   shader,
 }: MeshT) {
+  const [material, setMaterial] = useState<MeshPhysicalMaterial>()
   const { vertex, fragment } = shaders[shader][type]
 
   // Prepare uniforms based on shader type
@@ -55,11 +58,13 @@ export function Mesh({
   return (
     <mesh
       name='shadergradient-mesh'
+      material={material}
       position={[positionX, positionY, positionZ]}
       rotation={dToRArr([rotationX, rotationY, rotationZ])}
     >
       <Geometry type={type} shader={shader} />
       <Materials
+        setMaterial={setMaterial}
         animate={animate}
         range={range}
         rangeStart={rangeStart}
