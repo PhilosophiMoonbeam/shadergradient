@@ -5,6 +5,22 @@ node_modules
 .pnp
 .pnp.js
 
+# Bun is authoritative. Ignore alternative-manager files in live workspaces
+# and starters, but keep the historical compatibility fixtures under tests/.
+/pnpm-lock.yaml
+/pnpm-workspace.yaml
+/package-lock.json
+/apps/*/pnpm-lock.yaml
+/apps/*/pnpm-workspace.yaml
+/apps/*/package-lock.json
+/apps/examples/*/pnpm-lock.yaml
+/apps/examples/*/pnpm-workspace.yaml
+/apps/examples/*/package-lock.json
+/packages/*/pnpm-lock.yaml
+/packages/*/pnpm-workspace.yaml
+/packages/*/package-lock.json
+/apps/email-previews/.react-email/
+
 # testing
 coverage
 

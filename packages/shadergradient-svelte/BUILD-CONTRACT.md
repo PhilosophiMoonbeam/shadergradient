@@ -12,11 +12,11 @@ also points at the generated entry. CSS is the only declared side effect.
 From the workspace root, with the public core built first:
 
 ```sh
-pnpm --filter @shadergradient/core build
-pnpm --filter @shadergradient/svelte typecheck
-pnpm --filter @shadergradient/svelte build
-pnpm --filter @shadergradient/core pack --pack-destination <absolute-artifact-directory>
-pnpm --filter @shadergradient/svelte pack --pack-destination <absolute-artifact-directory>
+bun run --filter @shadergradient/core build
+bun run --filter @shadergradient/svelte typecheck
+bun run --filter @shadergradient/svelte build
+bun --cwd packages/shadergradient-core pm pack --destination <absolute-artifact-directory>
+bun --cwd packages/shadergradient-svelte pm pack --destination <absolute-artifact-directory>
 ```
 
 `build` runs `svelte-package --input src/lib --output dist --tsconfig
@@ -55,11 +55,8 @@ upgrade root TypeScript 5.7.3 or any existing React/Vue peer range. SDK 3's
 optional TypeScript peer is major 6. Camera controls are scoped to 2.9.0;
 managed-camera runtime qualification is separate from package creation.
 
-Formatting is native-scoped Prettier 3.9.10 with Svelte plugin 4.1.1,
-inheriting the existing root style options without upgrading root Prettier.
-Use `pnpm --filter @shadergradient/svelte format` or `format:check`; the
-latter is available for shared CI integration. Only development tooling is
-added; no formatter enters the published runtime dependency graph.
+Use `bun run --filter @shadergradient/svelte format:check` for native formatting
+checks with Biome. The formatter is not part of the published runtime graph.
 
 Peers deliberately match F03's evidence-bounded selection: Svelte
 `>=5.40.0 <=5.57.3`, exact `@threlte/core` 8.6.1 and exact Three 0.186.1.
@@ -110,7 +107,7 @@ teardown releases external leases without invalidating its dead render graph.
 Paused size/DPR updates still reuse the renderer and producer generation, and
 source retirement clears publication before releasing its owned renderer.
 
-The core dependency uses `workspace:^` in the repository; pnpm packing must
+The core dependency uses `workspace:^` in the repository; Bun packing must
 rewrite it to a real semver range. Local consumers install both actual
 packages from identified tarballs, with a local core override where needed
 because no registry publication is authorized or assumed. React, R3F and

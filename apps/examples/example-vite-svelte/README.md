@@ -40,7 +40,6 @@ bun run preview --host 127.0.0.1 --port 3112
 
 Use `bun run dev` for development on port 3012. Carry the consumer's root manifest
 overrides and generated `bun.lock` with all three verified public tarballs.
-Do not assume historical pnpm policy files enforce Bun peer or script policy.
 These are qualification instructions, not claims of exercised checks.
 
 ## Explore

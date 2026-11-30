@@ -25,8 +25,7 @@ workspace. The canonical original-starter gate is separate from the lower/curren
 peer matrix and does not substitute that matrix's tools/configuration.
 
 Use the harness-prepared copy outside the checkout, excluding installed/generated
-content and stale tarballs. Carry its root manifest overrides and actual `bun.lock`;
-historical pnpm policy files do not establish Bun peer/engine enforcement.
+content and stale tarballs. Carry its root manifest overrides and actual `bun.lock`.
 Proceed only with verified local artifacts, or after actual registry publication:
 
 ```sh

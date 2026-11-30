@@ -39,7 +39,6 @@ Use Bun 1.4.4. Preserve the prepared consumer's root manifest overrides, verifie
 public Core/Three/Vue tarballs and genuinely generated `bun.lock` when copying.
 The integration owner must supply all transitive SDK tarball overrides before
 publication; packing Vue alone does not make unpublished Core/Three available.
-Historical pnpm policy files do not establish Bun script/peer enforcement.
 
 The page imports the components directly. `ShaderGradientCanvas` renders its
 fallback on the server and initializes WebGL only after browser mounting. There

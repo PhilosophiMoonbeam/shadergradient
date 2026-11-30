@@ -19,7 +19,8 @@ The new Core/engine/adapters are not assumed to exist on npm. The four modern
 starters keep ordinary public package dependencies; only the integration harness
 supplies relative local-tarball overrides in a copied consumer. Carry all three
 real artifacts and the manager-generated local lock when moving that copy.
-Historical registry/older-pack locks are not qualification of current artifacts.
+Commit Bun lockfiles for maintained installs, not alternate-manager files or
+locks that depend on local qualification tarballs.
 Never invent registry integrity values, use source aliases, or upgrade tools to
 make a default starter pass. After actual publication, regenerate registry locks
 from the real released versions. Installed dependencies and tarballs stay
@@ -96,9 +97,8 @@ matrix and development workflow.
 Use Bun **1.4.4** and the repository-supported Node range
 **^22.19.0 || ^24.11.0 || >=26.0.0** (historical qualification used Node **24.15.0**).
 The current starters pin Svelte **5.57.3**, Threlte **8.6.1** and Three
-**0.186.1**. Historical pnpm policy files do not prove Bun behavior.
-Install inside the outside-checkout prepared consumer with its manifest overrides,
-relative artifacts and actual generated `bun.lock`.
+**0.186.1**. Install inside the outside-checkout prepared consumer with its
+manifest overrides, relative artifacts and actual generated `bun.lock`.
 
 ### Prepare portable public-package consumers
 
