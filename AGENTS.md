@@ -88,3 +88,21 @@ caches, logs, captures and retained runs; keep compact evidence, bound concurren
 verify cleanup and space afterward, and report intentional retention with its
 purpose and expiry.
 <!-- resource-lifecycle:end -->
+
+### Shadergradient qualification scratch
+
+- Use `bun run test:e2e` for integrated browser qualification. It owns the
+  preparation and normally retires it after saving evidence. Use
+  `--keep-artifacts` only for a planned handoff and reuse its manifest when the
+  runner verifies it against the unchanged candidate.
+- For custom parity or physical probes, separate disposable checkouts,
+  dependency installs, build outputs and browser profiles from evidence at
+  creation. Default to one scratch workspace per candidate and compatible
+  toolchain. Declare the scratch byte budget before installing dependencies,
+  check it before making another copy, and retire the previous disposable
+  workspace before starting its replacement.
+- At closeout, record the candidate, result, and required original captures or
+  failure receipts in the Beads issue. Close the owned processes and retire the
+  disposable tree after checking that the retained evidence is independent of it.
+  Existing receipts cited by the docs or Beads require an explicit retention
+  decision.
